@@ -21,7 +21,54 @@ import type { ContextStore } from '../store/index.js';
 import { resolveFormatAdapter, greedyPack, estimateTokens } from './format.js';
 import { classifyIntent, DEFAULT_ROUTING_TABLE, scoreContextConfidence } from './classify.js';
 import { DoubtEngine } from '../security/doubt.js';
-import ProceduralMemory from '../../lib/ucol/proceduralMemory.js';
+
+// ── Procedural memory stub (standalone — fast-path disabled) ──────────────
+
+export interface PmToolStep {
+  tool: string;
+  command: string;
+  args: string[];
+  expectedOutputShape?: Record<string, unknown>;
+}
+
+export interface PmProceduralRecord {
+  id: string;
+  userId: string;
+  taskType: string;
+  taskDescription: string;
+  toolSequence: PmToolStep[];
+  successCount: number;
+  failureCount: number;
+  confidence: number;
+  avgLatencyMs: number;
+  promotedAt: string | null;
+  lastUsedAt: string;
+}
+
+export interface PmProceduralMatch {
+  record: PmProceduralRecord;
+  similarity: number;
+  isStableMacro: boolean;
+}
+
+async function findProceduralMatch(
+  _agentId: string,
+  _query: string,
+): Promise<PmProceduralMatch | null> {
+  return null;
+}
+
+async function recordExecution(
+  _agentId: string,
+  _query: string,
+  _taskType: string,
+  _toolSequence: PmToolStep[],
+  _success: boolean,
+): Promise<void> {
+  // no-op
+}
+
+const ProceduralMemory = { findProceduralMatch, recordExecution };
 
 /** Freshness decay rate λ = 0.005 per day (default, from spec §5.3 Step 5) */
 const FRESHNESS_LAMBDA = 0.005;
@@ -164,7 +211,7 @@ export class ContextRouter {
       const formatAdapter = resolveFormatAdapter(targetModel);
 
       // Convert ProceduralMemory ToolSteps to UCOL ToolSteps
-      const proceduralSeq = pmResult.record.toolSequence.map((s) => ({
+      const proceduralSeq = pmResult.record.toolSequence.map((s: PmToolStep) => ({
         harness: s.tool,
         command: [s.command, ...s.args],
         expected: s.expectedOutputShape ? JSON.stringify(s.expectedOutputShape) : undefined,

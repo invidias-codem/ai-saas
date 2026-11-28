@@ -35,7 +35,7 @@ const TOKEN_VALIDITY_MS = 5 * 60 * 1000;
  */
 export async function verifyBearerToken(
   authHeader: string | undefined | null,
-  validityMs: number = TOKEN_VALIDITY_MS
+  validityMs: number = TOKEN_VALIDITY_MS,
 ): Promise<AuthToken> {
   if (!authHeader) {
     throw new Error('AUTH_MISSING: No Authorization header provided');
@@ -59,7 +59,7 @@ export async function verifyBearerToken(
  */
 export async function verifyToken(
   token: string,
-  validityMs: number = TOKEN_VALIDITY_MS
+  validityMs: number = TOKEN_VALIDITY_MS,
 ): Promise<AuthToken> {
   const dotIdx = token.lastIndexOf('.');
   if (dotIdx === -1) {
@@ -110,6 +110,24 @@ export async function verifyToken(
   return payload;
 }
 
+/**
+ * Authenticate a UCOL bearer token request.
+ * Wrapper around verifyBearerToken returning { valid, reason }.
+ */
+export async function authenticateRequest(
+  authHeader: string | undefined | null,
+): Promise<{ valid: boolean; reason?: string }> {
+  try {
+    await verifyBearerToken(authHeader);
+    return { valid: true };
+  } catch (err) {
+    return {
+      valid: false,
+      reason: err instanceof Error ? err.message : 'unknown error',
+    };
+  }
+}
+
 /** Type guard for auth payload */
 function isAuthPayload(obj: unknown): obj is AuthToken {
   if (typeof obj !== 'object' || obj === null) return false;
@@ -130,7 +148,7 @@ function isAuthPayload(obj: unknown): obj is AuthToken {
  */
 export async function createBearerToken(
   agentId: string,
-  privateKey: Uint8Array
+  privateKey: Uint8Array,
 ): Promise<string> {
   const { sign } = await import('../identity/index.js');
 

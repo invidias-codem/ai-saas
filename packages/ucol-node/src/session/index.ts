@@ -50,11 +50,13 @@ export class SessionManager {
   async open(
     agentId: DID,
     requestedCapabilities: NodeCapability[],
-    clearance: SecurityTier
+    clearance: SecurityTier,
+    ttlSeconds?: number,
   ): Promise<SessionOpenResponse> {
     const sessionId = uuidv4();
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + this.ttlSeconds * 1000);
+    const effectiveTtl = ttlSeconds ?? this.ttlSeconds;
+    const expiresAt = new Date(now.getTime() + effectiveTtl * 1000);
 
     // Always grant ROUTING + MEMORY; add other requested capabilities
     const grantedSet = new Set<NodeCapability>([...REQUIRED_CAPABILITIES]);

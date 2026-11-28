@@ -70,7 +70,7 @@ export class ContextStore {
     const row = knowledgeToRow(item);
     const { data, error } = await this.supabase
       .from('ucol_knowledge')
-      .upsert(row, { onConflict: 'id' })
+      .upsert(row as any, { onConflict: 'id' })
       .select()
       .single();
 
@@ -118,10 +118,10 @@ export class ContextStore {
       security_tier_max: clearance,
       match_count: k,
       min_confidence: minConfidence,
-    });
+    } as any);
 
     if (error) throw new Error(`searchKnowledge failed: ${error.message}`);
-    return (data ?? []).map((row) => ({
+    return ((data as any[]) ?? []).map((row: any) => ({
       ...rowToKnowledge(row),
       similarity: row.similarity,
     }));
@@ -174,7 +174,7 @@ export class ContextStore {
     const row = artifactToRow(artifact);
     const { data, error } = await this.supabase
       .from('ucol_artifacts')
-      .upsert(row, { onConflict: 'id' })
+      .upsert(row as any, { onConflict: 'id' })
       .select()
       .single();
 
@@ -210,7 +210,7 @@ export class ContextStore {
    * @param item - HistoryItem to append
    */
   async insertHistory(item: HistoryItem): Promise<void> {
-    const { error } = await this.supabase.from('ucol_history').insert({
+    const { error } = await (this.supabase as any).from('ucol_history').insert({
       id: item.id,
       session_id: item.session_id,
       sequence: item.sequence,
@@ -257,7 +257,7 @@ export class ContextStore {
    */
   async markDistilled(ids: UUID[]): Promise<void> {
     if (ids.length === 0) return;
-    const { error } = await this.supabase
+    const { error } = await (this.supabase as any)
       .from('ucol_history')
       .update({ distilled: true })
       .in('id', ids);
@@ -285,7 +285,7 @@ export class ContextStore {
    * @param rel - Relationship to persist
    */
   async upsertRelationship(rel: Relationship): Promise<void> {
-    const { error } = await this.supabase
+    const { error } = await (this.supabase as any)
       .from('ucol_relationships')
       .upsert(
         {
@@ -312,7 +312,7 @@ export class ContextStore {
    * @returns Relationships involving this entity
    */
   async getRelationships(entityId: UUID): Promise<Relationship[]> {
-    const { data, error } = await this.supabase
+    const { data, error } = await (this.supabase as any)
       .from('ucol_relationships')
       .select('*')
       .or(`source.eq.${entityId},target.eq.${entityId}`);
@@ -329,7 +329,7 @@ export class ContextStore {
    * @param session - Session to upsert
    */
   async upsertSession(session: Session): Promise<void> {
-    const { error } = await this.supabase.from('ucol_sessions').upsert(
+    const { error } = await (this.supabase as any).from('ucol_sessions').upsert(
       {
         session_id: session.session_id,
         agent_id: session.agent_id,
@@ -372,7 +372,7 @@ export class ContextStore {
    * @param sessionId - Session UUID
    */
   async deleteSession(sessionId: UUID): Promise<void> {
-    const { error } = await this.supabase
+    const { error } = await (this.supabase as any)
       .from('ucol_sessions')
       .delete()
       .eq('session_id', sessionId);
@@ -381,6 +381,30 @@ export class ContextStore {
   }
 
   // ─── Unified Fragment Store ─────────────────────────────────────────────────
+
+  /** Alias for queryContext — compatibility with UCOLNode.getContext. */
+  async query(
+    query: string,
+    filters: QueryFilters,
+    embedding?: number[],
+  ): Promise<ContextQueryResponse> {
+    return this.queryContext(query, filters, embedding);
+  }
+
+  /** Get a context item by ID (knowledge or artifact). */
+  async getContext(contextId: string): Promise<unknown> {
+    const knowledge = await this.getKnowledge(contextId);
+    if (knowledge) return knowledge;
+    const artifact = await this.getArtifact(contextId);
+    if (artifact) return artifact;
+    return null;
+  }
+
+  /** Get raw (undistilled) history for a session. */
+  async getRawHistory(sessionId: string): Promise<Array<{ content?: string | null }>> {
+    const items = await this.getSessionHistory(sessionId, false);
+    return items.map((h) => ({ content: h.content ?? null }));
+  }
 
   /**
    * Store a ContextFragment (all four types) and return a PutResult.
