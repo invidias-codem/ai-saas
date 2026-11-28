@@ -21,10 +21,10 @@
 //
 // Pure: no I/O. Takes claim + verification context, returns ValidationResult.
 
-import { z } from 'zod';
 import {
   AcceptanceStatus,
   EngineeringClaim,
+  EngineeringClaimSchema,
   verifyClaimDigest,
 } from './contracts';
 import {
@@ -96,15 +96,12 @@ export function validateEngineeringClaim(
 
   // ── 0. Runtime schema validation ──
   let schemaValid = true;
-  try {
-    // Re-parse to validate structure at runtime
-    // (EngineeringClaimSchema is already a zod schema; this is a runtime check)
-    const parsed = z.object({}).safeParse(claim); // placeholder — claim already typed
-    // The real schema check is done via zod in deserializeClaim/sealClaim.
-    // Here we validate fields that zod can't express (commit SHA, source range).
-  } catch {
+  const parsed = EngineeringClaimSchema.safeParse(claim);
+  if (!parsed.success) {
     schemaValid = false;
-    reasons.push('malformed claim: runtime schema validation failed');
+    reasons.push(
+      `malformed claim: runtime schema validation failed (${parsed.error.issues.map((i) => i.path.join('.')).join(', ')})`,
+    );
   }
 
   // ── 1. Missing source identity ──
@@ -215,16 +212,20 @@ export function validateEngineeringClaim(
   // ── 10. Authenticated verifier authority ──
   // verifierIdentity must not equal implementerIdentity (no self-approval)
   // AND verifierIdentity must be authenticated by a trusted authority.
+  // verifierAuthority must be configured (non-empty) to establish that a
+  // trusted authentication source exists; full OIDC verification happens at
+  // the verification boundary (EI-5C), not in this pure validator.
   if (claim.acceptanceStatus === 'SECURITY_QUALIFIED') {
+    if (!ctx.verifierAuthority || ctx.verifierAuthority.trim().length === 0) {
+      reasons.push(
+        'no trusted verifier authority configured: verifierAuthority is empty',
+      );
+    }
     if (claim.verifierIdentity === ctx.implementerIdentity) {
       reasons.push(
         'self-approved security qualification: verifierIdentity equals implementerIdentity',
       );
     }
-    // Verifier must be authenticated by a trusted authority, not self-asserted.
-    // In the pure validator we check that the verifierIdentity is non-empty
-    // and different from the implementer; full authentication is done at the
-    // verification boundary (EI-5C).
     if (!claim.verifierIdentity || claim.verifierIdentity.trim().length === 0) {
       reasons.push('missing verifier identity');
     }

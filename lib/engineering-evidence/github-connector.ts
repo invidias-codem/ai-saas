@@ -10,7 +10,11 @@
 // candidate implementation).
 
 import { sha256Bytes } from '@/lib/research/contracts';
-import type { VerificationRun, VerificationReceipt } from './receipts';
+import type {
+  VerificationPolicy,
+  VerificationReceipt,
+  VerificationRun,
+} from './receipts';
 
 export interface GitHubAuth {
   token: string; // from trusted secret store, not from candidate
@@ -91,7 +95,7 @@ export class GitHubConnector {
     // List workflow runs for the repository, filtered by commit SHA
     const runs = (await this.request(
       `/actions/runs?head_sha=${encodeURIComponent(commitSha)}`,
-    )) as { workflow_runs: Array<{ id: number; name: string; status: string; conclusion: string | null; run_number: number }> };
+    )) as { workflow_runs: Array<{ id: number; name: string; head_sha: string; status: string; conclusion: string | null; run_number: number; attempt: number }> };
 
     const matching = runs.workflow_runs.find(
       (r) => r.head_sha === commitSha || r.head_sha?.toLowerCase() === commitSha.toLowerCase(),
@@ -234,19 +238,38 @@ export function evidenceToVerificationRun(
 
 /**
  * Convert a VerificationRun into a VerificationReceipt.
+ *
+ * Check results are derived from actual job step outcomes — a successful
+ * workflow never implies every required check passed. Each required check
+ * must have its own observed result from the workflow evidence.
  */
 export function runToReceipt(
   run: VerificationRun,
-  policy: { policyId: string; policyVersion: string; requiredChecks: string[] },
+  policy: VerificationPolicy,
+  jobStepOutcomes: Record<string, { passed: boolean; conclusion: string | null }>,
 ): VerificationReceipt {
   const now = new Date().toISOString();
   const checkResults: Record<string, { passed: boolean; reason?: string }> = {};
+
   for (const check of policy.requiredChecks) {
-    checkResults[check] = {
-      passed: run.structuredOutcome === 'PASSED',
-      reason: run.structuredOutcome === 'PASSED' ? undefined : run.structuredOutcome,
-    };
+    const observed = jobStepOutcomes[check];
+    if (!observed) {
+      // Check not observed in workflow evidence — fail-closed
+      checkResults[check] = {
+        passed: false,
+        reason: `check not observed in workflow evidence: ${check}`,
+      };
+    } else if (!observed.passed) {
+      checkResults[check] = {
+        passed: false,
+        reason: `check failed: ${check} (conclusion=${observed.conclusion})`,
+      };
+    } else {
+      checkResults[check] = { passed: true };
+    }
   }
+
+  const allChecksPassed = Object.values(checkResults).every((c) => c.passed);
 
   return {
     receiptId: crypto.randomUUID(),
@@ -255,15 +278,8 @@ export function runToReceipt(
     candidateCommitSha: run.candidateCommitSha,
     policyDigest: run.policyDigest,
     toolchainIdentity: run.verifierIdentity,
-    policy: {
-      policyId: policy.policyId,
-      policyVersion: policy.policyVersion,
-      requiredChecks: policy.requiredChecks,
-      allowedAxioms: [],
-      disallowedAxioms: [],
-      timeoutMs: 0,
-    },
-    outcome: run.structuredOutcome,
+    policy,
+    outcome: allChecksPassed ? 'PASSED' : 'FAILED',
     checkResults,
     command: run.command,
     exitStatus: run.exitStatus,
