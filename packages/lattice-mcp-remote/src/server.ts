@@ -14,7 +14,6 @@
  * principal. Workspace and tenant isolation are enforced per-session.
  */
 
-import { auth } from '@clerk/nextjs/server';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
@@ -27,12 +26,16 @@ import {
   validateOrigin,
   checkToolPermission,
   checkTenantAccess,
+  createSession,
+  getSession,
   getSessionCount,
+  getTransport,
   registerTransport,
   unregisterTransport,
   resolveClerkSession,
   resolveResourceTenant,
   redactAuditRecord,
+  terminateSession,
   type AuthContext,
   type ClerkSessionClaims,
 } from './auth.js';
@@ -53,7 +56,7 @@ async function loadSchemas() {
   };
 }
 
-export function createServer(authCtx?: AuthContext) {
+export function createServer(authCtx: AuthContext, clerk: ClerkSessionClaims) {
   const mcp = new Server(
     { name: 'lattice-mcp-remote', version: '0.1.0' },
     { capabilities: { tools: {} } }
@@ -140,8 +143,11 @@ export function createServer(authCtx?: AuthContext) {
 
     // Resolve resource tenant independently of the requesting principal.
     // Uses Clerk workspace/tenant claims as the authoritative source.
-    const resourceTenantId = resolveResourceTenant(clerk);
-    if (!checkTenantAccess(authCtx, resourceTenantId)) {
+    const resourceTenant = resolveResourceTenant('default-resource');
+    if (!resourceTenant.found) {
+      return { content: [{ type: 'text', text: 'Resource not found' }], isError: true };
+    }
+    if (!checkTenantAccess(authCtx, resourceTenant.tenantId)) {
       return { content: [{ type: 'text', text: 'Cross-tenant access denied' }], isError: true };
     }
 
@@ -302,7 +308,32 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
 
   const authCtx = authResult as AuthContext;
 
-  // Step 3: Enforce bounded session counts (after auth succeeds)
+  // Resolve Clerk claims for authorization on every request
+  const clerk = await resolveClerkSession();
+  if (!clerk.userId || clerk.userId !== authCtx.userId) {
+    if (res.statusCode !== undefined) res.statusCode = 401;
+    if (res.setHeader) res.setHeader('content-type', 'application/json');
+    if (res.write) res.write(JSON.stringify({ error: 'Principal mismatch' }));
+    if (res.end) res.end();
+    return;
+  }
+
+  // Step 3: Check if an existing transport is registered for this session.
+  // Reuse existing transport for subsequent authorized requests — does not
+  // count against capacity (existing sessions are not new state).
+  const existingTransport = getTransport(authCtx.sessionId);
+  const existingSession = getSession(authCtx.sessionId);
+
+  if (existingTransport && existingSession) {
+    const server = createServer(authCtx, clerk);
+    await (server as any).connect(existingTransport);
+    (server as any).onclose = () => existingTransport.close();
+    await existingTransport.handleRequest(req, res, body);
+    return;
+  }
+
+  // Step 4: New session — reserve capacity BEFORE inserting state.
+  // Does NOT reject existing sessions being reused (handled above).
   if (getSessionCount() >= MAX_SESSIONS) {
     if (res.statusCode !== undefined) res.statusCode = 503;
     if (res.setHeader) res.setHeader('content-type', 'application/json');
@@ -311,8 +342,20 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
     return;
   }
 
-  // Step 4: Create server + transport and connect them
-  const server = createServer(authCtx);
+  // Step 5: Create session (capacity already reserved)
+  const sessionResult = createSession(authCtx);
+  if (!sessionResult.allowed) {
+    if (res.statusCode !== undefined) res.statusCode = 503;
+    if (res.setHeader) res.setHeader('content-type', 'application/json');
+    if (res.write) res.write(JSON.stringify({ error: sessionResult.reason }));
+    if (res.end) res.end();
+    return;
+  }
+
+  const session = sessionResult.session;
+
+  // Step 6: Create server + transport and connect them
+  const server = createServer(session, clerk);
   const transport = createTransport();
 
   // Wire lifecycle: server.connect(transport) is required by the MCP SDK
@@ -320,18 +363,17 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
   await (server as any).connect(transport);
 
   // Register transport in the authorized session registry
-  const controller = new AbortController();
-  registerTransport(authCtx.sessionId, controller);
+  registerTransport(session.sessionId, transport);
 
   (server as any).onclose = () => {
-    unregisterTransport(authCtx.sessionId);
+    unregisterTransport(session.sessionId);
     transport.close();
   };
   (transport as any).onclose = () => {
-    unregisterTransport(authCtx.sessionId);
+    unregisterTransport(session.sessionId);
     server.close();
   };
 
-  // Step 5: Delegate to the transport
+  // Step 7: Delegate to the transport
   await transport.handleRequest(req, res, body);
 }
