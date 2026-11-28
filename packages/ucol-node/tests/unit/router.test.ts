@@ -10,7 +10,9 @@ import {
   estimateTokens,
   applyFormat,
 } from '../../src/router/format.js';
-import type { ModelID, ContextSliceItem } from '../../src/store/schema.js';
+import type { ModelID, KnowledgeItem, Artifact, HistoryItem, ContextSliceItem } from '../../src/store/schema.js';
+
+type ContextItem = KnowledgeItem | Artifact | HistoryItem;
 
 // ── Format Adapter ────────────────────────────────────────────────────────────
 
@@ -55,15 +57,30 @@ describe('estimateTokens()', () => {
 // ── Greedy Pack ───────────────────────────────────────────────────────────────
 
 describe('greedyPack()', () => {
-  function makeItem(id: string, content: string, score: number): ContextSliceItem {
-    return { item_id: id, item_type: 'knowledge', score, formatted: content };
+  function makeContextItem(id: string, content: string, score: number): KnowledgeItem {
+    return {
+      id,
+      content,
+      type: 'FACT',
+      confidence: score,
+      source: 'did:ucol:test-agent',
+      valid_from: new Date().toISOString(),
+      valid_until: null,
+      provenance: 'test',
+      signature: '',
+      embedding: null,
+      security_tier: 'INTERNAL',
+    };
+  }
+  function makeScoredItem(item: KnowledgeItem, score: number) {
+    return { item, score };
   }
 
   it('respects token budget (CONF-041)', () => {
     const items = [
-      makeItem('1', 'a'.repeat(400), 0.9),  // ~100 tokens
-      makeItem('2', 'b'.repeat(400), 0.8),
-      makeItem('3', 'c'.repeat(400), 0.7),
+      makeScoredItem(makeContextItem('1', 'a'.repeat(400), 0.9), 0.9),
+      makeScoredItem(makeContextItem('2', 'b'.repeat(400), 0.8), 0.8),
+      makeScoredItem(makeContextItem('3', 'c'.repeat(400), 0.7), 0.7),
     ];
     const packed = greedyPack(items, 150, 'PLAIN_TEXT');
     const totalTokens = estimateTokens(packed);
@@ -71,16 +88,16 @@ describe('greedyPack()', () => {
   });
 
   it('returns empty array when budget is 0', () => {
-    const items = [makeItem('1', 'some content', 0.9)];
+    const items = [makeScoredItem(makeContextItem('1', 'some content', 0.9), 0.9)];
     expect(greedyPack(items, 0, 'PLAIN_TEXT')).toHaveLength(0);
   });
 
   it('selects highest-scoring items first', () => {
     const items = [
-      makeItem('low',  'low score item',    0.3),
-      makeItem('high', 'high score item',   0.9),
-      makeItem('med',  'medium score item', 0.6),
-    ];
+      makeScoredItem(makeContextItem('low', 'low score item', 0.3), 0.3),
+      makeScoredItem(makeContextItem('high', 'high score item', 0.9), 0.9),
+      makeScoredItem(makeContextItem('med', 'medium score item', 0.6), 0.6),
+    ].sort((a, b) => b.score - a.score); // sort by score DESC as required
     const packed = greedyPack(items, 5000, 'PLAIN_TEXT');
     expect(packed[0].item_id).toBe('high');
   });
@@ -89,30 +106,77 @@ describe('greedyPack()', () => {
 // ── Format Application ────────────────────────────────────────────────────────
 
 describe('applyFormat()', () => {
-  const items: ContextSliceItem[] = [
-    { item_id: 'k1', item_type: 'knowledge', score: 0.9, formatted: 'PostgreSQL 15 in use' },
-    { item_id: 'k2', item_type: 'knowledge', score: 0.8, formatted: 'No raw card numbers' },
+  const scoredItems: Array<{ item: KnowledgeItem; score: number }> = [
+    {
+      item: {
+        id: 'k1',
+        content: 'PostgreSQL 15 in use',
+        type: 'FACT',
+        confidence: 0.9,
+        source: 'did:ucol:test-agent',
+        valid_from: new Date().toISOString(),
+        valid_until: null,
+        provenance: 'test',
+        signature: '',
+        embedding: null,
+        security_tier: 'INTERNAL',
+      },
+      score: 0.9,
+    },
+    {
+      item: {
+        id: 'k2',
+        content: 'No raw card numbers',
+        type: 'CONSTRAINT',
+        confidence: 0.8,
+        source: 'did:ucol:test-agent',
+        valid_from: new Date().toISOString(),
+        valid_until: null,
+        provenance: 'test',
+        signature: '',
+        embedding: null,
+        security_tier: 'INTERNAL',
+      },
+      score: 0.8,
+    },
   ];
 
   it('XML_TAGGED format wraps items in XML tags', () => {
-    const result = applyFormat(items, 'XML_TAGGED');
-    expect(result).toContain('<');
-    expect(result).toContain('>');
+    const result = applyFormat(scoredItems, 'XML_TAGGED');
+    expect(result).toBeInstanceOf(Array);
+    expect(result.length).toBeGreaterThan(0);
+    for (const item of result) {
+      expect(item.formatted).toContain('<');
+      expect(item.formatted).toContain('>');
+    }
+    
   });
 
   it('MARKDOWN_HEADERS format produces markdown', () => {
-    const result = applyFormat(items, 'MARKDOWN_HEADERS');
-    expect(result).toContain('#');
+    const result = applyFormat(scoredItems, 'MARKDOWN_HEADERS');
+    expect(result).toBeInstanceOf(Array);
+    expect(result.length).toBeGreaterThan(0);
+    for (const item of result) {
+      expect(item.formatted).toContain('#');
+    }
   });
 
-  it('JSON_STRUCTURED format is valid JSON', () => {
-    const result = applyFormat(items, 'JSON_STRUCTURED');
-    expect(() => JSON.parse(result)).not.toThrow();
+  it('JSON_STRUCTURED format produces valid JSON items', () => {
+    const result = applyFormat(scoredItems, 'JSON_STRUCTURED');
+    expect(Array.isArray(result)).toBe(true);
+    expect(result.length).toBeGreaterThan(0);
+    // Each item should have a formatted field that is valid JSON
+    for (const item of result) {
+      expect(() => JSON.parse(item.formatted)).not.toThrow();
+    }
   });
 
   it('PLAIN_TEXT format is human-readable without markup', () => {
-    const result = applyFormat(items, 'PLAIN_TEXT');
-    expect(result).toContain('PostgreSQL 15');
+    const result = applyFormat(scoredItems, 'PLAIN_TEXT');
+    expect(result).toBeInstanceOf(Array);
+    expect(result.length).toBeGreaterThan(0);
+    // At least one item should contain the expected text
+    expect(result.some((item) => item.formatted.includes('PostgreSQL 15'))).toBe(true);
   });
 });
 

@@ -26,14 +26,14 @@ jest.mock('@google/generative-ai', () => ({
 
 // Mock ContextStore
 const mockGetSessionHistory = jest.fn();
-const mockInsertKnowledge = jest.fn() as any;
+const mockUpsertKnowledge = jest.fn() as any;
 const mockMarkDistilled = jest.fn() as any;
 
 jest.mock('../../src/store/index.js', () => ({
   ContextStore: jest.fn(() => ({
     getSessionHistory: mockGetSessionHistory,
-    insertKnowledge: mockInsertKnowledge,
-    markHistoryDistilled: mockMarkDistilled,
+    upsertKnowledge: mockUpsertKnowledge,
+    markDistilled: mockMarkDistilled,
   })),
 }));
 
@@ -76,18 +76,18 @@ describe('Engram Engine', () => {
     (mockGetSessionHistory as any).mockResolvedValue(makeHistory(20));
   });
 
-  it('CONF-060: distillation processes history and calls insertKnowledge', async () => {
+  it('CONF-060: distillation processes history and calls upsertKnowledge', async () => {
     const result = await engine.distill('sess-test', 'did:ucol:test-agent');
     expect(result.output_k_items).toBeGreaterThanOrEqual(0);
-    // insertKnowledge called for items above threshold
-    expect(mockInsertKnowledge).toHaveBeenCalled();
+    // upsertKnowledge called for items above threshold
+    expect(mockUpsertKnowledge).toHaveBeenCalled();
   });
 
   it('CONF-061: items below confidence 0.3 are NOT persisted', async () => {
     await engine.distill('sess-test', 'did:ucol:test-agent');
 
     // Check all inserted items meet minimum threshold
-    for (const call of mockInsertKnowledge.mock.calls) {
+    for (const call of mockUpsertKnowledge.mock.calls) {
       const item = call[0] as { confidence: number };
       expect(item.confidence).toBeGreaterThanOrEqual(0.3);
     }
@@ -127,7 +127,7 @@ describe('Engram Engine', () => {
     await engine.distill('sess-test', 'did:ucol:test-agent');
 
     // No knowledge items persisted (extraction failed)
-    expect(mockInsertKnowledge).not.toHaveBeenCalled();
+    expect(mockUpsertKnowledge).not.toHaveBeenCalled();
 
     // markDistilled called with empty array — no items marked distilled
     expect(mockMarkDistilled).toHaveBeenCalledWith([]);

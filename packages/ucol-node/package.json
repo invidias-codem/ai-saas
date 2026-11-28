@@ -43,7 +43,8 @@
       "**/*.test.ts"
     ],
     "moduleNameMapper": {
-      "^(\\.{1,2}/.*)\\.js$": "$1"
+      "^(\\.{1,2}/.*)\\.js$": "$1",
+      "^uuid$": "<rootDir>/__mocks__/uuid.js"
     },
     "transform": {
       "^.+\\.tsx?$": [
@@ -57,7 +58,7 @@
       ]
     },
     "transformIgnorePatterns": [
-      "node_modules/(?!(@noble/ed25519|bs58)/)"
+      "/node_modules/(?!(@noble|bs58|uuid|@smithy)).*"
     ]
   }
 }
