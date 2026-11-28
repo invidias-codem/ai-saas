@@ -34,6 +34,10 @@ export const VerificationPolicySchema = z.object({
   requiredChecks: z.array(z.string()).min(1), // check names that must pass
   requiredCommands: z.array(z.string()).min(1), // verification commands that must run
   requiredTests: z.array(z.string()).min(1), // test identities that must pass
+  requiredArtifacts: z.array(z.object({
+    name: z.string().min(1),
+    expectedDigest: z.string().min(1),
+  })).default([]), // artifacts with expected SHA-256 digests
   requiredEnvironments: z.array(z.string()).min(1), // accepted runtime environments
   allowedFeatureFlags: z.array(z.string()).default([]), // features that may be enabled
   timeoutMs: z.number().int().positive(),
