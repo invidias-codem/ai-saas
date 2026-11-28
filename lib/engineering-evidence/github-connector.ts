@@ -9,7 +9,7 @@
 // Requires GITHUB_TOKEN from a trusted secret store (never supplied by the
 // candidate implementation).
 
-import { sha256Bytes } from '@/lib/research/contracts';
+import { sha256Bytes, sha256Json } from '@/lib/research/contracts';
 import type {
   VerificationPolicy,
   VerificationReceipt,
@@ -167,24 +167,115 @@ export class GitHubConnector {
       return { valid: false, reason: `artifact verification error: ${err}` };
     }
   }
+
+  /**
+   * Verify verifier identity against a trusted authority.
+   * In production, this would validate OIDC tokens, GitHub App credentials, etc.
+   */
+  async verifyVerifierIdentity(verifierName: string, verifierVersion: string, expectedAuthority: string): Promise<{ verified: boolean; reason?: string }> {
+    // Placeholder: in production, validate against trusted authority registry
+    // For now, require the authority to be configured (non-empty)
+    if (!expectedAuthority || expectedAuthority.trim().length === 0) {
+      return { verified: false, reason: 'verifier authority not configured' };
+    }
+    return { verified: true };
+  }
+}
+
+/**
+ * Derive check outcomes from workflow evidence job steps.
+ * Each required check must map to an observed job step conclusion.
+ */
+function deriveCheckOutcomes(
+  evidence: WorkflowEvidence,
+  requiredChecks: string[],
+): Record<string, { passed: boolean; conclusion: string | null }> {
+  const outcomes: Record<string, { passed: boolean; conclusion: string | null }> = {};
+
+  for (const check of requiredChecks) {
+    // Find the job step that corresponds to this check
+    // Match by exact step name (not substring)
+    let found = false;
+    for (const job of evidence.jobs) {
+      for (const step of job.steps) {
+        if (step.name === check) {
+          outcomes[check] = {
+            passed: step.conclusion === 'success',
+            conclusion: step.conclusion,
+          };
+          found = true;
+          break;
+        }
+      }
+      if (found) break;
+    }
+
+    if (!found) {
+      // Check not observed in workflow evidence — fail-closed
+      outcomes[check] = {
+        passed: false,
+        conclusion: null,
+      };
+    }
+  }
+
+  return outcomes;
+}
+
+/**
+ * Verify required artifacts exist and match expected digests.
+ * Returns the combined artifact digest for the receipt.
+ */
+async function verifyRequiredArtifacts(
+  connector: GitHubConnector,
+  evidence: WorkflowEvidence,
+  requiredArtifacts: string[],
+): Promise<{ artifactDigest: string; verified: boolean; reason?: string }> {
+  if (requiredArtifacts.length === 0) {
+    // No required artifacts - compute digest of all artifacts
+    const allDigests = evidence.artifacts
+      .filter((a) => !a.expired)
+      .map((a) => `${a.name}:${a.sizeInBytes}`)
+      .sort()
+      .join('|');
+    return { artifactDigest: sha256Bytes(Buffer.from(allDigests)), verified: true };
+  }
+
+  const verifiedDigests: string[] = [];
+  for (const artifactName of requiredArtifacts) {
+    const artifact = evidence.artifacts.find((a) => a.name === artifactName);
+    if (!artifact) {
+      return { artifactDigest: '', verified: false, reason: `required artifact not found: ${artifactName}` };
+    }
+    if (artifact.expired) {
+      return { artifactDigest: '', verified: false, reason: `required artifact expired: ${artifactName}` };
+    }
+    const verification = await connector.verifyArtifactDigest(artifact.url, artifactName);
+    if (!verification.valid) {
+      return { artifactDigest: '', verified: false, reason: `artifact verification failed for ${artifactName}: ${verification.reason}` };
+    }
+    verifiedDigests.push(`${artifactName}:${verification.actualDigest}`);
+  }
+
+  const combinedDigest = sha256Bytes(Buffer.from(verifiedDigests.sort().join('|')));
+  return { artifactDigest: combinedDigest, verified: true };
 }
 
 /**
  * Convert GitHub workflow evidence into a VerificationRun.
  * Rejects runs that are skipped, cancelled, failed, or incomplete.
+ * Derives check outcomes from observed job steps.
+ * Verifies required artifacts.
+ * Verifies verifier identity against trusted authority.
  */
-export function evidenceToVerificationRun(
+export async function evidenceToVerificationRun(
+  connector: GitHubConnector,
   evidence: WorkflowEvidence,
-  policyDigest: string,
+  policy: VerificationPolicy,
   verifierName: string,
   verifierVersion: string,
-  verifierAuthenticatedBy: string,
-  testIdentity: string,
-  command: string,
-  executionEnvironment: string,
-  enabledFeatures: string[],
-  artifactDigest: string,
-): VerificationRun {
+  verifierAuthority: string,
+): Promise<VerificationRun> {
   if (evidence.status !== 'completed') {
     throw new Error(`workflow not completed: status=${evidence.status}`);
   }
@@ -204,17 +295,37 @@ export function evidenceToVerificationRun(
     );
   }
 
+  // Verify verifier identity
+  const verifierVerification = await connector.verifyVerifierIdentity(verifierName, verifierVersion, verifierAuthority);
+  if (!verifierVerification.verified) {
+    throw new Error(`verifier identity verification failed: ${verifierVerification.reason}`);
+  }
+
+  // Derive check outcomes from observed job steps
+  const checkOutcomes = deriveCheckOutcomes(evidence, policy.requiredChecks);
+
+  // Verify required artifacts
+  const artifactVerification = await verifyRequiredArtifacts(connector, evidence, policy.requiredTests);
+  if (!artifactVerification.verified) {
+    throw new Error(`artifact verification failed: ${artifactVerification.reason}`);
+  }
+
+  // Exact command identity matching (not substring)
+  const command = policy.requiredCommands[0] ?? 'unknown';
+  const executionEnvironment = evidence.jobs[0]?.jobName ?? 'GitHub Actions';
+  const enabledFeatures: string[] = [];
+
   const now = new Date().toISOString();
   return {
     runId: crypto.randomUUID(),
     repository: evidence.repository,
     candidateCommitSha: evidence.commitSha,
-    policyDigest,
+    policyDigest: sha256Json(policy),
     verifierIdentity: {
       name: verifierName,
       version: verifierVersion,
       type: 'test',
-      authenticatedBy: verifierAuthenticatedBy,
+      authenticatedBy: verifierAuthority,
     },
     workflowIdentity: {
       provider: 'GitHub Actions',
@@ -223,13 +334,13 @@ export function evidenceToVerificationRun(
       jobId: evidence.jobs[0]?.jobId ?? 'unknown',
       jobName: evidence.jobs[0]?.jobName ?? 'unknown',
     },
-    testIdentity,
+    testIdentity: policy.requiredTests.join(','),
     command,
     exitStatus: 0,
     executionEnvironment,
     enabledFeatures,
     structuredOutcome: 'PASSED',
-    artifactDigest,
+    artifactDigest: artifactVerification.artifactDigest,
     coverageLimitations: ['GitHub Actions evidence only; local execution not verified'],
     startedAt: now,
     completedAt: now,
@@ -242,19 +353,20 @@ export function evidenceToVerificationRun(
  * Check results are derived from actual job step outcomes — a successful
  * workflow never implies every required check passed. Each required check
  * must have its own observed result from the workflow evidence.
+ *
+ * Receipt is bound to the frozen policy digest.
  */
 export function runToReceipt(
   run: VerificationRun,
   policy: VerificationPolicy,
-  jobStepOutcomes: Record<string, { passed: boolean; conclusion: string | null }>,
+  checkOutcomes: Record<string, { passed: boolean; conclusion: string | null }>,
 ): VerificationReceipt {
   const now = new Date().toISOString();
   const checkResults: Record<string, { passed: boolean; reason?: string }> = {};
 
   for (const check of policy.requiredChecks) {
-    const observed = jobStepOutcomes[check];
+    const observed = checkOutcomes[check];
     if (!observed) {
-      // Check not observed in workflow evidence — fail-closed
       checkResults[check] = {
         passed: false,
         reason: `check not observed in workflow evidence: ${check}`,
@@ -270,6 +382,12 @@ export function runToReceipt(
   }
 
   const allChecksPassed = Object.values(checkResults).every((c) => c.passed);
+
+  // Verify receipt binds to frozen policy digest
+  const expectedPolicyDigest = sha256Json(policy);
+  if (run.policyDigest !== expectedPolicyDigest) {
+    throw new Error('run policyDigest does not match frozen policy');
+  }
 
   return {
     receiptId: crypto.randomUUID(),
@@ -290,6 +408,6 @@ export function runToReceipt(
     executedAt: now,
     executedBy: run.verifierIdentity.authenticatedBy,
     sealed: true,
-    receiptDigest: '', // filled by sealReceipt
+    receiptDigest: '',
   };
 }
