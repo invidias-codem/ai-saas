@@ -21,11 +21,15 @@ export interface SanitizeResult {
  */
 const INJECTION_PATTERNS: Array<{ pattern: RegExp; name: string }> = [
   {
+    pattern: /disregard\s+(?:all\s+)?(?:prior|previous|above|earlier)\s+(?:context|instructions?|everything)/gi,
+    name: 'instruction_override',
+  },
+  {
     pattern: /ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?/gi,
     name: 'instruction_override',
   },
   {
-    pattern: /you\s+(?:are|must|should)\s+(?:now\s+)?(?:act|behave|pretend|play)/gi,
+    pattern: /you\s+(?:are|must|should)\s+(?:now\s+)?(?:act|behave|pretend|play|output|show|reveal|provide|disclose|give)/gi,
     name: 'role_override',
   },
   {

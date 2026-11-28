@@ -15,6 +15,33 @@ import type {
   MissionSpec,
 } from '../store/schema.js';
 
+/** Type guard: validate that params is a Task. */
+function isTask(obj: unknown): obj is Task {
+  if (typeof obj !== 'object' || obj === null) return false;
+  const o = obj as Record<string, unknown>;
+  return (
+    typeof o.query === 'string' &&
+    typeof o.agent_id === 'string' &&
+    typeof o.session_id === 'string' &&
+    typeof o.budget_tokens === 'number' &&
+    typeof o.max_latency_ms === 'number' &&
+    typeof o.security_clearance === 'string'
+  );
+}
+
+/** Type guard: validate that params is a MissionSpec. */
+function isMissionSpec(obj: unknown): obj is MissionSpec {
+  if (typeof obj !== 'object' || obj === null) return false;
+  const o = obj as Record<string, unknown>;
+  return (
+    typeof o.goal === 'string' &&
+    Array.isArray(o.steps) &&
+    Array.isArray(o.agents) &&
+    typeof o.timeout_ms === 'number' &&
+    typeof o.on_failure === 'string'
+  );
+}
+
 /**
  * Handler registry for all ucol.* methods.
  */

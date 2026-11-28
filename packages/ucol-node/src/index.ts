@@ -9,14 +9,16 @@
 import { v4 as uuidv4 } from 'uuid';
 import type { Server } from 'node:http';
 import {
-  generateNodeIdentity,
+  initNodeIdentity,
   type NodeIdentity,
+  sign,
 } from './identity/index.js';
 import { ContextStore } from './store/index.js';
+import { createUCOLClient } from './store/supabase.js';
 import { ContextRouter } from './router/index.js';
 import { SessionManager } from './session/index.js';
-import { EngramDistiller } from './engram/index.js';
-import { MissionOrchestrator } from './mission/index.js';
+import { EngramEngine } from './engram/index.js';
+import { MissionManager } from './mission/index.js';
 import { startServer } from './api/server.js';
 import type {
   Task,
@@ -39,7 +41,7 @@ export interface UCOLNodeConfig {
   /** Supabase project URL */
   supabaseUrl: string;
   /** Supabase service-role key (server-only, never expose to browser) */
-  supabaseServiceKey: string;
+  supabaseKey: string;
   /** Google Gemini API key (for embedding + classification) */
   geminiApiKey: string;
   /** HTTP port for JSON-RPC server (default: 3001) */
@@ -109,13 +111,17 @@ export interface NodeInfoResult {
  * ```
  */
 export class UCOLNode {
-  private readonly config: Required<UCOLNodeConfig>;
+  private readonly config: UCOLNodeConfig & {
+    port: number;
+    operator: string;
+    sessionTtlSeconds: number;
+  };
   private identity!: NodeIdentity;
   private store!: ContextStore;
   private router!: ContextRouter;
   private sessionManager!: SessionManager;
-  private engram!: EngramDistiller;
-  private missions!: MissionOrchestrator;
+  private engram!: EngramEngine;
+  private missions!: MissionManager;
   private server: Server | null = null;
   private startedAt: Date | null = null;
 
@@ -133,14 +139,14 @@ export class UCOLNode {
    */
   async start(): Promise<void> {
     // Identity
-    this.identity = this.config.identity ?? await generateNodeIdentity();
+    this.identity = this.config.identity ?? (await initNodeIdentity());
 
     // Storage
-    this.store = new ContextStore(
+    const supabase = createUCOLClient(
       this.config.supabaseUrl,
-      this.config.supabaseServiceKey,
-      this.config.geminiApiKey,
+      this.config.supabaseKey,
     );
+    this.store = new ContextStore(supabase);
 
     // Session manager
     this.sessionManager = new SessionManager(this.store, this.config.sessionTtlSeconds);
@@ -149,16 +155,16 @@ export class UCOLNode {
     this.router = new ContextRouter(this.store, this.config.geminiApiKey);
 
     // Engram distiller
-    this.engram = new EngramDistiller(this.store, this.config.geminiApiKey);
+    this.engram = new EngramEngine(this.store, this.config.geminiApiKey);
 
     // Mission orchestrator
-    this.missions = new MissionOrchestrator(this.store, this.sessionManager);
+    this.missions = new MissionManager();
 
     // HTTP server
     this.server = startServer(this, this.config.port);
     this.startedAt = new Date();
 
-    console.log(`[UCOLNode] Started — ID: ${this.identity.did}`);
+    console.log(`[UCOLNode] Started — ID: ${this.identity.nodeId}`);
   }
 
   /**
@@ -188,17 +194,17 @@ export class UCOLNode {
       : 0;
 
     return {
-      node_id: this.identity?.did ?? 'did:ucol:node:uninitialized',
+      node_id: this.identity.nodeId,
       version: '0.1.0',
       min_version: '0.1.0',
       capabilities: ['ROUTING', 'MEMORY', 'EXECUTION', 'SYNTHESIS', 'GATEWAY'],
       uptime_seconds: uptimeSeconds,
       operator: this.config.operator,
       graph_stats: {
-        knowledge_items: 0,   // TODO: query store for counts
+        knowledge_items: 0, // TODO: query store for counts
         artifacts: 0,
         relationships: 0,
-        active_sessions: this.sessionManager?.activeSessionCount() ?? 0,
+        active_sessions: this.sessionManager.activeCount,
       },
       health: 'ok',
     };
@@ -210,11 +216,12 @@ export class UCOLNode {
    */
   async route(task: Task): Promise<RoutingDecision> {
     await this.assertSessionValid(task.session_id);
-    const session = await this.sessionManager.get(task.session_id);
+    const session = await this.sessionManager.getSession(task.session_id);
     // Apply session clearance to task
     const effectiveTask: Task = {
       ...task,
-      security_clearance: task.security_clearance ?? session.security_clearance,
+      security_clearance:
+        task.security_clearance ?? session?.security_clearance ?? 'PUBLIC',
     };
     return this.router.route(effectiveTask);
   }
@@ -222,9 +229,16 @@ export class UCOLNode {
   /**
    * Store context items (K, A, H, R) in the knowledge graph.
    */
-  async putContext(fragment: ContextFragment, sessionId: string): Promise<PutResult> {
+  async putContext(
+    fragment: ContextFragment,
+    sessionId: string,
+  ): Promise<PutResult> {
     await this.assertSessionValid(sessionId);
-    return this.store.putFragment(fragment, sessionId);
+    const result = await this.store.putFragment(fragment, sessionId);
+    return {
+      contextId: result.context_id,
+      itemsStored: result.items_stored,
+    };
   }
 
   /**
@@ -236,9 +250,15 @@ export class UCOLNode {
     filters?: QueryFilters,
   ): Promise<ContextQueryResponse> {
     if (sessionId) await this.assertSessionValid(sessionId);
-    const session = sessionId ? await this.sessionManager.get(sessionId) : null;
-    const clearance = filters?.security_tier_max ?? session?.security_clearance ?? 'PUBLIC';
-    return this.store.query(query, { ...filters, security_tier_max: clearance });
+    const session = sessionId
+      ? await this.sessionManager.getSession(sessionId)
+      : null;
+    const clearance =
+      filters?.security_tier_max ?? session?.security_clearance ?? 'PUBLIC';
+    return this.store.query(query, {
+      ...filters,
+      security_tier_max: clearance,
+    });
   }
 
   /**
@@ -256,12 +276,13 @@ export class UCOLNode {
     // Serialize and sign
     const payload = JSON.stringify(ctx);
     const payloadBytes = new TextEncoder().encode(payload);
-    const signature = await this.identity.sign(payloadBytes);
-    const bundle = Buffer.from(JSON.stringify({
-      ucol_version: '0.1.0',
-      udif_version: '2.0',
-      exported_at: new Date().toISOString(),
-      exported_by: this.identity.did,
+    const signature = await sign(payloadBytes, this.identity.privateKey);
+    const bundle = Buffer.from(
+      JSON.stringify({
+        ucol_version: '0.1.0',
+        udif_version: '2.0',
+        exported_at: new Date().toISOString(),
+        exported_by: this.identity.nodeId,
       payload: ctx,
       signature,
       payload_hash: await sha256Hex(payloadBytes),
@@ -294,7 +315,7 @@ export class UCOLNode {
     const result = await this.store.putFragment(parsed.payload as ContextFragment, 'import');
     return {
       contextId: uuidv4(),
-      itemsImported: result.itemsStored,
+      itemsImported: result.items_stored,
       conflicts: [],
       engramTriggered: false,
     };
@@ -322,39 +343,40 @@ export class UCOLNode {
 
     let engramTriggered = false;
     if (totalBytes > 50 * 1024) {
-      await this.engram.distill(sessionId, rawHistory);
+      await this.engram.distill(sessionId, this.identity.nodeId);
       engramTriggered = true;
     }
 
-    return this.sessionManager.close(sessionId, engramTriggered);
+    return this.sessionManager.close(sessionId);
   }
 
   /**
    * Create a new mission.
    */
   async createMission(spec: MissionSpec): Promise<{ mission_id: UUID }> {
-    return this.missions.create(spec);
+    return { mission_id: this.missions.create(spec).mission_id };
   }
 
   /**
    * Get current mission status.
    */
   async getMissionStatus(missionId: UUID): Promise<unknown> {
-    return this.missions.getStatus(missionId);
+    return this.missions.getMission(missionId);
   }
 
   /**
    * Cancel an active or paused mission.
    */
   async cancelMission(missionId: UUID, reason: string): Promise<{ ok: boolean }> {
-    return this.missions.cancel(missionId, reason);
+    this.missions.cancel(missionId, reason);
+    return { ok: true };
   }
 
   // ─── Private helpers ───────────────────────────────────────────────────────
 
   private async assertSessionValid(sessionId: string): Promise<void> {
-    const valid = await this.sessionManager.validate(sessionId);
-    if (!valid) {
+    const session = await this.sessionManager.getSession(sessionId);
+    if (!session) {
       const { UCOLError } = await import('./api/errors.js');
       throw new UCOLError(-33008, 'Session expired or not found');
     }
