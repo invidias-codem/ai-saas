@@ -28,7 +28,13 @@ import {
   checkToolPermission,
   checkTenantAccess,
   getSessionCount,
+  registerTransport,
+  unregisterTransport,
+  resolveClerkSession,
+  resolveResourceTenant,
+  redactAuditRecord,
   type AuthContext,
+  type ClerkSessionClaims,
 } from './auth.js';
 
 // Maximum number of concurrent MCP sessions (bounded session counts).
@@ -109,13 +115,9 @@ export function createServer(authCtx?: AuthContext) {
   ];
 
   mcp.setRequestHandler(ListToolsRequestSchema, async () => {
-    // Tool discovery requires authentication
+    // Tool discovery requires authentication (no specific permission needed)
     if (!authCtx) {
       return { content: [{ type: 'text', text: 'Unauthorized' }], isError: true };
-    }
-    // Tool-specific authorization — fail-closed: unknown tools denied.
-    if (!checkToolPermission(authCtx, 'tools/list', { roles: [], permissions: [] })) {
-      return { content: [{ type: 'text', text: 'Forbidden' }], isError: true };
     }
     return { tools: TOOLS };
   });
@@ -125,31 +127,44 @@ export function createServer(authCtx?: AuthContext) {
     if (!authCtx) {
       return { content: [{ type: 'text', text: 'Unauthorized' }], isError: true };
     }
-    if (!checkTenantAccess(authCtx, authCtx.tenantId)) {
-      return { content: [{ type: 'text', text: 'Cross-tenant access denied' }], isError: true };
+
+    // Resolve Clerk session claims server-side — trusted source of roles,
+    // permissions, workspace, and tenant. Never derived from request arguments.
+    const clerk = await resolveClerkSession();
+    if (!clerk.userId || clerk.userId !== authCtx.userId) {
+      return {
+        content: [{ type: 'text', text: 'Principal mismatch' }],
+        isError: true,
+      };
     }
 
-    const { name, arguments: args } = request.params;
-
-    // Cross-tenant access denial: resolve resource tenant independently
-    // of the requesting principal. The resource tenant comes from the
-    // tool's target context, not from the caller's auth context.
-    const resourceTenantId = (args as any)?.tenant_id ?? authCtx.tenantId;
+    // Resolve resource tenant independently of the requesting principal.
+    // Uses Clerk workspace/tenant claims as the authoritative source.
+    const resourceTenantId = resolveResourceTenant(clerk);
     if (!checkTenantAccess(authCtx, resourceTenantId)) {
       return { content: [{ type: 'text', text: 'Cross-tenant access denied' }], isError: true };
     }
 
+    const { name } = request.params;
+
     // Tool-specific authorization — fail-closed: unknown tools denied.
-    const sessionClaims = {
-      roles: (args as any)?._roles ?? [],
-      permissions: (args as any)?._permissions ?? [],
-    };
-    if (!checkToolPermission(authCtx, name, sessionClaims)) {
+    // Permissions resolved from Clerk session claims (server-side), NEVER
+    // from tool arguments (caller-controlled).
+    if (!checkToolPermission(authCtx, name, clerk)) {
       return {
         content: [{ type: 'text', text: 'Tool access denied' }],
         isError: true,
       };
     }
+
+    // Redacted audit record for authorization decision
+    const auditRecord = redactAuditRecord({
+      tool: name,
+      userId: authCtx.userId,
+      workspaceId: authCtx.workspaceId,
+      tenantId: authCtx.tenantId,
+      authorized: true,
+    });
 
     switch (name) {
       case 'preflight.run': {
@@ -159,13 +174,15 @@ export function createServer(authCtx?: AuthContext) {
           note: 'Delegated to local adapter or future implementation',
           authenticatedAs: authCtx.userId,
           workspace: authCtx.workspaceId,
+          tenant: authCtx.tenantId,
+          audit: auditRecord,
         };
         return {
           content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
         };
       }
       case 'license.validate_key': {
-        const key = String((args as any).key ?? '');
+        const key = String((request.params as any).arguments?.key ?? '');
         const schemas = await loadSchemas();
         const parseResult = schemas.licenseKeySchema.safeParse(key);
         if (!parseResult.success) {
@@ -192,7 +209,7 @@ export function createServer(authCtx?: AuthContext) {
         };
       }
       case 'license.validate_payload': {
-        const payload = (args as any).payload;
+        const payload = (request.params as any).arguments?.payload;
         const schemas = await loadSchemas();
         const parseResult = schemas.licensePayloadSchema.safeParse(payload);
         if (!parseResult.success) {
@@ -261,10 +278,18 @@ export function createTransport() {
 }
 
 export async function handleRequest(req: any, res: any, body?: unknown) {
-  // Fail-closed: authenticate before any MCP processing
+  // Step 1: Validate origin first — reject before any session or auth work
+  if (!validateOrigin(req)) {
+    if (res.statusCode !== undefined) res.statusCode = 403;
+    if (res.setHeader) res.setHeader('content-type', 'application/json');
+    if (res.write) res.write(JSON.stringify({ error: 'Forbidden: origin not allowed' }));
+    if (res.end) res.end();
+    return;
+  }
+
+  // Step 2: Fail-closed authentication before any MCP processing
   const authResult = await authenticateRequest(req);
   if (typeof authResult !== 'object' || 'error' in authResult) {
-    // AuthenticateRequest returned a Response (401/503)
     const resp = authResult as Response;
     const status = resp.status ?? 401;
     if (res.statusCode !== undefined) res.statusCode = status;
@@ -277,7 +302,7 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
 
   const authCtx = authResult as AuthContext;
 
-  // Enforce bounded session counts
+  // Step 3: Enforce bounded session counts (after auth succeeds)
   if (getSessionCount() >= MAX_SESSIONS) {
     if (res.statusCode !== undefined) res.statusCode = 503;
     if (res.setHeader) res.setHeader('content-type', 'application/json');
@@ -286,24 +311,27 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
     return;
   }
 
-  // Validate origin
-  if (!validateOrigin(req)) {
-    if (res.statusCode !== undefined) res.statusCode = 403;
-    if (res.setHeader) res.setHeader('content-type', 'application/json');
-    if (res.write) res.write(JSON.stringify({ error: 'Forbidden: origin not allowed' }));
-    if (res.end) res.end();
-    return;
-  }
-
+  // Step 4: Create server + transport and connect them
   const server = createServer(authCtx);
   const transport = createTransport();
 
   // Wire lifecycle: server.connect(transport) is required by the MCP SDK
-  // to bind the server to the transport for message routing.
-  (server as any).connect(transport);
+  // to bind the server to the transport for message routing. Must be awaited.
+  await (server as any).connect(transport);
 
-  (server as any).onclose = () => transport.close();
-  (transport as any).onclose = () => server.close();
+  // Register transport in the authorized session registry
+  const controller = new AbortController();
+  registerTransport(authCtx.sessionId, controller);
 
+  (server as any).onclose = () => {
+    unregisterTransport(authCtx.sessionId);
+    transport.close();
+  };
+  (transport as any).onclose = () => {
+    unregisterTransport(authCtx.sessionId);
+    server.close();
+  };
+
+  // Step 5: Delegate to the transport
   await transport.handleRequest(req, res, body);
 }

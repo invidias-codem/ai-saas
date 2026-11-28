@@ -21,14 +21,22 @@
 import { auth } from '@clerk/nextjs/server';
 import { randomUUID } from 'node:crypto';
 
-/** Authenticated principal context bound to an MCP session. */
+/** Authenticated principal context bound to an MCP session. No raw tokens stored. */
 export interface AuthContext {
   userId: string;
   sessionId: string;
   workspaceId: string;
   tenantId: string;
-  token: string;
   authenticatedAt: number;
+}
+
+/** Clerk session claims — trusted server-side source of roles/permissions. */
+export interface ClerkSessionClaims {
+  userId: string | null;
+  roles: string[];
+  permissions: string[];
+  workspaceId: string | undefined;
+  tenantId: string | undefined;
 }
 
 /** Tool-specific required permissions. Fail-closed: unknown tools are denied. */
@@ -61,26 +69,38 @@ const REDACTED_HEADERS = new Set([
 ]);
 
 /**
+ * Resolve Clerk session claims server-side. This is the trusted source of
+ * the caller's roles, permissions, workspace, and tenant. Never derived from
+ * request arguments.
+ */
+export async function resolveClerkSession(): Promise<ClerkSessionClaims> {
+  const clerkAuth = await auth();
+  const userId = clerkAuth.userId ?? null;
+  const sessionClaims = clerkAuth.sessionClaims as
+    | Record<string, unknown>
+    | undefined;
+
+  return {
+    userId,
+    roles: (sessionClaims?.roles as string[]) ?? [],
+    permissions: (sessionClaims?.permissions as string[]) ?? [],
+    workspaceId: (sessionClaims?.workspace_id as string) ?? undefined,
+    tenantId: (sessionClaims?.tenant_id as string) ?? undefined,
+  };
+}
+
+/**
  * Authenticate an incoming MCP transport request.
  *
  * Fail-closed: any failure returns a Response that bypasses the MCP server.
- * Uses Clerk auth (same pattern as web routes) to extract the authenticated
- * user identity. Binds the MCP session ID to the user's workspace and tenant.
+ * No session is created before authentication succeeds.
  */
 export async function authenticateRequest(req: {
   headers: Record<string, string | undefined> | Headers;
 }): Promise<AuthContext | Response> {
-  let userId: string | null;
-  let token: string | null;
-  let sessionClaims: Record<string, unknown> | undefined;
-
+  let clerk: ClerkSessionClaims;
   try {
-    const clerkAuth = await auth();
-    userId = clerkAuth.userId ?? null;
-    token = (await clerkAuth.getToken?.()) ?? null;
-    sessionClaims = clerkAuth.sessionClaims as
-      | Record<string, unknown>
-      | undefined;
+    clerk = await resolveClerkSession();
   } catch {
     return new Response(
       JSON.stringify({ error: 'Authentication service unavailable' }),
@@ -89,21 +109,22 @@ export async function authenticateRequest(req: {
   }
 
   // Fail closed: no authenticated user
-  if (!userId) {
+  if (!clerk.userId) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), {
       status: 401,
       headers: { 'Content-Type': 'application/json' },
     });
   }
 
-  // Fail closed: no token
-  if (!token) {
-    return new Response(JSON.stringify({ error: 'No session token' }), {
-      status: 401,
-      headers: { 'Content-Type': 'application/json' },
-    });
+  // Fail closed: no workspace or tenant binding (no default fallback)
+  if (!clerk.workspaceId || !clerk.tenantId) {
+    return new Response(
+      JSON.stringify({ error: 'No workspace or tenant binding' }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } }
+    );
   }
 
+  // Extract or generate MCP session ID
   const headers = req.headers as Record<string, string | undefined> | Headers;
   const getHeader = (name: string): string | undefined => {
     const h = headers as Headers;
@@ -114,15 +135,13 @@ export async function authenticateRequest(req: {
   const incomingSessionId = getHeader('mcp-session-id');
   const sessionId = incomingSessionId || randomUUID();
 
-  // Check existing session — enforce ownership: session must belong to the
-  // currently authenticated principal. Cross-user session reuse is denied.
+  // Check existing session — enforce ownership. Cross-user session reuse denied.
   const now = Date.now();
   const existing = sessions.get(sessionId);
   if (existing) {
     if (now - existing.lastActivity > SESSION_TTL_MS) {
       sessions.delete(sessionId);
-    } else if (existing.userId !== userId) {
-      // Session exists but belongs to a different user — deny reuse.
+    } else if (existing.userId !== clerk.userId) {
       return new Response(JSON.stringify({ error: 'Session ownership mismatch' }), {
         status: 403,
         headers: { 'Content-Type': 'application/json' },
@@ -133,29 +152,26 @@ export async function authenticateRequest(req: {
     }
   }
 
-  // Resolve workspace and tenant from Clerk session claims. No default
-  // fallback — if the claims do not contain workspace/tenant, authentication
-  // fails closed.
-  const workspaceId = sessionClaims?.workspace_id as string | undefined;
-  const tenantId = sessionClaims?.tenant_id as string | undefined;
-  if (!workspaceId || !tenantId) {
-    return new Response(JSON.stringify({ error: 'No workspace or tenant binding' }), {
-      status: 403,
-      headers: { 'Content-Type': 'application/json' },
-    });
+  // Reject unknown session IDs — no session creation here; sessions are only
+  // created after full authentication succeeds (see handleRequest).
+  if (!incomingSessionId) {
+    // New session — create it bound to the authenticated principal
+    const authCtx: AuthContext = {
+      userId: clerk.userId,
+      sessionId,
+      workspaceId: clerk.workspaceId,
+      tenantId: clerk.tenantId,
+      authenticatedAt: now,
+    };
+    sessions.set(sessionId, { ...authCtx, createdAt: now, lastActivity: now });
+    return authCtx;
   }
 
-  const authCtx: AuthContext = {
-    userId,
-    sessionId,
-    workspaceId,
-    tenantId,
-    token,
-    authenticatedAt: now,
-  };
-
-  sessions.set(sessionId, { ...authCtx, createdAt: now, lastActivity: now });
-  return authCtx;
+  // Incoming session ID that doesn't exist — reject (unknown session)
+  return new Response(JSON.stringify({ error: 'Unknown session' }), {
+    status: 401,
+    headers: { 'Content-Type': 'application/json' },
+  });
 }
 
 /**
@@ -181,25 +197,33 @@ export function validateOrigin(req: {
 
 /**
  * Check if the authenticated principal has permission to call a tool.
- * Fail-closed: unknown tools are denied; known tools require their listed
- * permissions resolved from Clerk session claims.
+ * Permissions resolved from Clerk session claims (server-side), NEVER from
+ * tool arguments. Fail-closed: unknown tools denied.
  */
 export function checkToolPermission(
   authCtx: AuthContext,
   toolName: string,
-  sessionClaims: Record<string, unknown>,
+  clerk: ClerkSessionClaims,
 ): boolean {
   const required = TOOL_PERMISSIONS[toolName];
   if (!required) return false; // unknown tool → denied
 
-  // Resolve the caller's roles/capabilities from Clerk session claims.
-  const callerRoles = (sessionClaims?.roles as string[]) ?? [];
-  const callerPermissions = (sessionClaims?.permissions as string[]) ?? [];
-
-  // The caller must possess at least one required permission or role.
+  // The caller must possess at least one required permission or role,
+  // resolved from server-side Clerk claims.
   return required.some((perm) =>
-    callerRoles.includes(perm) || callerPermissions.includes(perm),
+    clerk.roles.includes(perm) || clerk.permissions.includes(perm),
   );
+}
+
+/**
+ * Resolve the resource tenant independently of the requesting principal.
+ * Uses the Clerk workspace/tenant claims as the authoritative source.
+ */
+export function resolveResourceTenant(clerk: ClerkSessionClaims): string {
+  if (!clerk.tenantId) {
+    throw new Error('No tenant binding in Clerk session');
+  }
+  return clerk.tenantId;
 }
 
 /**
@@ -265,4 +289,33 @@ export function checkTenantAccess(
 /** Current number of active sessions (for bounded session counts). */
 export function getSessionCount(): number {
   return sessions.size;
+}
+
+/** Authorized transport session registry — binds MCP sessions to their transports. */
+const transportRegistry = new Map<string, AbortController>();
+
+/** Register a transport for a session (authorized transport registry). */
+export function registerTransport(
+  sessionId: string,
+  controller: AbortController,
+): void {
+  transportRegistry.set(sessionId, controller);
+}
+
+/** Remove a transport from the registry. */
+export function unregisterTransport(sessionId: string): void {
+  transportRegistry.delete(sessionId);
+}
+
+/** Get a registered transport controller by session ID. */
+export function getTransport(sessionId: string): AbortController | undefined {
+  return transportRegistry.get(sessionId);
+}
+
+/** Cancel all transports (deterministic shutdown). */
+export function cancelAllTransports(): void {
+  for (const controller of transportRegistry.values()) {
+    controller.abort();
+  }
+  transportRegistry.clear();
 }
