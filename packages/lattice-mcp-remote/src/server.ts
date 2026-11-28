@@ -41,6 +41,7 @@ import {
   unregisterSession,
   resolveClerkSession,
   resolveResourceTenant,
+  verifyWorkspaceMembership,
   redactAuditRecord,
   terminateSession,
   sessions,
@@ -147,6 +148,12 @@ export function createServer(authCtx: AuthContext, clerk: ClerkSessionClaims): S
       return { content: [{ type: 'text', text: 'Principal mismatch' }], isError: true };
     }
 
+    // Verify current workspace membership against authoritative records
+    const membership = await verifyWorkspaceMembership(authCtx.userId, authCtx.workspaceId);
+    if (!membership) {
+      return { content: [{ type: 'text', text: 'Workspace membership revoked' }], isError: true };
+    }
+
     const { name } = request.params;
 
     // Tool-specific authorization — fail-closed: unknown tools denied.
@@ -167,10 +174,14 @@ export function createServer(authCtx: AuthContext, clerk: ClerkSessionClaims): S
 
     if (!resourceIndependentTools.has(name)) {
       // Resolve resource tenant independently of the requesting principal.
-      // Uses Clerk workspace/tenant claims as the authoritative source.
+      // Uses authoritative resource store.
       const resourceTenant = resolveResourceTenant('default-resource');
       if (!resourceTenant.found) {
         return { content: [{ type: 'text', text: 'Resource not found' }], isError: true };
+      }
+      // Verify workspace matches the resource's workspace
+      if (resourceTenant.workspaceId !== authCtx.workspaceId) {
+        return { content: [{ type: 'text', text: 'Cross-workspace access denied' }], isError: true };
       }
       if (!checkTenantAccess(authCtx, resourceTenant.tenantId)) {
         return { content: [{ type: 'text', text: 'Cross-tenant access denied' }], isError: true };
@@ -252,7 +263,7 @@ export function createTransport(sessionId: string): StreamableHTTPServerTranspor
  *   1. Validate origin — reject before any session or auth work
  *   2. Authenticate request (Clerk) — fail-closed with discriminated result
  *   3. Reuse existing server+transport if session ID matches an active session
- *   4. New session: check capacity BEFORE inserting state
+ *   4. New session ONLY on valid MCP initialize request: check capacity BEFORE inserting state
  *   5. Create server + transport (using auth-layer session ID), connect them
  *   6. Register server+transport in the authorized session registry
  *   7. Delegate to the transport
@@ -303,8 +314,27 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
     return;
   }
 
-  // Step 4: New session — reserve capacity BEFORE inserting state.
-  // Does NOT reject existing sessions being reused (handled above).
+  // Step 4: New session ONLY on valid MCP initialize request.
+  // Parse the request body to check for initialize method.
+  let isInitialize = false;
+  try {
+    const requestBody = body as { method?: string; params?: unknown } | undefined;
+    if (requestBody && requestBody.method === 'initialize') {
+      isInitialize = true;
+    }
+  } catch {
+    // If we can't parse, not an initialize request
+  }
+
+  if (!isInitialize) {
+    if (res.statusCode !== undefined) res.statusCode = 400;
+    if (res.setHeader) res.setHeader('content-type', 'application/json');
+    if (res.write) res.write(JSON.stringify({ error: 'Session not found: initialize request required' }));
+    if (res.end) res.end();
+    return;
+  }
+
+  // Step 5: Reserve capacity BEFORE inserting state.
   if (getSessionCount() >= 100) {
     if (res.statusCode !== undefined) res.statusCode = 503;
     if (res.setHeader) res.setHeader('content-type', 'application/json');
@@ -313,7 +343,7 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
     return;
   }
 
-  // Step 5: Create session (capacity already reserved)
+  // Step 6: Create session (capacity already reserved)
   const sessionResult = createSession(authResult);
   if (!sessionResult.allowed) {
     if (res.statusCode !== undefined) res.statusCode = 503;
@@ -325,7 +355,7 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
 
   const session = sessionResult.session;
 
-  // Step 6: Create server + transport and connect them
+  // Step 7: Create server + transport and connect them
   const server = createServer(session, clerk);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => session.sessionId,
@@ -347,6 +377,6 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
     server.close();
   };
 
-  // Step 7: Delegate to the transport
+  // Step 8: Delegate to the transport
   await transport.handleRequest(req, res, body);
 }

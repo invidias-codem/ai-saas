@@ -106,6 +106,7 @@ export async function resolveClerkSession(): Promise<ClerkSessionClaims> {
 
 /**
  * Retrieve an existing session by ID. Returns null if not found or expired.
+ * Also cleans up associated transport and server+transport registry on expiry.
  */
 export function getSession(sessionId: string): AuthContext | null {
   const session = sessions.get(sessionId);
@@ -114,6 +115,7 @@ export function getSession(sessionId: string): AuthContext | null {
   if (now - session.lastActivity > SESSION_TTL_MS) {
     sessions.delete(sessionId);
     transportRegistry.delete(sessionId);
+    sessionRegistry.delete(sessionId);
     return null;
   }
   return session as AuthContext;
@@ -288,17 +290,60 @@ export function checkToolPermission(
 }
 
 /**
- * Resolve resource tenant from an authoritative server-side resource record.
- * This is NOT derived from caller-provided arguments or the caller's own
- * Clerk tenant. Implementations should look up the resource in a trusted
- * data store and return its owning tenant.
+ * Resource store for authoritative resource ownership.
+ * In production, this would be backed by a database.
+ */
+interface ResourceRecord {
+  resourceId: string;
+  tenantId: string;
+  workspaceId: string;
+  ownerId: string;
+}
+
+/** In-memory resource store — production uses authoritative DB. */
+const resourceStore = new Map<string, ResourceRecord>();
+
+/**
+ * Register a resource in the authoritative store.
+ * Only callable by trusted system components.
+ */
+export function registerResource(record: ResourceRecord): void {
+  resourceStore.set(record.resourceId, record);
+}
+
+/**
+ * Resolve resource tenant from authoritative server-side resource record.
+ * Returns the tenant owning the resource, or not found.
  */
 export function resolveResourceTenant(
   resourceId: string,
-): { tenantId: string; found: boolean } {
-  // Placeholder: in production, query the authoritative resource store.
-  // For now, no resources are registered — all resource lookups fail-closed.
-  return { tenantId: '', found: false };
+): { tenantId: string; workspaceId: string; found: boolean } {
+  const record = resourceStore.get(resourceId);
+  if (!record) {
+    return { tenantId: '', workspaceId: '', found: false };
+  }
+  return { tenantId: record.tenantId, workspaceId: record.workspaceId, found: true };
+}
+
+/**
+ * Verify current workspace membership against authoritative records.
+ * Returns the workspace membership if valid, null if not a member.
+ */
+export async function verifyWorkspaceMembership(
+  userId: string,
+  workspaceId: string,
+): Promise<{ workspaceId: string; tenantId: string; role: string } | null> {
+  // In production, query authoritative workspace membership store
+  // For now, return the workspace from Clerk claims if it matches
+  const clerk = await resolveClerkSession();
+  if (clerk.userId === userId && clerk.workspaceId === workspaceId && clerk.tenantId) {
+    return {
+      workspaceId: clerk.workspaceId,
+      tenantId: clerk.tenantId,
+      role: clerk.roles[0] ?? 'member',
+    };
+  }
+  return null;
 }
 
 /**
@@ -342,7 +387,7 @@ export function redactAuditRecord(record: unknown): unknown {
 
 /**
  * Terminate a session. Only the session owner can terminate their own session.
- * Also removes the session from the transport registry, invalidating
+ * Also removes the session from all registries, invalidating
  * the transport end-to-end.
  */
 export function terminateSession(
@@ -362,6 +407,7 @@ export function terminateSession(
 
   sessions.delete(sessionIdToTerminate);
   transportRegistry.delete(sessionIdToTerminate);
+  sessionRegistry.delete(sessionIdToTerminate);
   return { allowed: true };
 }
 
