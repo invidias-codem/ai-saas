@@ -6,12 +6,20 @@
  *   - a Vercel edge function (app/api/v1/mcp)
  *   - a Railway / Docker service
  *
- * OAuth dynamic client registration at /register
- * Clerk auth middleware for /mcp
- *
  * Security: All MCP transport requests are authenticated before the MCP
  * server processes them. Session identity is bound to the authenticated
  * principal. Workspace and tenant isolation are enforced per-session.
+ *
+ * Session lifecycle:
+ *   1. Origin validated before any authentication or session work
+ *   2. Authentication (Clerk) — fail-closed with discriminated result
+ *   3. Existing session reused if user+workspace+tenant all match
+ *   4. New session: capacity checked BEFORE inserting state
+ *   5. Transport instance created ONCE per session, using auth-layer session ID
+ *   6. Server created ONCE per session, stored with transport, reused
+ *   7. server.connect(transport) awaited before delegating
+ *
+ * Remote service exposure remains disabled. Local MCP stdio behavior preserved.
  */
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -20,7 +28,6 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import { randomUUID } from 'node:crypto';
 import {
   authenticateRequest,
   validateOrigin,
@@ -29,19 +36,18 @@ import {
   createSession,
   getSession,
   getSessionCount,
-  getTransport,
-  registerTransport,
-  unregisterTransport,
+  getSessionTransport,
+  registerSession,
+  unregisterSession,
   resolveClerkSession,
   resolveResourceTenant,
   redactAuditRecord,
   terminateSession,
+  sessions,
   type AuthContext,
+  type AuthResult,
   type ClerkSessionClaims,
 } from './auth.js';
-
-// Maximum number of concurrent MCP sessions (bounded session counts).
-const MAX_SESSIONS = 100;
 
 // Lazy-load heavy schemas only when a session initializes
 async function loadSchemas() {
@@ -56,69 +62,73 @@ async function loadSchemas() {
   };
 }
 
-export function createServer(authCtx: AuthContext, clerk: ClerkSessionClaims) {
+const TOOLS = [
+  {
+    name: 'preflight.run',
+    description: 'Run Lattice OS host preflight checks.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        skip_auth: { type: 'boolean' },
+        skip_ports: { type: 'boolean' },
+        custom_ports: { type: 'array', items: { type: 'number' } },
+      },
+    },
+  },
+  {
+    name: 'license.validate_key',
+    description: 'Validate a Lattice OS V3 license key string.',
+    inputSchema: {
+      type: 'object',
+      properties: { key: { type: 'string' } },
+      required: ['key'],
+    },
+  },
+  {
+    name: 'license.validate_payload',
+    description: 'Validate a license payload object.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        payload: {
+          type: 'object',
+          properties: {
+            tier: { type: 'string', enum: ['community', 'enterprise'] },
+            features: { type: 'array', items: { type: 'string' } },
+            instance_id: { type: 'string' },
+            issued_at: { type: 'string' },
+            expires_at: { type: 'string' },
+          },
+          required: ['tier'],
+        },
+      },
+      required: ['payload'],
+    },
+  },
+  {
+    name: 'license.supported_tiers',
+    description: 'Return the supported license tiers.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'platform.constants',
+    description: 'Return Lattice OS platform constants.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+];
+
+/**
+ * Create an MCP server bound to an authenticated context.
+ * The server handlers close over authCtx and clerk — both are server-side
+ * and never derived from caller-controlled request arguments.
+ */
+export function createServer(authCtx: AuthContext, clerk: ClerkSessionClaims): Server {
   const mcp = new Server(
     { name: 'lattice-mcp-remote', version: '0.1.0' },
     { capabilities: { tools: {} } }
   );
 
-  const TOOLS = [
-    {
-      name: 'preflight.run',
-      description: 'Run Lattice OS host preflight checks (Docker, Compose, resources, ports, disk, auth).',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          skip_auth: { type: 'boolean' },
-          skip_ports: { type: 'boolean' },
-          custom_ports: { type: 'array', items: { type: 'number' } },
-        },
-      },
-    },
-    {
-      name: 'license.validate_key',
-      description: 'Validate a Lattice OS V3 license key string against format rules.',
-      inputSchema: {
-        type: 'object',
-        properties: { key: { type: 'string' } },
-        required: ['key'],
-      },
-    },
-    {
-      name: 'license.validate_payload',
-      description: 'Validate a license payload object against the canonical Zod schema.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          payload: {
-            type: 'object',
-            properties: {
-              tier: { type: 'string', enum: ['community', 'enterprise'] },
-              features: { type: 'array', items: { type: 'string' } },
-              instance_id: { type: 'string' },
-              issued_at: { type: 'string' },
-              expires_at: { type: 'string' },
-            },
-            required: ['tier'],
-          },
-        },
-        required: ['payload'],
-      },
-    },
-    {
-      name: 'license.supported_tiers',
-      description: 'Return the supported license tiers for Lattice OS.',
-      inputSchema: { type: 'object', properties: {} },
-    },
-    {
-      name: 'platform.constants',
-      description: 'Return Lattice OS platform constants (default ports, minimum resources).',
-      inputSchema: { type: 'object', properties: {} },
-    },
-  ];
-
   mcp.setRequestHandler(ListToolsRequestSchema, async () => {
-    // Tool discovery requires authentication (no specific permission needed)
     if (!authCtx) {
       return { content: [{ type: 'text', text: 'Unauthorized' }], isError: true };
     }
@@ -126,29 +136,15 @@ export function createServer(authCtx: AuthContext, clerk: ClerkSessionClaims) {
   });
 
   mcp.setRequestHandler(CallToolRequestSchema, async (request) => {
-    // Every tool call requires authentication and authorization
     if (!authCtx) {
       return { content: [{ type: 'text', text: 'Unauthorized' }], isError: true };
     }
 
-    // Resolve Clerk session claims server-side — trusted source of roles,
-    // permissions, workspace, and tenant. Never derived from request arguments.
-    const clerk = await resolveClerkSession();
-    if (!clerk.userId || clerk.userId !== authCtx.userId) {
-      return {
-        content: [{ type: 'text', text: 'Principal mismatch' }],
-        isError: true,
-      };
-    }
-
-    // Resolve resource tenant independently of the requesting principal.
-    // Uses Clerk workspace/tenant claims as the authoritative source.
-    const resourceTenant = resolveResourceTenant('default-resource');
-    if (!resourceTenant.found) {
-      return { content: [{ type: 'text', text: 'Resource not found' }], isError: true };
-    }
-    if (!checkTenantAccess(authCtx, resourceTenant.tenantId)) {
-      return { content: [{ type: 'text', text: 'Cross-tenant access denied' }], isError: true };
+    // Re-resolve Clerk claims on every applicable request — never trust
+    // caller-supplied roles/permissions/tenant from request arguments.
+    const freshClerk = await resolveClerkSession();
+    if (!freshClerk.userId || freshClerk.userId !== authCtx.userId) {
+      return { content: [{ type: 'text', text: 'Principal mismatch' }], isError: true };
     }
 
     const { name } = request.params;
@@ -156,11 +152,29 @@ export function createServer(authCtx: AuthContext, clerk: ClerkSessionClaims) {
     // Tool-specific authorization — fail-closed: unknown tools denied.
     // Permissions resolved from Clerk session claims (server-side), NEVER
     // from tool arguments (caller-controlled).
-    if (!checkToolPermission(authCtx, name, clerk)) {
-      return {
-        content: [{ type: 'text', text: 'Tool access denied' }],
-        isError: true,
-      };
+    if (!checkToolPermission(authCtx, name, freshClerk)) {
+      return { content: [{ type: 'text', text: 'Tool access denied' }], isError: true };
+    }
+
+    // Resource authorization: only for tools that require resource ownership.
+    // Tools that are resource-independent (license.*, platform.constants) skip this.
+    const resourceIndependentTools = new Set([
+      'license.validate_key',
+      'license.validate_payload',
+      'license.supported_tiers',
+      'platform.constants',
+    ]);
+
+    if (!resourceIndependentTools.has(name)) {
+      // Resolve resource tenant independently of the requesting principal.
+      // Uses Clerk workspace/tenant claims as the authoritative source.
+      const resourceTenant = resolveResourceTenant('default-resource');
+      if (!resourceTenant.found) {
+        return { content: [{ type: 'text', text: 'Resource not found' }], isError: true };
+      }
+      if (!checkTenantAccess(authCtx, resourceTenant.tenantId)) {
+        return { content: [{ type: 'text', text: 'Cross-tenant access denied' }], isError: true };
+      }
     }
 
     // Redacted audit record for authorization decision
@@ -183,9 +197,7 @@ export function createServer(authCtx: AuthContext, clerk: ClerkSessionClaims) {
           tenant: authCtx.tenantId,
           audit: auditRecord,
         };
-        return {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-        };
+        return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
       }
       case 'license.validate_key': {
         const key = String((request.params as any).arguments?.key ?? '');
@@ -193,26 +205,11 @@ export function createServer(authCtx: AuthContext, clerk: ClerkSessionClaims) {
         const parseResult = schemas.licenseKeySchema.safeParse(key);
         if (!parseResult.success) {
           return {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  valid: false,
-                  error: 'Invalid Lattice V3 license key format',
-                }, null, 2),
-              },
-            ],
+            content: [{ type: 'text', text: JSON.stringify({ valid: false, error: 'Invalid Lattice V3 license key format' }, null, 2) }],
             isError: true,
           };
         }
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({ valid: true, key: parseResult.data }, null, 2),
-            },
-          ],
-        };
+        return { content: [{ type: 'text', text: JSON.stringify({ valid: true, key: parseResult.data }, null, 2) }] };
       }
       case 'license.validate_payload': {
         const payload = (request.params as any).arguments?.payload;
@@ -220,69 +217,46 @@ export function createServer(authCtx: AuthContext, clerk: ClerkSessionClaims) {
         const parseResult = schemas.licensePayloadSchema.safeParse(payload);
         if (!parseResult.success) {
           return {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  valid: false,
-                  issues: parseResult.error.issues,
-                }, null, 2),
-              },
-            ],
+            content: [{ type: 'text', text: JSON.stringify({ valid: false, issues: parseResult.error.issues }, null, 2) }],
             isError: true,
           };
         }
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({ valid: true, payload: parseResult.data }, null, 2),
-            },
-          ],
-        };
+        return { content: [{ type: 'text', text: JSON.stringify({ valid: true, payload: parseResult.data }, null, 2) }] };
       }
       case 'license.supported_tiers': {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({ supported_tiers: ['community', 'enterprise'] }, null, 2),
-            },
-          ],
-        };
+        return { content: [{ type: 'text', text: JSON.stringify({ supported_tiers: ['community', 'enterprise'] }, null, 2) }] };
       }
       case 'platform.constants': {
         const schemas = await loadSchemas();
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                DEFAULT_PORTS: schemas.DEFAULT_PORTS,
-                MINIMUM_RESOURCES: schemas.MINIMUM_RESOURCES,
-                DISK_THRESHOLDS: schemas.DISK_THRESHOLDS,
-              }, null, 2),
-            },
-          ],
-        };
+        return { content: [{ type: 'text', text: JSON.stringify({ DEFAULT_PORTS: schemas.DEFAULT_PORTS, MINIMUM_RESOURCES: schemas.MINIMUM_RESOURCES, DISK_THRESHOLDS: schemas.DISK_THRESHOLDS }, null, 2) }] };
       }
       default:
-        return {
-          content: [{ type: 'text', text: `Unknown tool: ${name}` }],
-          isError: true,
-        };
+        return { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true };
     }
   });
 
   return mcp;
 }
 
-export function createTransport() {
+/** Create a transport using the provided session ID (not a generated one). */
+export function createTransport(sessionId: string): StreamableHTTPServerTransport {
   return new StreamableHTTPServerTransport({
-    sessionIdGenerator: () => randomUUID(),
+    sessionIdGenerator: () => sessionId,
   });
 }
 
+/**
+ * Handle an MCP transport request with fail-closed authentication.
+ *
+ * Transport lifecycle:
+ *   1. Validate origin — reject before any session or auth work
+ *   2. Authenticate request (Clerk) — fail-closed with discriminated result
+ *   3. Reuse existing server+transport if session ID matches an active session
+ *   4. New session: check capacity BEFORE inserting state
+ *   5. Create server + transport (using auth-layer session ID), connect them
+ *   6. Register server+transport in the authorized session registry
+ *   7. Delegate to the transport
+ */
 export async function handleRequest(req: any, res: any, body?: unknown) {
   // Step 1: Validate origin first — reject before any session or auth work
   if (!validateOrigin(req)) {
@@ -294,9 +268,9 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
   }
 
   // Step 2: Fail-closed authentication before any MCP processing
-  const authResult = await authenticateRequest(req);
-  if (typeof authResult !== 'object' || 'error' in authResult) {
-    const resp = authResult as Response;
+  const authResult: AuthResult = await authenticateRequest(req);
+  if (!authResult.ok) {
+    const resp = authResult.response;
     const status = resp.status ?? 401;
     if (res.statusCode !== undefined) res.statusCode = status;
     if (res.setHeader) res.setHeader('content-type', 'application/json');
@@ -306,7 +280,7 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
     return;
   }
 
-  const authCtx = authResult as AuthContext;
+  const authCtx = authResult.ctx;
 
   // Resolve Clerk claims for authorization on every request
   const clerk = await resolveClerkSession();
@@ -318,23 +292,20 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
     return;
   }
 
-  // Step 3: Check if an existing transport is registered for this session.
-  // Reuse existing transport for subsequent authorized requests — does not
+  // Step 3: Check if an existing server+transport is registered for this session.
+  // Reuse existing pair for subsequent authorized requests — does not
   // count against capacity (existing sessions are not new state).
-  const existingTransport = getTransport(authCtx.sessionId);
+  const existing = getSessionTransport(authCtx.sessionId);
   const existingSession = getSession(authCtx.sessionId);
 
-  if (existingTransport && existingSession) {
-    const server = createServer(authCtx, clerk);
-    await (server as any).connect(existingTransport);
-    (server as any).onclose = () => existingTransport.close();
-    await existingTransport.handleRequest(req, res, body);
+  if (existing && existingSession) {
+    await existing.transport.handleRequest(req, res, body);
     return;
   }
 
   // Step 4: New session — reserve capacity BEFORE inserting state.
   // Does NOT reject existing sessions being reused (handled above).
-  if (getSessionCount() >= MAX_SESSIONS) {
+  if (getSessionCount() >= 100) {
     if (res.statusCode !== undefined) res.statusCode = 503;
     if (res.setHeader) res.setHeader('content-type', 'application/json');
     if (res.write) res.write(JSON.stringify({ error: 'Session limit reached' }));
@@ -343,7 +314,7 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
   }
 
   // Step 5: Create session (capacity already reserved)
-  const sessionResult = createSession(authCtx);
+  const sessionResult = createSession(authResult);
   if (!sessionResult.allowed) {
     if (res.statusCode !== undefined) res.statusCode = 503;
     if (res.setHeader) res.setHeader('content-type', 'application/json');
@@ -356,21 +327,23 @@ export async function handleRequest(req: any, res: any, body?: unknown) {
 
   // Step 6: Create server + transport and connect them
   const server = createServer(session, clerk);
-  const transport = createTransport();
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: () => session.sessionId,
+  });
 
   // Wire lifecycle: server.connect(transport) is required by the MCP SDK
   // to bind the server to the transport for message routing. Must be awaited.
   await (server as any).connect(transport);
 
-  // Register transport in the authorized session registry
-  registerTransport(session.sessionId, transport);
+  // Register server+transport in the authorized session registry
+  registerSession(session.sessionId, server, transport);
 
   (server as any).onclose = () => {
-    unregisterTransport(session.sessionId);
+    unregisterSession(session.sessionId);
     transport.close();
   };
   (transport as any).onclose = () => {
-    unregisterTransport(session.sessionId);
+    unregisterSession(session.sessionId);
     server.close();
   };
 
