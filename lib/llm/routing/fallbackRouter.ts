@@ -17,6 +17,9 @@ import { MiniMaxM1Provider } from '@/lib/llm/providers/minimaxM1';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
 import { encodeModelSwitchEvent, encodeProviderErrorEvent, PROVIDER_ERROR_EVENT_PREFIX } from '@/lib/media/envelope';
 import {
+  onModelSwitch,
+} from '@/lib/context/handoff/lifecycle';
+import {
   checkCircuit,
   recordCircuitFailure,
   recordCircuitSuccess,
@@ -366,6 +369,30 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
       await withAbort(recordCircuitSuccess(hop.key), signal);
 
       if (switched) {
+        // Persist handoff seed BEFORE the replacement provider takes over.
+        // This ensures session continuity even if the outgoing model is unavailable.
+        try {
+          const handoffResult = await onModelSwitch(
+            'PROVIDER_FAILURE',
+            perHopErrors[perHopErrors.length - 1] ?? 'primary unavailable',
+            hop.modelId,
+            messages.map(m => ({
+              role: m.role,
+              content: m.text,
+              timestamp: new Date().toISOString(),
+            })),
+          );
+          if (handoffResult) {
+            logger.info('[FallbackRouter] Handoff seed persisted', {
+              requestId: params.requestId,
+              to: hop.modelId,
+              tokens: handoffResult.handoff.estimatedTokens,
+            });
+          }
+        } catch (handoffErr) {
+          logger.warn('[FallbackRouter] Handoff persistence failed (non-blocking)', handoffErr);
+        }
+
         // Emit the switch sentinel BEFORE the fallback stream so the client toasts,
         // then prepend it to the fallback stream's output.
         const switchChunk = encodeModelSwitchEvent({
