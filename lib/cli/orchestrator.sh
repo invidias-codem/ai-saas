@@ -84,13 +84,10 @@ append_context() {
 
 flush_context() {
   local ctx_file="${1:-$LATTICE_CONTEXT_FILE}"
-  local summary_file="${2:-$LATTICE_HOME/context.summary.json}"
   ensure_lattice_home
   if [[ -f "$ctx_file" ]]; then
     mv -f "$ctx_file" "$ctx_file.bak"
   fi
-  printf '{"compacted_at":"%s","note":"context flushed after high-water mark %s%%"}
-' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$LATTICE_CONTEXT_HIGH_WATER" > "$summary_file"
 }
 
 # ─── Token Auth ────────────────────────────────────────────────────────────────
@@ -160,8 +157,12 @@ lattice_prompt() {
   fi
   if context_threshold_exceeded "$LATTICE_CONTEXT_FILE"; then
     warn "Context high-water mark reached; running compaction"
-    lattice_compact "$LATTICE_CONTEXT_FILE" "$LATTICE_HOME/context.summary.json" >/dev/null 2>&1 || true
-    flush_context "$LATTICE_CONTEXT_FILE" "$LATTICE_HOME/context.summary.json"
+    if lattice_compact "$LATTICE_CONTEXT_FILE" "$LATTICE_HOME/context.summary.json" >/dev/null; then
+      flush_context "$LATTICE_CONTEXT_FILE" "$LATTICE_HOME/context.summary.json"
+    else
+      warn "Compaction checkpoint failed; existing context preserved"
+      return 1
+    fi
   fi
 }
 
@@ -336,13 +337,17 @@ lattice_compact() {
     return 1
   fi
 
-  local prompt
-  prompt=$(printf 'Summarize the following conversation context in under 200 tokens, preserving goals, current state, and pending tasks.\n\n%s' "$(cat "$ctx_file")")
+  if [[ "${LATTICE_COMPACTING:-0}" == "1" ]]; then
+    warn "lattice_compact: recursive compaction blocked"
+    return 1
+  fi
 
-  local summary
-  summary=$(lattice_prompt "$prompt" 2>/dev/null || echo '{"summary":"compaction failed"}')
-
-  printf '%s\n' "$summary" > "$summary_file"
+  local repo_root
+  repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+  if ! LATTICE_COMPACTING=1 pnpm --dir "$repo_root" exec tsx "$repo_root/lib/context/handoff/compactionCli.ts" "$ctx_file" "$summary_file"; then
+    warn "lattice_compact: SHS checkpoint/handoff failed"
+    return 1
+  fi
   info "Context compacted -> $summary_file"
 }
 

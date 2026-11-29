@@ -17,6 +17,11 @@ import { MiniMaxM1Provider } from '@/lib/llm/providers/minimaxM1';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
 import { encodeModelSwitchEvent, encodeProviderErrorEvent, PROVIDER_ERROR_EVENT_PREFIX } from '@/lib/media/envelope';
 import {
+  initializeSession,
+  onProviderFailure,
+  type ActiveSessionState,
+} from '@/lib/context/handoff/lifecycle';
+import {
   checkCircuit,
   recordCircuitFailure,
   recordCircuitSuccess,
@@ -41,7 +46,7 @@ interface FallbackHop {
   key: string; // circuit-breaker key
   providerId: string; // stable provider id (telemetry)
   modelId: string;
-  provider: LLMProvider;
+  provider: () => LLMProvider;
   /** True when this hop needs canonical-state translation (different wire format). */
   translate: boolean;
   /** Env/DB key that gates this hop's availability (for the startup audit). */
@@ -73,7 +78,7 @@ export function buildFallbackChain(
       key: `primary:${primary.modelId}`,
       providerId: primary.providerId,
       modelId: primary.modelId,
-      provider: primary.provider,
+      provider: () => primary.provider,
       translate: false, // already in canonical wire shape for the primary
       isAvailable: true, // primary is always attempted
     },
@@ -86,7 +91,7 @@ export function buildFallbackChain(
       key: 'fallback:minimax-m1',
       providerId: 'minimax-m1',
       modelId: 'minimax/minimax-m1',
-      provider: new MiniMaxM1Provider(),
+      provider: () => new MiniMaxM1Provider(),
       translate: true,
       gatedByKey: 'OPENROUTER_API_KEY',
       isAvailable: true,
@@ -97,7 +102,7 @@ export function buildFallbackChain(
       key: 'fallback:minimax-m1',
       providerId: 'minimax-m1',
       modelId: 'minimax/minimax-m1',
-      provider: new MiniMaxM1Provider(),
+      provider: () => new MiniMaxM1Provider(),
       translate: true,
       gatedByKey: 'OPENROUTER_API_KEY',
       isAvailable: false,
@@ -110,7 +115,7 @@ export function buildFallbackChain(
       key: 'fallback:gemini',
       providerId: 'gemini',
       modelId: 'gemini-2.5-flash',
-      provider: new GeminiProvider(),
+      provider: () => new GeminiProvider(),
       translate: true,
       gatedByKey: 'GOOGLE_API_KEY',
       isAvailable: Boolean(process.env.GOOGLE_API_KEY),
@@ -279,6 +284,14 @@ export interface FallbackParams {
   firstTokenTimeoutMs?: number;
   /** Shared across every hop and response-body consumption. */
   totalTimeoutMs?: number;
+  /** Trusted caller scope. Handoff content can never replace these values. */
+  handoff: {
+    sessionId: string;
+    userId: string;
+    workspaceId: string;
+    objective: string;
+    pendingTask: string;
+  };
 }
 
 export async function executeWithFallback(params: FallbackParams): Promise<FallbackStreamResult> {
@@ -306,26 +319,53 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
   const perHopErrors: string[] = [];
   let previousModelId: string | undefined;
   let switched = false;
+  let handoffSession: ActiveSessionState | undefined;
+  let replacementError: Error | undefined;
 
   for (let i = 0; i < chain.length; i++) {
     signal?.throwIfAborted();
     const hop = chain[i];
 
     if (!(await withAbort(checkCircuit(hop.key), signal))) {
-      perHopErrors.push(`[${hop.providerId}] skipped (circuit open)`);
+      replacementError = new Error(`[${hop.providerId}] skipped (circuit open)`);
+      perHopErrors.push(replacementError.message);
+      switched = true;
+      previousModelId = hop.modelId;
       continue;
     }
 
     const attempt = createDeadline(params.firstTokenTimeoutMs ?? 45_000, signal, 'first_token_timeout');
     let candidate: ReadableStream<Uint8Array> | undefined;
+    let providerStarted = false;
     logger.info('[FallbackRouter] hop started', { requestId: params.requestId, provider: hop.providerId, model: hop.modelId, hop: i });
     try {
       // Canonical-state translation: MiniMax/Gemini use text-only wire roles; the
       // canonical codec normalizes provider-specific roles before re-mapping.
       const history = hop.translate ? messages : messages;
+      let hopSystemInstruction = systemInstruction;
+      if (i > 0) {
+        handoffSession ??= await initializeSession(
+          params.handoff.sessionId,
+          params.handoff.workspaceId,
+          params.handoff.objective,
+          params.handoff.pendingTask,
+          params.handoff.userId,
+          false,
+        );
+        const reason = perHopErrors[perHopErrors.length - 1] ?? 'primary unavailable';
+        const handoffResult = await onProviderFailure(replacementError ?? new Error(reason), hop.modelId, [], handoffSession);
+        if (!handoffResult) throw new Error('Handoff preparation returned no resume context');
+        hopSystemInstruction = `${systemInstruction ?? ''}\n\n${handoffResult.providerResumePrompt}`;
+        logger.info('[FallbackRouter] Handoff persisted before replacement execution', {
+          requestId: params.requestId,
+          to: hop.modelId,
+          tokens: handoffResult.handoff.estimatedTokens,
+        });
+      }
 
       signal?.throwIfAborted();
-      const pending = hop.provider.generateStream(history, systemInstruction, {
+      providerStarted = true;
+      const pending = hop.provider().generateStream(history, hopSystemInstruction, {
         model: hop.modelId,
         temperature: options?.temperature,
         maxTokens: options?.maxTokens,
@@ -355,6 +395,7 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
         void gatedStream.cancel(gateErr).catch(() => {});
         signal?.throwIfAborted();
         await withAbort(recordCircuitFailure(hop.key), signal);
+        replacementError = gateErr instanceof Error ? gateErr : new Error(String(gateErr));
         const gateMsg = `[${hop.providerId}] stream died before first token: ${gateErr?.message || String(gateErr)}`;
         perHopErrors.push(gateMsg);
         logger.warn(`[FallbackRouter] ${gateMsg}`);
@@ -433,9 +474,11 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
       attempt.abort(err);
       attempt.dispose();
       if (candidate) void candidate.cancel(err).catch(() => {});
-      // Caller cancellation is neither a provider failure nor permission to retry.
+      // Caller cancellation and handoff-preparation failures are not provider failures.
       signal?.throwIfAborted();
+      if (!providerStarted) throw err;
       await withAbort(recordCircuitFailure(hop.key), signal);
+      replacementError = err instanceof Error ? err : new Error(String(err));
       const errMsg = `[${hop.providerId}] ${err?.message || String(err)}`;
       perHopErrors.push(errMsg);
       logger.warn(`[FallbackRouter] hop failed: ${errMsg}`);

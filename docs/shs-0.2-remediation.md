@@ -1,0 +1,49 @@
+# SHS-0.2 — security remediation evidence
+
+Disposition: **SHS-0.1 remains FAILED / UNQUALIFIED and unpublished.** This document records remediation evidence only. SHS-0.3 independent review of the exact candidate commit is still required before any qualification or publication decision.
+
+## Finding-to-remediation map
+
+### SHS-0.2A — locking and revision integrity
+
+- Root cause: the file lock used compare-then-unlink during stale recovery, allowing one recovering process to delete another process’s newly acquired lock. Revision checks and lock ownership could therefore be bypassed.
+- Remediation: `.lock` is now an atomic lock directory with an exclusive owner file. A separate exclusive `.lock-recovery` guard serializes stale recovery and release. Dead-PID recovery no longer deletes replacement locks; live-PID locks are not stolen based on timestamp alone. Checkpoint compare-and-swap remains under the lock and the checkpoint file is the sole revision authority.
+- Adversarial evidence: two real `tsx` processes read the same revision behind a process barrier while contending on a dead lock; exactly one checkpoint write wins. A separate old/live-PID lock test proves non-theft and unchanged checkpoint bytes.
+
+### SHS-0.2B — filesystem security
+
+- Root cause: leaf-only `lstat` checks ignored symlinked base/ancestor paths and check/open replacement races.
+- Remediation: strict session IDs; required user/workspace scope; ancestor symlink rejection; owner/group/other-write checks on managed directories; `O_NOFOLLOW` opens; regular-file checks; parent/file device+inode verification around open and rename; safe atomic lock-directory ownership transitions. Windows fails closed as unsupported by this POSIX boundary.
+- Adversarial evidence: traversal, checkpoint symlink, base symlink, ancestor symlink and event-target symlink cases reject without writing outside the configured root. Cross-user/workspace recovery is denied. All fixtures use canonical temporary paths.
+- Qualification limit: Node has no installed native `openat`/`openat2` helper. This is not a `RESOLVE_BENEATH` kernel sandbox. The evidence covers the tested attacks, while an adversary with unrestricted same-UID mutation of all ancestors remains outside the qualified guarantee. The store requires a POSIX, owned, non-group/other-writable root. Independent review must decide whether this explicit runtime boundary is acceptable; no broader filesystem claim is made.
+
+### SHS-0.2C — compaction integrity and continuity
+
+- Root cause: deduplication trusted a context digest and any existing `HANDOFF.md`, while `readHandoff()` fabricated current metadata. An older handoff could certify a destructive flush after checkpoint changes.
+- Remediation: handoff metadata is parsed from the persisted Markdown header and validated for trigger, timestamp and safe revision. Deduplication now requires an exact context digest, current checkpoint revision, a persisted compaction-completion event, and matching `CONTEXT_COMPACTION` handoff metadata. Summaries contain metadata only, not a second handoff copy. Structured objectives, unresolved tasks, verification evidence and pending operations remain in the same checkpoint.
+- Adversarial evidence: a stale valid handoff plus a newer unresolved checkpoint obligation forces regeneration. Repeated identical compaction is deduplicated only while revision/event/handoff all match. Checkpoint failure and recursive compaction preserve the original context.
+
+### SHS-0.2D — final prompt bounds and authority
+
+- Root cause: the 2,000-token limit applied only to seed Markdown, not the final provider prompt. Generic SHS policy text could also enter the provider’s authority channel.
+- Remediation: final `resumePrompt` and provider-facing `providerResumePrompt` are capped at 10,000 UTF-8 bytes after serialization. Truncation preserves continuation rules; pending tasks and evidence are individually bounded. Provider-facing context excludes SHS governing/authorization policy text and marks handoff data untrusted. Trusted scope comes only from the authenticated caller.
+- Adversarial evidence: multibyte oversized task content remains within the byte cap and retains continuation rules. Provider context excludes `GOVERNING INSTRUCTIONS` and `AUTHORIZATION POLICY`. Malicious handoff text cannot change returned authorization or workspace scope.
+
+### SHS-0.2E — circuit skip and lifecycle regression
+
+- Root cause: a circuit-open primary continued without setting replacement state, allowing fallback execution without handoff or switch evidence.
+- Remediation: circuit skips now record replacement state and every non-primary hop persists handoff before replacement construction/execution. Original error objects, including status-only 429, drive provider-failure classification. Preparation failures do not trip the replacement provider circuit.
+- Adversarial evidence: the primary generator is never called, handoff exists before fallback construction, fallback executes once, and `switched=true`. Consecutive failures keep canonical messages unchanged and emit distinct `PROVIDER_FAILURE` / `RATE_LIMIT` events.
+
+## Executed evidence
+
+- Targeted SHS suites with `--detectOpenHandles`: **4 suites, 44 tests passed**.
+- Full Jest with `--forceExit`: **197 suites, 1888 tests passed; 20 suites / 156 tests skipped**. Force-exit is required by existing post-test open handles and is not used to suppress a failure.
+- `pnpm typecheck`: pass.
+- `bash -n lib/cli/orchestrator.sh`: pass.
+- `pnpm build`: pass. Existing Go toolchain absence is tolerated by the repository’s pre-existing harness build wrapper; Next.js compilation, TypeScript and static generation pass.
+- Original SHS scenarios remain present alongside the adversarial additions.
+
+## Qualification decision
+
+Implementation and test execution do not establish SHS-0.3 qualification. The exact candidate commit must receive independent security review, including the POSIX/same-UID limitation and every adversarial result. No PR, merge, production activation or exactly-once claim is permitted by this document.
