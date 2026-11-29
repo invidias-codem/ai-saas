@@ -119,6 +119,25 @@ export function formatResumePrompt(context: ResumeContext, includeGovernance = t
   return bounded;
 }
 
+export function bindResumeSystemInstruction(baseInstruction: string | undefined, handoffPrompt: string): string {
+  const prefix = `${baseInstruction ?? ''}\n\n`;
+  if (Buffer.byteLength(prefix + handoffPrompt) <= MAX_RESUME_PROMPT_BYTES) return prefix + handoffPrompt;
+
+  const continuationStart = handoffPrompt.lastIndexOf('=== CONTINUATION RULES ===');
+  const continuation = continuationStart >= 0 ? handoffPrompt.slice(continuationStart) : '';
+  const body = continuationStart >= 0 ? handoffPrompt.slice(0, continuationStart) : handoffPrompt;
+  const marker = '...[resume context truncated]\n';
+  const bodyBudget = MAX_RESUME_PROMPT_BYTES - Buffer.byteLength(prefix) - Buffer.byteLength(marker) - Buffer.byteLength(continuation);
+  if (bodyBudget < 0) throw new Error('Trusted system instruction exceeds resume prompt budget');
+  let truncated = Buffer.from(body).subarray(0, bodyBudget).toString('utf8');
+  let bounded = prefix + truncated + marker + continuation;
+  while (Buffer.byteLength(bounded) > MAX_RESUME_PROMPT_BYTES) {
+    truncated = truncated.slice(0, -1);
+    bounded = prefix + truncated + marker + continuation;
+  }
+  return bounded;
+}
+
 export function extractPendingOperations(
   checkpoint: { pendingOperations: ResumeContext['pendingOperations'] },
   eventsSinceCheckpoint: SessionEvent[],

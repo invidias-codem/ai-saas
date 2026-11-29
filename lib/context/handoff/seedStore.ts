@@ -11,7 +11,6 @@ export const MAX_CHECKPOINT_BYTES = 1_000_000;
 export const MAX_EVENT_BYTES = 256_000;
 export const MAX_EVENTS_BYTES = 4_000_000;
 export const MAX_HANDOFF_BYTES = 32_000;
-const LOCK_STALE_MS = 30_000;
 
 function handoffBaseDir(): string {
   return resolve(/*turbopackIgnore: true*/ process.env.LATTICE_HANDOFF_DIR || join(process.cwd(), '.hermes', 'handoffs'));
@@ -24,8 +23,6 @@ function checkpointPath(dir: string): string { return join(dir, 'checkpoint.json
 function eventsPath(dir: string): string { return join(dir, 'events.jsonl'); }
 function handoffPath(dir: string): string { return join(dir, 'HANDOFF.md'); }
 function lockPath(dir: string): string { return join(dir, '.lock'); }
-function lockOwnerPath(dir: string): string { return join(lockPath(dir), 'owner'); }
-function lockRecoveryPath(dir: string): string { return join(dir, '.lock-recovery'); }
 function isMissing(error: unknown): boolean { return (error as NodeJS.ErrnoException)?.code === 'ENOENT'; }
 function sameIdentity(a: { dev: number; ino: number }, b: { dev: number; ino: number }): boolean {
   return a.dev === b.dev && a.ino === b.ino;
@@ -153,91 +150,82 @@ function validateCheckpoint(value: unknown, sessionId: string, scope: SessionSco
 }
 
 class SessionLock {
-  private token = `${process.pid}:${randomUUID()}`;
+  private name = `${process.pid}-${randomUUID()}`;
   private locked = false;
   private lockDir: string;
+  private contenderDir: string;
   constructor(private sessionId: string) {
     this.lockDir = lockPath(sessionDir(sessionId));
+    this.contenderDir = join(this.lockDir, this.name);
+  }
+  private async contenders(): Promise<Array<{ name: string; active: boolean; alive: boolean }>> {
+    const entries = await fs.readdir(this.lockDir, { withFileTypes: true });
+    const result = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^\d+-[a-f0-9-]{36}$/.test(entry.name)) throw new Error('Invalid lock contender');
+      const dir = join(this.lockDir, entry.name);
+      await assertNoSymlinkAncestors(dir);
+      const activePath = join(dir, 'active');
+      const active = await fs.lstat(activePath).then(stat => {
+        if (stat.isSymbolicLink()) throw new Error('Symbolic link rejected');
+        return true;
+      }).catch(error => {
+        if (isMissing(error)) return false;
+        throw error;
+      });
+      const pid = Number(entry.name.split('-', 1)[0]);
+      let alive = true;
+      try { process.kill(pid, 0); } catch (error) {
+        alive = (error as NodeJS.ErrnoException).code !== 'ESRCH';
+      }
+      result.push({ name: entry.name, active, alive });
+    }
+    return result.sort((a, b) => a.name.localeCompare(b.name));
+  }
+  private async removeContender(name: string): Promise<void> {
+    if (name !== this.name && !/^\d+-[a-f0-9-]{36}$/.test(name)) throw new Error('Invalid lock contender');
+    const dir = join(this.lockDir, name);
+    await assertNoSymlinkAncestors(dir);
+    await fs.rm(dir, { recursive: true });
   }
   async acquire(timeoutMs = 15_000): Promise<boolean> {
     await ensureSessionDir(this.sessionId);
+    await fs.mkdir(this.lockDir, { recursive: true, mode: 0o700 });
+    await assertDirectory(this.lockDir);
+    await fs.mkdir(this.contenderDir, { mode: 0o700 });
     const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-      try {
-        await fs.mkdir(this.lockDir, { mode: 0o700 });
-        await assertDirectory(this.lockDir);
-        const { handle } = await secureOpen(lockOwnerPath(sessionDir(this.sessionId)), fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL);
-        await handle.writeFile(this.token, 'utf8');
-        await handle.close();
-        this.locked = true;
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') return false;
-        if (await this.clearStaleLock()) continue;
+    try {
+      while (Date.now() - start < timeoutMs) {
+        const current = await this.contenders();
+        const dead = current.filter(contender => !contender.alive);
+        for (const contender of dead) await this.removeContender(contender.name);
+        if (dead.length > 0) continue;
+        const active = current.filter(contender => contender.active);
+        if (active.length > 0) {
+          if (active[0].name === this.name) {
+            this.locked = true;
+            return true;
+          }
+        } else if (current[0]?.name === this.name) {
+          const { handle } = await secureOpen(join(this.contenderDir, 'active'), fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL);
+          await handle.close();
+          const confirmed = (await this.contenders()).filter(contender => contender.active);
+          if (confirmed[0]?.name === this.name) {
+            this.locked = true;
+            return true;
+          }
+          await fs.unlink(join(this.contenderDir, 'active')).catch(() => {});
+        }
         await new Promise(resolve => setTimeout(resolve, 20));
       }
-    }
-    return false;
-  }
-  private async acquireRecoveryGuard(): Promise<boolean> {
-    try {
-      const { handle } = await secureOpen(lockRecoveryPath(sessionDir(this.sessionId)), fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL);
-      await handle.close();
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') return false;
-      throw error;
-    }
-  }
-  private async releaseRecoveryGuard(): Promise<void> {
-    const path = lockRecoveryPath(sessionDir(this.sessionId));
-    await assertNoSymlinkAncestors(path);
-    await fs.unlink(path).catch(() => {});
-  }
-  private async clearStaleLock(): Promise<boolean> {
-    if (!await this.acquireRecoveryGuard()) return false;
-    try {
-      const stat = await assertDirectory(this.lockDir);
-      const ownerPath = lockOwnerPath(sessionDir(this.sessionId));
-      const raw = await readSecureFile(ownerPath, 256).catch(error => {
-        if (isMissing(error)) return '';
-        throw error;
-      });
-      const pid = Number(raw.split(':', 1)[0]);
-      let dead = false;
-      if (Number.isInteger(pid) && pid > 0) {
-        try { process.kill(pid, 0); } catch (error) {
-          dead = (error as NodeJS.ErrnoException).code === 'ESRCH';
-        }
-      }
-      const expired = Date.now() - stat.mtimeMs > LOCK_STALE_MS;
-      const stale = dead || (!raw && expired) || (!Number.isInteger(pid) && expired);
-      if (!stale) return false;
-      if (raw) {
-        if (await readSecureFile(ownerPath, 256) !== raw) return false;
-        await fs.unlink(ownerPath);
-      }
-      await fs.rmdir(this.lockDir);
-      return true;
     } catch {
       return false;
-    } finally {
-      await this.releaseRecoveryGuard();
     }
+    await this.release();
+    return false;
   }
   async release(): Promise<void> {
-    if (!this.locked) return;
-    try {
-      if (!await this.acquireRecoveryGuard()) return;
-      try {
-        const ownerPath = lockOwnerPath(sessionDir(this.sessionId));
-        if (await readSecureFile(ownerPath, 256) !== this.token) return;
-        await fs.unlink(ownerPath);
-        await fs.rmdir(this.lockDir);
-      } finally {
-        await this.releaseRecoveryGuard();
-      }
-    } catch { /* lock recovery owns later cleanup */ }
+    await this.removeContender(this.name).catch(() => {});
     this.locked = false;
   }
 }
@@ -259,7 +247,8 @@ export async function writeCheckpoint(
   const lock = new SessionLock(sessionId);
   if (!await lock.acquire()) return { success: false, error: 'Could not acquire session lock' };
   try {
-    const path = checkpointPath(await ensureSessionDir(sessionId));
+    const dir = await ensureSessionDir(sessionId);
+    const path = checkpointPath(dir);
     const existing = await readCheckpoint(sessionId, checkpoint);
     if (checkpoint.sessionId !== sessionId) return { success: false, error: 'Checkpoint session mismatch' };
     if (existing) {
@@ -267,6 +256,9 @@ export async function writeCheckpoint(
       assertScope(existing, checkpoint);
     } else if (checkpoint.revision !== undefined) {
       return { success: false, error: 'Initial checkpoint cannot supply a revision' };
+    } else {
+      const residual = (await fs.readdir(dir)).filter(name => !['.lock', '.lock-recovery'].includes(name));
+      if (residual.length > 0) return { success: false, error: 'Orphaned session state requires manual recovery' };
     }
     const revision = existing ? existing.revision + 1 : 1;
     const withMetadata = { ...checkpoint, schemaVersion: HANDOFF_SCHEMA_VERSION, timestamp: new Date().toISOString(), revision } as SessionCheckpoint;

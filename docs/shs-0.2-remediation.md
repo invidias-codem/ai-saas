@@ -7,8 +7,8 @@ Disposition: **SHS-0.1 remains FAILED / UNQUALIFIED and unpublished.** This docu
 ### SHS-0.2A — locking and revision integrity
 
 - Root cause: the file lock used compare-then-unlink during stale recovery, allowing one recovering process to delete another process’s newly acquired lock. Revision checks and lock ownership could therefore be bypassed.
-- Remediation: `.lock` is now an atomic lock directory with an exclusive owner file. A separate exclusive `.lock-recovery` guard serializes stale recovery and release. Dead-PID recovery no longer deletes replacement locks; live-PID locks are not stolen based on timestamp alone. Checkpoint compare-and-swap remains under the lock and the checkpoint file is the sole revision authority.
-- Adversarial evidence: two real `tsx` processes read the same revision behind a process barrier while contending on a dead lock; exactly one checkpoint write wins. A separate old/live-PID lock test proves non-theft and unchanged checkpoint bytes.
+- Remediation: `.lock` is a container of unique PID+UUID contender directories. A contender creates its `active` marker only after deterministic election and re-verification. Release removes only its own contender; crash recovery removes only dead contenders, never a shared replacement lock or recovery guard. Checkpoint compare-and-swap remains under the active contender and the checkpoint file is the sole revision authority.
+- Adversarial evidence: two real `tsx` processes read the same revision behind a process barrier while contending on a dead lock; exactly one checkpoint write wins. Same-process `Promise.all` writes also yield one CAS winner and no residual active contender. Old/live-PID locks are not stolen, and residual recovery files cannot strand later writes.
 
 ### SHS-0.2B — filesystem security
 
@@ -37,12 +37,22 @@ Disposition: **SHS-0.1 remains FAILED / UNQUALIFIED and unpublished.** This docu
 
 ## Executed evidence
 
-- Targeted SHS suites with `--detectOpenHandles`: **4 suites, 44 tests passed**.
-- Full Jest with `--forceExit`: **197 suites, 1888 tests passed; 20 suites / 156 tests skipped**. Force-exit is required by existing post-test open handles and is not used to suppress a failure.
+- Targeted SHS suites with `--detectOpenHandles`: **4 suites, 49 tests passed**.
+- Full Jest with `--forceExit`: **197 suites, 1893 tests passed; 20 suites / 156 tests skipped**. Force-exit is required by existing post-test open handles and is not used to suppress a failure.
 - `pnpm typecheck`: pass.
 - `bash -n lib/cli/orchestrator.sh`: pass.
 - `pnpm build`: pass. Existing Go toolchain absence is tolerated by the repository’s pre-existing harness build wrapper; Next.js compilation, TypeScript and static generation pass.
 - Original SHS scenarios remain present alongside the adversarial additions.
+
+## Second independent review follow-up
+
+Commit `fbb479faef61465ea286f9ffa6b837e0aea1b4b2` failed SHS-0.3 review on three additional findings. The new remediation:
+
+- Rejects initial checkpoint creation when residual session state exists, preventing session-ID reuse from re-scoping orphaned events or handoffs. The adversarial probe deletes only the checkpoint and verifies that another tenant cannot initialize or read the prior evidence.
+- Replaces shared recovery guards with unique contender directories. Same-process contention, cross-process stale recovery and repeated writes after a residual recovery file are covered.
+- Applies the 10,000-byte cap to the exact post-concatenation `generateStream` system instruction. Trusted base instructions remain verbatim; handoff context uses the remaining budget and oversized trusted bases fail closed. Multibyte input and continuation-rule preservation are asserted at the provider call.
+
+The second review’s POSIX/no-`openat` limitation was accepted within the documented narrow local-only threat model. These corrections still require another exact-commit independent review and do not change the UNQUALIFIED disposition.
 
 ## Qualification decision
 

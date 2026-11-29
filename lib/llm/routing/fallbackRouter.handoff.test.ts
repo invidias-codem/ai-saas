@@ -11,6 +11,7 @@ import { promises as fs, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { executeWithFallback } from './fallbackRouter';
+import { MAX_RESUME_PROMPT_BYTES } from '@/lib/context/handoff/resumeContext';
 import { MiniMaxM1Provider } from '@/lib/llm/providers/minimaxM1';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
 import { checkCircuit, recordCircuitFailure } from './circuitBreaker';
@@ -176,6 +177,27 @@ test('circuit-open primary still requires handoff before fallback construction',
   expect(generateReplacement).toHaveBeenCalledTimes(1);
   expect(handoffPresentAtConstruction).toBe(true);
   expect((await readEvents(sessionId, scope)).at(-1)?.type).toBe('PROVIDER_FAILURE');
+});
+
+test('bounds the exact post-concatenation system instruction sent to the provider', async () => {
+  const generateReplacement = jest.fn().mockResolvedValue(stream('bounded'));
+  (GeminiProvider as jest.Mock).mockImplementation(() => ({ generateStream: generateReplacement }));
+  const primary = { generateStream: jest.fn().mockRejectedValue(providerError('primary failed 500', 500)) } as unknown as LLMProvider;
+  const trustedBase = 'trusted-base🚀 '.repeat(400);
+
+  const result = await executeWithFallback({
+    primary: { providerId: 'primary', modelId: 'primary-model', provider: primary },
+    messages: [{ role: 'user', text: 'message' }],
+    systemInstruction: trustedBase,
+    enableMiniMax: false,
+    handoff: { ...handoff(), pendingTask: 'task🚀'.repeat(9000) },
+  });
+  expect(await new Response(result.stream).text()).toContain('bounded');
+  const finalSystem = generateReplacement.mock.calls[0][1] as string;
+  expect(Buffer.byteLength(finalSystem)).toBeLessThanOrEqual(MAX_RESUME_PROMPT_BYTES);
+  expect(finalSystem.startsWith(trustedBase)).toBe(true);
+  expect(finalSystem).toContain('CONTINUATION RULES');
+  expect(finalSystem).toContain('resume context truncated');
 });
 
 test('checkpoint corruption blocks replacement before provider execution', async () => {

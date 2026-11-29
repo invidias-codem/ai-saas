@@ -21,6 +21,7 @@ import {
   onProviderFailure,
   type ActiveSessionState,
 } from '@/lib/context/handoff/lifecycle';
+import { bindResumeSystemInstruction } from '@/lib/context/handoff/resumeContext';
 import {
   checkCircuit,
   recordCircuitFailure,
@@ -355,7 +356,7 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
         const reason = perHopErrors[perHopErrors.length - 1] ?? 'primary unavailable';
         const handoffResult = await onProviderFailure(replacementError ?? new Error(reason), hop.modelId, [], handoffSession);
         if (!handoffResult) throw new Error('Handoff preparation returned no resume context');
-        hopSystemInstruction = `${systemInstruction ?? ''}\n\n${handoffResult.providerResumePrompt}`;
+        hopSystemInstruction = bindResumeSystemInstruction(systemInstruction, handoffResult.providerResumePrompt);
         logger.info('[FallbackRouter] Handoff persisted before replacement execution', {
           requestId: params.requestId,
           to: hop.modelId,

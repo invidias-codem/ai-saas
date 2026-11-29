@@ -29,6 +29,7 @@ import {
   generateHandoffSeed,
   buildResumeContext,
   formatResumePrompt,
+  bindResumeSystemInstruction,
   MAX_RESUME_PROMPT_BYTES,
   resetActiveSession,
 } from '../index';
@@ -236,8 +237,9 @@ describe('SHS-0 Session Handoff', () => {
 
   it('allows exactly one winner across concurrent process checkpoint writes', async () => {
     await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
-    await fs.mkdir(join(testRoot, sessionId, '.lock'));
-    await fs.writeFile(join(testRoot, sessionId, '.lock', 'owner'), '99999999:dead', { mode: 0o600 });
+    const deadContender = join(testRoot, sessionId, '.lock', '99999999-00000000-0000-4000-8000-000000000002');
+    await fs.mkdir(deadContender, { recursive: true });
+    await fs.writeFile(join(deadContender, 'active'), 'dead', { mode: 0o600 });
     const script = `
       (async () => {
         const imported = await import('./lib/context/handoff/seedStore');
@@ -280,22 +282,23 @@ describe('SHS-0 Session Handoff', () => {
 
   it('recovers a dead-process lock without weakening ownership checks', async () => {
     await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
-    await fs.mkdir(join(testRoot, sessionId, '.lock'));
-    await fs.writeFile(join(testRoot, sessionId, '.lock', 'owner'), '99999999:dead', { mode: 0o600 });
+    const deadContender = join(testRoot, sessionId, '.lock', '99999999-00000000-0000-4000-8000-000000000002');
+    await fs.mkdir(deadContender, { recursive: true });
+    await fs.writeFile(join(deadContender, 'active'), 'dead', { mode: 0o600 });
     const checkpoint = (await readCheckpoint(sessionId, testScope))!;
     const result = await writeCheckpoint(sessionId, { ...checkpoint, objective: 'After stale lock' });
     expect(result.success).toBe(true);
     expect(result.revision).toBe(2);
     expect((await readCheckpoint(sessionId, testScope))?.objective).toBe('After stale lock');
-    await expect(fs.lstat(join(testRoot, sessionId, '.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readdir(join(testRoot, sessionId, '.lock'))).toEqual([]);
     await expect(fs.lstat(join(testRoot, sessionId, '.lock-recovery'))).rejects.toMatchObject({ code: 'ENOENT' });
   }, TEST_TIMEOUT);
 
   it('does not steal a live-PID lock even when its timestamp is old', async () => {
     await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
-    const lockDir = join(testRoot, sessionId, '.lock');
-    await fs.mkdir(lockDir);
-    await fs.writeFile(join(lockDir, 'owner'), `${process.pid}:another-owner`, { mode: 0o600 });
+    const lockDir = join(testRoot, sessionId, '.lock', `${process.pid}-00000000-0000-4000-8000-000000000001`);
+    await fs.mkdir(lockDir, { recursive: true });
+    await fs.writeFile(join(lockDir, 'active'), 'live', { mode: 0o600 });
     const old = new Date(Date.now() - 60_000);
     await fs.utimes(lockDir, old, old);
     const checkpoint = (await readCheckpoint(sessionId, testScope))!;
@@ -439,6 +442,50 @@ describe('SHS-0 Session Handoff', () => {
     }
     expect(result?.providerResumePrompt).not.toContain('GOVERNING INSTRUCTIONS');
     expect(result?.providerResumePrompt).not.toContain('AUTHORIZATION POLICY');
+  }, TEST_TIMEOUT);
+
+  it('rejects orphaned session state instead of re-scoping prior evidence', async () => {
+    await initializeSession(sessionId, 'workspace-a', 'Victim objective', 'Victim task', 'user-a');
+    await onToolStart('op-private', 'external.read', { marker: 'victim-private-marker' }, true);
+    await onModelSwitch('MANUAL_SWITCH', 'Persist handoff', 'model-b', []);
+    resetActiveSession();
+    await fs.unlink(join(testRoot, sessionId, 'checkpoint.json'));
+
+    const attackerScope = { userId: 'user-b', workspaceId: 'workspace-b' };
+    await expect(initializeSession(sessionId, 'workspace-b', 'Attacker objective', 'Attacker task', 'user-b')).rejects.toThrow('Orphaned session state');
+    expect(await readCheckpoint(sessionId, attackerScope)).toBeNull();
+    expect(await readEvents(sessionId, attackerScope)).toEqual([]);
+    expect(await readHandoff(sessionId, attackerScope)).toBeNull();
+    expect(await fs.readFile(join(testRoot, sessionId, 'events.jsonl'), 'utf8')).toContain('victim-private-marker');
+  }, TEST_TIMEOUT);
+
+  it('serializes same-process contenders without leaving an active lock behind', async () => {
+    await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
+    const initial = (await readCheckpoint(sessionId, testScope))!;
+    const results = await Promise.all([
+      writeCheckpoint(sessionId, { ...initial, objective: 'Same process A' }),
+      writeCheckpoint(sessionId, { ...initial, objective: 'Same process B' }),
+    ]);
+    expect(results.filter(result => result.success)).toHaveLength(1);
+    expect(results.filter(result => !result.success)[0].error).toContain('Stale checkpoint revision');
+    expect((await readCheckpoint(sessionId, testScope))?.revision).toBe(2);
+    expect(await fs.readdir(join(testRoot, sessionId, '.lock'))).toEqual([]);
+  }, TEST_TIMEOUT);
+
+  it('does not strand a live lock behind a residual recovery file', async () => {
+    await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
+    await fs.writeFile(join(testRoot, sessionId, '.lock-recovery'), 'interrupted-old-recovery');
+    const initial = (await readCheckpoint(sessionId, testScope))!;
+    const first = await writeCheckpoint(sessionId, { ...initial, objective: 'Revision two' });
+    expect(first.success).toBe(true);
+    const second = await writeCheckpoint(sessionId, { ...(await readCheckpoint(sessionId, testScope))!, objective: 'Revision three' });
+    expect(second.success).toBe(true);
+    expect(second.revision).toBe(3);
+    expect(await fs.readdir(join(testRoot, sessionId, '.lock'))).toEqual([]);
+  }, TEST_TIMEOUT);
+
+  it('fails closed when trusted instructions alone exceed the final prompt budget', () => {
+    expect(() => bindResumeSystemInstruction('x'.repeat(MAX_RESUME_PROMPT_BYTES), 'handoff')).toThrow('exceeds resume prompt budget');
   }, TEST_TIMEOUT);
 
   it('classifies a status-only 429 without relying on message text', async () => {
