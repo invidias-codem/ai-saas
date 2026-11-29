@@ -35,3 +35,24 @@ jobs:
         run: terraform -chdir=infrastructure/terraform/fixtures/ownership validate
       - name: Run plan-only fixture tests
         run: terraform -chdir=infrastructure/terraform/fixtures/ownership test -no-color
+      - name: Verify OCI provider lock and initialize without backend
+        working-directory: infrastructure/terraform/qualification/oci
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform providers lock -platform=linux_amd64 -platform=darwin_arm64 -platform=darwin_amd64 -platform=windows_amd64
+          git diff --exit-code -- .terraform.lock.hcl
+      - name: Validate OCI read-only root
+        run: terraform -chdir=infrastructure/terraform/qualification/oci validate
+      - name: Run mocked OCI plan tests
+        run: terraform -chdir=infrastructure/terraform/qualification/oci test -no-color
+      - name: Validate HCP state contract without connecting
+        run: |
+          terraform -chdir=infrastructure/terraform/qualification/oci-state init -backend=false -input=false
+          terraform -chdir=infrastructure/terraform/qualification/oci-state validate
+      - name: Reject infrastructure mutation constructs
+        run: |
+          if git grep -n -E '^[[:space:]]*(resource|module|provisioner)[[:space:]]' -- infrastructure/terraform/qualification/oci infrastructure/terraform/qualification/oci-state; then
+            echo 'TF-1A is read-only; resources, modules and provisioners are prohibited.'
+            exit 1
+          fi
+          test "$(git grep -h -c '2>&1' -- .github/workflows/terraform-oci-qualification.yml)" -eq 3
