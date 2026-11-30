@@ -63,7 +63,7 @@ async function secureOpen(path: string, flags: number, mode = 0o600) {
   await assertNoSymlinkAncestors(path);
   const parent = dirname(path);
   const parentStat = await assertDirectory(parent);
-  const handle = await fs.open(path, flags | fsConstants.O_NOFOLLOW, mode);
+  const handle = await fs.open(path, flags | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK, mode);
   try {
     const fileStat = await handle.stat();
     if (!fileStat.isFile()) throw new Error(`Regular file expected: ${path}`);

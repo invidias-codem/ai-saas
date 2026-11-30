@@ -338,6 +338,34 @@ describe('SHS-0 Session Handoff', () => {
     await expect(readCheckpoint(sessionId, testScope)).rejects.toThrow('Symbolic link rejected');
   }, TEST_TIMEOUT);
 
+  it('rejects a FIFO checkpoint without blocking recovery', async () => {
+    await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
+    const path = join(testRoot, sessionId, 'checkpoint.json');
+    const valid = join(testRoot, sessionId, 'checkpoint.valid');
+    await fs.rename(path, valid);
+    await promisify(execFile)('mkfifo', [path]);
+    await expect(Promise.race([
+      readCheckpoint(sessionId, testScope),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('FIFO checkpoint blocked')), 1000)),
+    ])).rejects.toThrow('Regular file expected');
+    await fs.unlink(path);
+    await fs.rename(valid, path);
+    expect((await readCheckpoint(sessionId, testScope))?.objective).toBe('Test objective');
+  }, TEST_TIMEOUT);
+
+  it('rejects a FIFO event target without stranding the next write', async () => {
+    await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
+    const path = join(testRoot, sessionId, 'events.jsonl');
+    await promisify(execFile)('mkfifo', [path]);
+    await expect(Promise.race([
+      onCommit('track-a', 'abc123', 'feat/track-a'),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('FIFO append blocked')), 1000)),
+    ])).rejects.toThrow();
+    await fs.unlink(path);
+    await expect(onCommit('track-a', 'def456', 'feat/track-a')).resolves.toBeUndefined();
+    expect(await readEvents(sessionId, testScope)).toHaveLength(1);
+  }, TEST_TIMEOUT);
+
   it('deduplicates tool starts/completions and excludes completed work from resume candidates', async () => {
     await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
     await onToolStart('op-duplicate', 'external.mutate', { value: 1 });
