@@ -120,6 +120,11 @@ describe('infrastructure Decision Plane contracts', () => {
     })).toThrow();
     expect(() => verifyInfrastructureReceipt({
       plan: base.plan, now, execution: base.execution,
+      verification: { ...verification, evidenceReferences: ['   '] },
+      receipt,
+    })).toThrow();
+    expect(() => verifyInfrastructureReceipt({
+      plan: base.plan, now, execution: base.execution,
       verification: { ...verification, verifiedAt: '2026-11-29T00:30:00.000Z' },
       receipt,
     })).toThrow('VERIFICATION_BEFORE_EXECUTION');
@@ -144,5 +149,9 @@ describe('infrastructure Decision Plane contracts', () => {
       plan: base.plan, now, execution: base.execution, verification,
       receipt: { ...receipt, resources: [{ ...receipt.resources[0], providerResourceId: undefined }] },
     })).toThrow('RECEIPT_PROVIDER_ID_MISSING');
+    expect(() => verifyInfrastructureReceipt({
+      plan: base.plan, now, execution: base.execution, verification,
+      receipt: { ...receipt, resources: [{ ...receipt.resources[0], providerResourceId: '   ' }] },
+    })).toThrow();
   });
 });

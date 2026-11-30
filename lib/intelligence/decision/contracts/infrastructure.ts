@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { z } from 'zod';
 
-const Id = z.string().min(1).max(128);
+const Id = z.string().min(1).max(128).refine(value => value.trim().length > 0, 'Identifier must not be blank');
 const Digest = z.string().regex(/^[a-f0-9]{64}$/);
 const Timestamp = z.string().datetime();
 
