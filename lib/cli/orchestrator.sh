@@ -116,11 +116,6 @@ lattice_prompt() {
   payload=$(jq -cn --arg text "$user_input" '{messages: [{role: "user", text: $text}], options: {}}')
 
   # Stream SSE and parse event/data lines
-  local tty_target="/dev/tty"
-  if [[ ! -t 1 ]]; then
-    tty_target="/dev/stdout"
-  fi
-
   curl -sS -N \
     -X POST \
     -H "Content-Type: application/json" \
@@ -141,7 +136,11 @@ lattice_prompt() {
             if [[ "$raw" == \{* ]]; then
               continue
             fi
-            printf '%s' "$raw" > "$tty_target"
+            if [[ -t 1 ]]; then
+              printf '%s' "$raw" > /dev/tty
+            else
+              printf '%s' "$raw"
+            fi
             # Accumulate unbracketed text fragments for compaction bookkeeping
             if [[ -n "$raw" ]]; then
               tmp_ctx="${tmpdir}/context.append"

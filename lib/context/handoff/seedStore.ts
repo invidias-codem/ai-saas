@@ -63,15 +63,12 @@ async function secureOpen(path: string, flags: number, mode = 0o600) {
   await assertNoSymlinkAncestors(path);
   const parent = dirname(path);
   const parentStat = await assertDirectory(parent);
-  const before = await fs.lstat(path).catch(error => {
-    if (isMissing(error)) return null;
-    throw error;
-  });
   const handle = await fs.open(path, flags | fsConstants.O_NOFOLLOW, mode);
   try {
     const fileStat = await handle.stat();
     if (!fileStat.isFile()) throw new Error(`Regular file expected: ${path}`);
-    if (before && !sameIdentity(before, fileStat)) throw new Error(`File replacement detected: ${path}`);
+    const current = await fs.lstat(path);
+    if (!sameIdentity(current, fileStat)) throw new Error(`File replacement detected: ${path}`);
     await assertSameDirectory(parent, parentStat);
     await assertNoSymlinkAncestors(path);
     return { handle, parentStat, fileStat };
