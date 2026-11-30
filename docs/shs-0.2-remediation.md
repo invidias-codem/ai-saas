@@ -8,7 +8,7 @@ Disposition: **SHS-0.1 remains FAILED / UNQUALIFIED and unpublished.** This docu
 
 - Root cause: the file lock used compare-then-unlink during stale recovery, allowing one recovering process to delete another process’s newly acquired lock. Revision checks and lock ownership could therefore be bypassed.
 - Remediation: `.lock` is a container of unique PID+UUID contender directories. A contender creates its `active` marker only after deterministic election and re-verification. Release removes only its own contender; crash recovery removes only dead contenders, never a shared replacement lock or recovery guard. Checkpoint compare-and-swap remains under the active contender and the checkpoint file is the sole revision authority.
-- Adversarial evidence: two real `tsx` processes read the same revision behind a process barrier while contending on a dead lock; exactly one checkpoint write wins. Same-process `Promise.all` writes also yield one CAS winner and no residual active contender. Old/live-PID locks are not stolen, and residual recovery files cannot strand later writes.
+- Adversarial evidence: two real `tsx` processes and an eight-way same-process probe produce one CAS winner with no residual contenders. Concurrent dead cleanup is idempotent. Injected reconfirmation and persistent release-removal failures clean or quarantine the caller’s contender and allow the next write. Old/live-PID locks are not stolen, and residual recovery files cannot strand later writes.
 
 ### SHS-0.2B — filesystem security
 
@@ -37,8 +37,8 @@ Disposition: **SHS-0.1 remains FAILED / UNQUALIFIED and unpublished.** This docu
 
 ## Executed evidence
 
-- Targeted SHS suites with `--detectOpenHandles`: **4 suites, 49 tests passed**.
-- Full Jest with `--forceExit`: **197 suites, 1893 tests passed; 20 suites / 156 tests skipped**. Force-exit is required by existing post-test open handles and is not used to suppress a failure.
+- Targeted SHS suites with `--detectOpenHandles`: **4 suites, 52 tests passed**.
+- Full Jest with `--forceExit`: **197 suites, 1896 tests passed; 20 suites / 156 tests skipped**. Force-exit is required by existing post-test open handles and is not used to suppress a failure.
 - `pnpm typecheck`: pass.
 - `bash -n lib/cli/orchestrator.sh`: pass.
 - `pnpm build`: pass. Existing Go toolchain absence is tolerated by the repository’s pre-existing harness build wrapper; Next.js compilation, TypeScript and static generation pass.
@@ -53,6 +53,8 @@ Commit `fbb479faef61465ea286f9ffa6b837e0aea1b4b2` failed SHS-0.3 review on three
 - Applies the 10,000-byte cap to the exact post-concatenation `generateStream` system instruction. Trusted base instructions remain verbatim; handoff context uses the remaining budget and oversized trusted bases fail closed. Multibyte input and continuation-rule preservation are asserted at the provider call.
 
 The second review’s POSIX/no-`openat` limitation was accepted within the documented narrow local-only threat model. These corrections still require another exact-commit independent review and do not change the UNQUALIFIED disposition.
+
+The third review at `4c704e4b9f86629145db87b761efa2692d88d3e5` rejected cleanup failure paths. Dead-contender removal now tolerates concurrent `ENOENT`; every acquisition exception attempts caller cleanup; release retries recursive removal and otherwise atomically quarantines the contender under `.released-*` for later cleanup. Eight-way dead cleanup, injected reconfirmation failure and persistent release-removal failure all verify forward progress and no live stranded lock. Publication remains held pending exact-commit re-review.
 
 ## Qualification decision
 

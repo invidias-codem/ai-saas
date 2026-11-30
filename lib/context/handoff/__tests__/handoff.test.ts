@@ -472,6 +472,56 @@ describe('SHS-0 Session Handoff', () => {
     expect(await fs.readdir(join(testRoot, sessionId, '.lock'))).toEqual([]);
   }, TEST_TIMEOUT);
 
+  it('makes concurrent dead-contender cleanup idempotent under eight-way contention', async () => {
+    await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
+    const deadContender = join(testRoot, sessionId, '.lock', '99999999-00000000-0000-4000-8000-000000000002');
+    await fs.mkdir(deadContender, { recursive: true });
+    await fs.writeFile(join(deadContender, 'active'), 'dead');
+    const initial = (await readCheckpoint(sessionId, testScope))!;
+    const results = await Promise.all(Array.from({ length: 8 }, (_, index) =>
+      writeCheckpoint(sessionId, { ...initial, objective: `Contender ${index}` })
+    ));
+    expect(results.filter(result => result.success)).toHaveLength(1);
+    expect(results.filter(result => !result.success)).toHaveLength(7);
+    expect(results.filter(result => !result.success).every(result => result.error?.includes('Stale checkpoint revision'))).toBe(true);
+    expect(await fs.readdir(join(testRoot, sessionId, '.lock'))).toEqual([]);
+  }, TEST_TIMEOUT);
+
+  it('cleans an active contender after a reconfirmation-read failure', async () => {
+    await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
+    const originalReadDir = fs.readdir;
+    let lockReads = 0;
+    const spy = jest.spyOn(fs, 'readdir').mockImplementation((async (path: unknown, options: unknown) => {
+      if (String(path).endsWith('/.lock') && ++lockReads === 3) throw new Error('injected reconfirmation failure');
+      return originalReadDir(path as Parameters<typeof fs.readdir>[0], options as Parameters<typeof fs.readdir>[1]);
+    }) as typeof fs.readdir);
+    const initial = (await readCheckpoint(sessionId, testScope))!;
+    const failed = await writeCheckpoint(sessionId, { ...initial, objective: 'Must not strand active lock' });
+    spy.mockRestore();
+    expect(failed.success).toBe(false);
+    expect(await fs.readdir(join(testRoot, sessionId, '.lock'))).toEqual([]);
+    const next = await writeCheckpoint(sessionId, { ...initial, objective: 'Next write progresses' });
+    expect(next.success).toBe(true);
+  }, TEST_TIMEOUT);
+
+  it('quarantines a contender when recursive removal fails during release', async () => {
+    await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
+    const originalRm = fs.rm;
+    const spy = jest.spyOn(fs, 'rm').mockImplementation((async (path: unknown, options: unknown) => {
+      if (String(path).includes('/.lock/') && !String(path).includes('/.released-')) throw new Error('injected release failure');
+      return originalRm(path as Parameters<typeof fs.rm>[0], options as Parameters<typeof fs.rm>[1]);
+    }) as typeof fs.rm);
+    const initial = (await readCheckpoint(sessionId, testScope))!;
+    const first = await writeCheckpoint(sessionId, { ...initial, objective: 'Revision two' });
+    spy.mockRestore();
+    expect(first.success).toBe(true);
+    expect((await fs.readdir(join(testRoot, sessionId, '.lock')))[0]).toMatch(/^\.released-/);
+    const second = await writeCheckpoint(sessionId, { ...(await readCheckpoint(sessionId, testScope))!, objective: 'Revision three' });
+    expect(second.success).toBe(true);
+    expect(second.revision).toBe(3);
+    expect(await fs.readdir(join(testRoot, sessionId, '.lock'))).toEqual([]);
+  }, TEST_TIMEOUT);
+
   it('does not strand a live lock behind a residual recovery file', async () => {
     await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
     await fs.writeFile(join(testRoot, sessionId, '.lock-recovery'), 'interrupted-old-recovery');

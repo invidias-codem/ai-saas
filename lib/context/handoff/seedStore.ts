@@ -162,6 +162,7 @@ class SessionLock {
     const entries = await fs.readdir(this.lockDir, { withFileTypes: true });
     const result = [];
     for (const entry of entries) {
+      if (entry.name.startsWith('.released-')) continue;
       if (!entry.isDirectory() || !/^\d+-[a-f0-9-]{36}$/.test(entry.name)) throw new Error('Invalid lock contender');
       const dir = join(this.lockDir, entry.name);
       await assertNoSymlinkAncestors(dir);
@@ -186,12 +187,15 @@ class SessionLock {
     if (name !== this.name && !/^\d+-[a-f0-9-]{36}$/.test(name)) throw new Error('Invalid lock contender');
     const dir = join(this.lockDir, name);
     await assertNoSymlinkAncestors(dir);
-    await fs.rm(dir, { recursive: true });
+    await fs.rm(dir, { recursive: true, force: true });
   }
   async acquire(timeoutMs = 15_000): Promise<boolean> {
     await ensureSessionDir(this.sessionId);
     await fs.mkdir(this.lockDir, { recursive: true, mode: 0o700 });
     await assertDirectory(this.lockDir);
+    for (const name of await fs.readdir(this.lockDir)) {
+      if (name.startsWith('.released-')) await fs.rm(join(this.lockDir, name), { recursive: true, force: true });
+    }
     await fs.mkdir(this.contenderDir, { mode: 0o700 });
     const start = Date.now();
     try {
@@ -219,14 +223,28 @@ class SessionLock {
         await new Promise(resolve => setTimeout(resolve, 20));
       }
     } catch {
+      await this.release().catch(() => {});
       return false;
     }
-    await this.release();
+    await this.release().catch(() => {});
     return false;
   }
   async release(): Promise<void> {
-    await this.removeContender(this.name).catch(() => {});
-    this.locked = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await this.removeContender(this.name);
+        this.locked = false;
+        return;
+      } catch {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }
+    try {
+      await fs.rename(this.contenderDir, join(this.lockDir, `.released-${this.name}`));
+      this.locked = false;
+    } catch (error) {
+      throw new Error(`Failed to release session lock: ${String(error)}`);
+    }
   }
 }
 
