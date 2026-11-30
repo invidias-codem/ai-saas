@@ -63,6 +63,7 @@ jobs:
           # PR-Agent skips synchronize unless this explicit action allowlist includes it.
           GITHUB_ACTION_CONFIG.PR_ACTIONS: '["opened", "reopened", "synchronize", "ready_for_review", "review_requested"]'
           GITHUB_ACTION_CONFIG.AUTO_REVIEW: "true"
+          GITHUB_ACTION_CONFIG.AUTO_IMPROVE: "false"
 
           # Configuration
           PR_AGENT.TOOLS.COLLAPSIBLE_COMMENTS: true
