@@ -206,15 +206,14 @@ class SessionLock {
         if (dead.length > 0) continue;
         const active = current.filter(contender => contender.active);
         if (active.length > 0) {
-          if (active[0].name === this.name) {
-            this.locked = true;
-            return true;
+          if (active.some(contender => contender.name === this.name)) {
+            await fs.unlink(join(this.contenderDir, 'active')).catch(() => {});
           }
         } else if (current[0]?.name === this.name) {
           const { handle } = await secureOpen(join(this.contenderDir, 'active'), fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL);
           await handle.close();
           const confirmed = (await this.contenders()).filter(contender => contender.active);
-          if (confirmed[0]?.name === this.name) {
+          if (confirmed.length === 1 && confirmed[0].name === this.name) {
             this.locked = true;
             return true;
           }

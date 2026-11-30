@@ -7,6 +7,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { AsyncLocalStorage } from 'async_hooks';
 import {
   initializeSession,
   onCheckpoint,
@@ -484,6 +485,57 @@ describe('SHS-0 Session Handoff', () => {
     expect(results.filter(result => result.success)).toHaveLength(1);
     expect(results.filter(result => !result.success)).toHaveLength(7);
     expect(results.filter(result => !result.success).every(result => result.error?.includes('Stale checkpoint revision'))).toBe(true);
+    expect(await fs.readdir(join(testRoot, sessionId, '.lock'))).toEqual([]);
+  }, TEST_TIMEOUT);
+
+  it('rejects the barrier-controlled overlapping-election schedule', async () => {
+    await initializeSession(sessionId, 'test-workspace', 'Test objective', 'Initial task');
+    const initial = (await readCheckpoint(sessionId, testScope))!;
+    const storage = new AsyncLocalStorage<string>();
+    const names = new Map<string, string>();
+    const readCounts = new Map<string, number>();
+    let activeCreated = 0;
+    let releaseBarrier!: () => void;
+    const bothActive = new Promise<void>(resolve => { releaseBarrier = resolve; });
+    const originalMkdir = fs.mkdir;
+    const originalOpen = fs.open;
+    const originalReadDir = fs.readdir;
+    const mkdirSpy = jest.spyOn(fs, 'mkdir').mockImplementation((async (path: unknown, options: unknown) => {
+      const id = storage.getStore();
+      const name = String(path).split('/').pop() ?? '';
+      if (id && /^\d+-[a-f0-9-]{36}$/.test(name)) names.set(id, name);
+      return originalMkdir(path as Parameters<typeof fs.mkdir>[0], options as Parameters<typeof fs.mkdir>[1]);
+    }) as typeof fs.mkdir);
+    const openSpy = jest.spyOn(fs, 'open').mockImplementation((async (path: unknown, flags: unknown, mode: unknown) => {
+      const result = await originalOpen(path as Parameters<typeof fs.open>[0], flags as Parameters<typeof fs.open>[1], mode as Parameters<typeof fs.open>[2]);
+      if (String(path).endsWith('/active') && ++activeCreated === 2) releaseBarrier();
+      return result;
+    }) as typeof fs.open);
+    const readSpy = jest.spyOn(fs, 'readdir').mockImplementation((async (path: unknown, options: unknown) => {
+      const id = storage.getStore();
+      const withTypes = Boolean(options && typeof options === 'object' && 'withFileTypes' in options && options.withFileTypes);
+      if (!id || !withTypes || !String(path).endsWith('/.lock')) return originalReadDir(path as Parameters<typeof fs.readdir>[0], options as Parameters<typeof fs.readdir>[1]);
+      const count = (readCounts.get(id) ?? 0) + 1;
+      readCounts.set(id, count);
+      const entries = await originalReadDir(path as Parameters<typeof fs.readdir>[0], options as Parameters<typeof fs.readdir>[1]) as unknown as Array<{ name: string }>;
+      if (count === 1) return entries.filter(entry => entry.name === names.get(id));
+      if (count === 2) {
+        await bothActive;
+        const earliest = [...names.values()].sort()[0];
+        if (names.get(id) !== earliest) return entries.filter(entry => entry.name === names.get(id));
+      }
+      return entries;
+    }) as typeof fs.readdir);
+
+    const results = await Promise.all(['A', 'B'].map(id => storage.run(id, () =>
+      writeCheckpoint(sessionId, { ...initial, objective: `Overlapping ${id}` })
+    )));
+    mkdirSpy.mockRestore();
+    openSpy.mockRestore();
+    readSpy.mockRestore();
+    expect(results.filter(result => result.success)).toHaveLength(1);
+    expect(results.filter(result => !result.success)[0].error).toContain('Stale checkpoint revision');
+    expect((await readCheckpoint(sessionId, testScope))?.revision).toBe(2);
     expect(await fs.readdir(join(testRoot, sessionId, '.lock'))).toEqual([]);
   }, TEST_TIMEOUT);
 

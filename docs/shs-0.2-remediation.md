@@ -37,8 +37,8 @@ Disposition: **SHS-0.1 remains FAILED / UNQUALIFIED and unpublished.** This docu
 
 ## Executed evidence
 
-- Targeted SHS suites with `--detectOpenHandles`: **4 suites, 52 tests passed**.
-- Full Jest with `--forceExit`: **197 suites, 1896 tests passed; 20 suites / 156 tests skipped**. Force-exit is required by existing post-test open handles and is not used to suppress a failure.
+- Targeted SHS suites with `--detectOpenHandles`: **4 suites, 53 tests passed**.
+- Full Jest with `--forceExit`: **197 suites, 1897 tests passed; 20 suites / 156 tests skipped**. Force-exit is required by existing post-test open handles and is not used to suppress a failure.
 - `pnpm typecheck`: pass.
 - `bash -n lib/cli/orchestrator.sh`: pass.
 - `pnpm build`: pass. Existing Go toolchain absence is tolerated by the repository’s pre-existing harness build wrapper; Next.js compilation, TypeScript and static generation pass.
@@ -55,6 +55,8 @@ Commit `fbb479faef61465ea286f9ffa6b837e0aea1b4b2` failed SHS-0.3 review on three
 The second review’s POSIX/no-`openat` limitation was accepted within the documented narrow local-only threat model. These corrections still require another exact-commit independent review and do not change the UNQUALIFIED disposition.
 
 The third review at `4c704e4b9f86629145db87b761efa2692d88d3e5` rejected cleanup failure paths. Dead-contender removal now tolerates concurrent `ENOENT`; every acquisition exception attempts caller cleanup; release retries recursive removal and otherwise atomically quarantines the contender under `.released-*` for later cleanup. Eight-way dead cleanup, injected reconfirmation failure and persistent release-removal failure all verify forward progress and no live stranded lock. Publication remains held pending exact-commit re-review.
+
+The fourth review at `97875fce62403740d3912381f64a7d070fc90f99` reproduced overlapping active ownership from stale election snapshots. Active-list returns are removed; entry now requires a reconfirmation with exactly one active marker owned by the caller, and every ambiguity withdraws the marker. A barrier-controlled regression forces the later contender’s sole-self snapshot and the earlier contender’s two-active snapshot, then verifies exactly one revision-2 success and no lost update. Qualification remains pending independent review.
 
 ## Qualification decision
 
