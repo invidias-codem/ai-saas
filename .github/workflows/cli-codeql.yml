@@ -41,7 +41,7 @@ jobs:
       matrix:
         language: [javascript-typescript, python]
     steps:
-      - uses: useblacksmith/checkout@v1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: github/codeql-action/init@f051dc808ef3645eb0d08647ec751634ec2304ac # v4

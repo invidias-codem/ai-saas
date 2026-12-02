@@ -140,7 +140,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@v1
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Install Tauri Linux system dependencies
         run: |
