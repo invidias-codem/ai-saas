@@ -21,10 +21,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - os: blacksmith-4vcpu-windows-2025
             platform: windows
             bundles: nsis
-          - os: ubuntu-22.04
+          - os: blacksmith-4vcpu-ubuntu-2404
             platform: linux
             bundles: appimage,deb
     runs-on: ${{ matrix.os }}
@@ -90,11 +90,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: blacksmith-4vcpu-ubuntu-2404
             platform: linux
           # This exercises installed WebView2 behavior on the recorded CI OS.
           # A Windows Server run does not claim manual Windows 11 qualification.
-          - os: windows-2022
+          - os: blacksmith-4vcpu-windows-2025
             platform: windows
     runs-on: ${{ matrix.os }}
     steps:

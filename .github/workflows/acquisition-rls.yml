@@ -19,7 +19,7 @@ permissions:
 jobs:
   acquisition-rls:
     name: Acquisition RLS access contract
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 5
     services:
       postgres:
@@ -43,7 +43,7 @@ jobs:
       PGDATABASE: acquisition_rls_test
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # Matches CI's pinned v4
+        uses: useblacksmith/checkout@v1 # Matches CI's pinned v4
 
       - name: Reproduce the omitted RLS on the A3 schema
         shell: bash

@@ -55,9 +55,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: blacksmith-4vcpu-ubuntu-2404
             sidecar: lattice-harness-x86_64-unknown-linux-gnu
-          - os: windows-latest
+          - os: blacksmith-4vcpu-windows-2025
             sidecar: lattice-harness-x86_64-pc-windows-msvc.exe
     runs-on: ${{ matrix.os }}
     steps:
@@ -135,12 +135,12 @@ jobs:
 
   webview-smoke-test:
     name: WebView smoke test (Linux)
-    runs-on: ubuntu-22.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     needs: build-tauri
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: useblacksmith/checkout@v1
 
       - name: Install Tauri Linux system dependencies
         run: |

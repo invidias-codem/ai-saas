@@ -24,11 +24,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-amd64, runner: ubuntu-22.04 }
-          - { target: linux-arm64, runner: ubuntu-22.04-arm }
-          - { target: macos-amd64, runner: macos-15-intel }
-          - { target: macos-arm64, runner: macos-14 }
-          - { target: windows-amd64, runner: windows-2025 }
+          - { target: linux-amd64, runner: blacksmith-4vcpu-ubuntu-2404 }
+          - { target: linux-arm64, runner: blacksmith-4vcpu-ubuntu-2404-arm }
+          - { target: macos-amd64, runner: blacksmith-6vcpu-macos-15 }
+          - { target: macos-arm64, runner: blacksmith-6vcpu-macos-15 }
+          - { target: windows-amd64, runner: blacksmith-4vcpu-windows-2025 }
     defaults:
       run:
         shell: bash
@@ -94,13 +94,13 @@ jobs:
     needs: build
     environment: cli-release
     timeout-minutes: 10
-    runs-on: ubuntu-22.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: useblacksmith/checkout@v1 # v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7

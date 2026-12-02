@@ -29,7 +29,7 @@ env:
 jobs:
   review:
     name: 🤖 Genie Code Review
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     
     # Debounce: Wait 5 minutes after last push before running
     # This batches rapid commits into a single review
@@ -39,7 +39,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: useblacksmith/checkout@v1 # v7.0.0
         with:
           fetch-depth: 0  # Full history for diff analysis
 
