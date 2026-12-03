@@ -23,11 +23,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
+          - os: blacksmith-6vcpu-macos-26
             arch: arm64
             triple: aarch64-apple-darwin
             goarch: arm64
-          - os: macos-26-intel
+          - os: blacksmith-6vcpu-macos-26
             arch: x64
             triple: x86_64-apple-darwin
             goarch: amd64

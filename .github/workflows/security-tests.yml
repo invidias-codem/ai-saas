@@ -49,7 +49,7 @@ permissions:
 
 jobs:
   security-tests:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     
     strategy:
       matrix:
@@ -113,7 +113,7 @@ jobs:
             })
 
   build-verification:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     needs: security-tests
     
     steps:
@@ -152,7 +152,7 @@ jobs:
           retention-days: 7
 
   security-audit:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     continue-on-error: true
     
     steps:

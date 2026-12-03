@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   deploy-vector-agent:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     if: |
       github.event.inputs.function == 'vector-agent-python' ||
       github.event.inputs.function == 'all' ||

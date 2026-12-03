@@ -8,7 +8,7 @@ on:
       - main
 jobs:
   build_and_deploy:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       contents: write  # Required for creating tags
     steps:

@@ -14,7 +14,7 @@ permissions:
 jobs:
   auto-implement:
     name: 🤖 Apply Safe Suggestions
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     # Security: only run on non-fork PRs to prevent secret exfiltration
     # (CodeQL alert #1, #97: actions/untrusted-checkout)
     if: |
