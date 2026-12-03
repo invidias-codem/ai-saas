@@ -19,7 +19,7 @@ permissions:
 jobs:
   acquisition-rls:
     name: Acquisition RLS access contract
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     services:
       postgres:

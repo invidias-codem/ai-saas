@@ -29,7 +29,7 @@ env:
 jobs:
   review:
     name: 🤖 Genie Code Review
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     
     # Debounce: Wait 5 minutes after last push before running
     # This batches rapid commits into a single review

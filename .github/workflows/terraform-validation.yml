@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   validate-fixture:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       TF_IN_AUTOMATION: "true"

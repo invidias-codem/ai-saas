@@ -10,7 +10,7 @@ on:
 
 jobs:
   promote:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     permissions:
       contents: write
 
