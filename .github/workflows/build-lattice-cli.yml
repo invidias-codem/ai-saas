@@ -27,7 +27,7 @@ jobs:
           - { target: linux-amd64, runner: ubuntu-22.04 }
           - { target: linux-arm64, runner: ubuntu-22.04-arm }
           - { target: macos-amd64, runner: macos-15-intel }
-          - { target: macos-arm64, runner: macos-14 }
+          - { target: macos-arm64, runner: macos-15 }
           - { target: windows-amd64, runner: windows-2025 }
     defaults:
       run:
