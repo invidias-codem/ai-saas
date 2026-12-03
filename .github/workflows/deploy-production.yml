@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   security-checks:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     
     steps:
       - name: Checkout code
@@ -60,7 +60,7 @@ jobs:
             -d "{\"level\":\"error\",\"source\":\"github_actions_ci\",\"resolution_status\":\"pending\",\"message\":$ERROR_LOG,\"metadata\":{\"run_id\":\"${{ github.run_id }}\",\"repo\":\"${{ github.repository }}\",\"branch\":\"${{ github.ref_name }}\"}}"
             
   deploy:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       deployments: write

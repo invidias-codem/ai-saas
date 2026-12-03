@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   production-build:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 30
 
     env:
