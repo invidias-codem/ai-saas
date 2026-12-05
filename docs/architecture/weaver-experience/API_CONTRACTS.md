@@ -4,10 +4,10 @@
 **Status:** DESIGN PROPOSAL ONLY. No routes implemented. No source writes. No commits. No runtime changes.  
 **Repository:** /Users/jjem/Projects/ai-saas  
 **Branch:** documentation/wvr-par-01-reconciliation  
-**Checkout HEAD:** 7506bc148c56f3215011de98415571f20e716494
+**Checkout HEAD:** a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf
 **Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor
 **Evidence consumed:** BACKEND_SOURCE_INVENTORY.md (B1, commit-pinned @ d3538784), COMPONENT_BACKEND_MAP.md (B2), AUTHORITY_MATRIX.md (B4)
-**Submission status:** Committed 7506bc14 on documentation/wvr-par-01-reconciliation, pushed to origin; PR #582 head = 7506bc14, OPEN/draft vs main, awaiting independent re-review.
+**Submission status:** Committed a2bf5458 on documentation/wvr-par-01-reconciliation, pushed to origin; PR #582 head = a2bf5458, OPEN/draft vs main, current candidate under independent review.
 **Artifact location:** docs/architecture/weaver-experience/API_CONTRACTS.md (docs-only edit; read-only on production source — no source file created, modified, or deleted)
 
 ---
@@ -69,21 +69,40 @@ Purpose: user's current expression (pulse/mood/state) — maps to B2 GP-01 / WE-
 | created_at | string | RFC3339 |
 | updated_at | string | RFC3339 |
 
-### WeaverInteractionEventV1 — event-sourced interaction
-Purpose: append-only interaction ledger; maps to relay commands + conversation messages + wm_events pattern (event-sourced, no mutation of history, B1 §112).
+### WeaverInteractionEventInputV1 — client input (POST /interaction-events)
+Purpose: the only fields a client may send when appending an interaction event. Any field not listed here supplied in a POST body is rejected or ignored; the server never persists client-asserted authoritative fields.
 
 | Field | Type | Notes |
 |---|---|---|
-| event_id | string | |
 | aggregate_id | string | conversation or expression id |
 | aggregate_type | string | `conversation\|expression\|journal\|action` |
 | event_type | string | `message_sent\|message_received\|action_queued\|action_completed\|delta_applied` |
 | payload | object | event-specific |
-| revision | string | server-authoritative, monotonically increasing per aggregate |
-| user_id | string | Clerk userId |
-| workspace_id | string \| null |
-| occurred_at | string | RFC3339 |
 | idempotency_key | string \| null | client-supplied for duplicate prevention |
+| occurred_at | string | RFC3339 — client clock, UNTRUSTED; server clock overrides at write |
+
+**Client may NOT supply:** `event_id`, `revision`, `user_id`, `workspace_id`, trust classifications, verification results, or approval decisions.
+
+### WeaverInteractionEventRecordV1 — server-authoritative record (stored)
+Purpose: what is persisted for an interaction event. Every field is server-assigned or server-derived; nothing in this record is client-asserted.
+
+| Field | Type | Notes |
+|---|---|---|
+| event_id | string | server-issued UUID v4 |
+| aggregate_id | string | conversation or expression id |
+| aggregate_type | string | `conversation\|expression\|journal\|action` |
+| event_type | string | `message_sent\|message_received\|action_queued\|action_completed\|delta_applied` |
+| payload | object | event-specific |
+| revision | string | server-authoritative, monotonically increasing per aggregate; client-supplied `revision` rejected → 400 |
+| user_id | string | server-derived from authenticated Clerk session; never client-supplied |
+| workspace_id | string \| null | server-derived via RBAC; never client-supplied |
+| occurred_at | string | RFC3339 — server clock; overrides client `occurred_at` |
+| idempotency_key | string \| null | client-supplied for duplicate prevention; replay / stale key → 409 |
+| trust_classification | string | `UNVERIFIED` on ingest; promoted only by DeltaEngine / World Model path (R10); client assertions ignored |
+| verification_result | string | server-set via DeltaEngine; client assertions ignored |
+| approval_decision | string \| null | server-set via R17 only; client assertions ignored |
+
+**Classification lifecycle:** ingest lands as `trust_classification = UNVERIFIED`; promotion to `SUPPORTED`/`CONFIRMED` happens only through the DeltaEngine / World Model path, never through R4 ingestion.
 
 ### WeaverCapabilityManifestV1 — gateway-facing manifest
 Purpose: server-produced per-request manifest (reuses `buildCapabilityManifest()`, B1 §53). Never advertises mobile/Muse support unless the underlying manifest adds it.
@@ -209,7 +228,49 @@ Gateway-layer authority enforcement (seven gates G1–G7 per AUTHORITY_MATRIX.md
 | R16 | `/usage` | GET | (usage summary) | `lib/credits.ts` + `supporter_credits` | IMPLEMENTED | existing |
 | R17 | `/approvals` | GET/POST | (approval record) | `lib/relay/gateway.ts` + `approvalStore.ts` + `app/api/relay/{trigger,result}/route.ts` | IMPLEMENTED | existing |
 
-**Existing vs proposed new surface summary.** Existing (B1-authoritative, delegation target present): R1, R2, R3, R4, R5, R6, R8, R10, R11, R12, R13, R14, R15, R16, R17. Proposed new surface (no B1 server state, additive only): R7 (`/evolution`). R9 (`/devices`) has an existing route surface but its delegation target `deviceSync` is PARTIALLY_IMPLEMENTED and not authoritative (G2); device persistence is a documented gap, not a claimed capability. R13 (`/tasks`) partner service (`app/api/v1/tasks/route.ts` + `agent_tasks`, PRESENT at dcbf122f) is B1-IMPLEMENTED, but Weaver-authoritative task state is UNMAPPED — no Weaver task store identified; R13 Weaver-state is explicitly NOT implemented and no new task service is claimed.
+### 2.1 Structured canonical registry — contract IDs and classifications
+
+The structured registry below is the canonical record of contract IDs and classifications for every route in §2. **Only the §2 table and this §2.1 block constitute registration:** prose alias declarations (e.g. "/pulse is an alias for R3") do not register endpoints. Every component must reference canonical contract IDs (R1–R17), not independent proposed endpoint strings.
+
+| Contract | Canonical path | Method(s) | Classification | Backend delegation targets | Unresolved dependencies |
+|:---|:---|:---|:---|:---|:---|
+| R1 | `/bootstrap` | GET | CANONICAL | `lib/llm/conversationEngine.ts` + `lib/ucol/sessionHandler.ts` + `lib/agents/core/capabilityManifest.ts` | None |
+| R2 | `/capabilities` | GET | CANONICAL | `lib/agents/core/capabilityManifest.ts` (`buildCapabilityManifest`) | None |
+| R3 | `/expression` | GET/PUT | CANONICAL | `app/api/memory/events/route.ts` + `memory_bank` | None |
+| R4 | `/interaction-events` | GET/POST | CANONICAL | `relay_commands` + conversation messages (`lib/relay/*`, `app/api/relay/*`) | None |
+| R5 | `/realtime` | GET (SSE) / POST | CANONICAL | `lib/relay/gateway.ts` + `app/api/relay/{trigger,result,poll}/route.ts` | None |
+| R6 | `/journal` | GET/POST/PUT/DELETE | CANONICAL | `app/api/memory/episodic/route.ts` + `memory_bank` | None |
+| R7 | `/evolution` | GET | UNMAPPED | None — no evolution store identified | `/evolution` store (no B1/B2 server state; additive proposal only, no backend state invented) |
+| R8 | `/chat` | POST | CANONICAL | `app/api/conversations/route.ts` + `lib/llm/conversationEngine.ts` | None |
+| R9 | `/devices` | GET/POST/PUT/DELETE | UNMAPPED | `app/api/sync/devices/route.ts` surface + `lib/deviceSync.ts` | `deviceSync` PARTIALLY_IMPLEMENTED, non-authoritative, in-memory (G2); `muse_devices` registry UNMAPPED — no persistent device state identified |
+| R10 | `/world-model` | GET | CANONICAL | `lib/world-model/*` + DeltaEngine + graphStore | None |
+| R11 | `/tools` | GET | CANONICAL | `lib/agents/core/agenticToolSet.ts` + `ucol_tool_registry` | None |
+| R12 | `/compute` | GET/POST | CANONICAL | `lib/intelligence/execution/accountCompute/*` + `app/api/account/compute/route.ts` | `ENABLE_ACCOUNT_COMPUTE_LIFECYCLE` env-gated OFF |
+| R13 | `/tasks` | GET/POST/PUT/DELETE | CANONICAL | `app/api/v1/tasks/route.ts` + `agent_tasks` (partner stream, PRESENT at dcbf122f) | Weaver-authoritative task state UNMAPPED — no Weaver task store identified; R13 composes via consumer-authorized adapter, claims no Weaver task persistence |
+| R14 | `/workflows` | GET/POST | CANONICAL | `lib/ucol/runtime/durableEngine.ts` → `ucol_workflows` | `ucol_workflows` DDL manual/operator-applied (G4) |
+| R15 | `/entitlements` | GET | CANONICAL | `lib/credits.ts` + `app/api/plan/check/route.ts` | None |
+| R16 | `/usage` | GET | CANONICAL | `lib/credits.ts` + `supporter_credits` | None |
+| R17 | `/approvals` | GET/POST | CANONICAL | `lib/relay/gateway.ts` + `approvalStore.ts` + `app/api/relay/{trigger,result}/route.ts` | None |
+
+**Classification definitions.**
+
+- **CANONICAL** — route exists in this registry and is served by an active canonical contract whose delegation targets are present at dcbf122f: R1, R2, R3, R4, R5, R6, R8, R10, R11, R12, R13, R14, R15, R16, R17 (15 contracts). R13's partner stream (`app/api/v1/tasks/route.ts` + `agent_tasks`) is B1-IMPLEMENTED and present at dcbf122f; its Weaver-authoritative task state remains UNMAPPED (unresolved dependency above).
+- **COMPOSED** — route behavior composed over existing services without a dedicated route of its own; not a separate R-contract: `/pulse`, `/reframe` are expression primitives composed via R3; `/sense`, `/signal/status`, `/pulse/environmental` composed via R5; `/plan/check` composed via R15.
+- **CLIENT_ONLY** — no API contract; client-side surface only: GP-02 Discover, GP-05 Play, GP-07 Gestures (per B2).
+- **UNMAPPED** — no server state identified; carried as gap, no backend state invented: R7 `/evolution` store, R13 Weaver-authoritative task state, R9 `muse_devices` registry / `deviceSync` persistence (G2).
+- **SUPERSEDED** — endpoints outside the canonical registry that must not be claimed active: B2's `/api/v1/*` proposed paths superseded by `/api/weaver/v1/`; `/actions` subsumed by R5 (`POST /realtime`) + R17 (`/approvals`).
+
+**Composed behaviors (COMPOSED — no dedicated route).**
+
+| Behavior | Composed via | Notes |
+|:---|:---|:---|
+| `/pulse`, `/reframe` | R3 (`/expression`) | expression primitives, per B6 §3 |
+| `/sense`, `/signal/status`, `/pulse/environmental` | R5 (`/realtime`) | relay observation/command stream |
+| `/plan/check` | R15 (`/entitlements`) | entitlement/plan check |
+
+**Cross-reference (WP-2 alignment).** `COMPONENT_BACKEND_MAP.md` Proposed API cells reference canonical R-contract IDs (e.g. AP-10 Tasks → `/api/weaver/v1/tasks` (R13)) per WEX-R01/WEX-R04; the matrix's UNMAPPED / client-only annotations match this registry's classifications. No COMPONENT_BACKEND_MAP.md edit is required in WP-1; the alignment is documented here and enforced in WP-2.
+
+**Existing vs proposed new surface summary.** Existing (B1-authoritative, delegation target present): R1, R2, R3, R4, R5, R6, R8, R10, R11, R12, R13, R14, R15, R16, R17. Proposed new surface (no B1 server state, additive only): R7 (`/evolution`). R9 (`/devices`) has an existing route surface but its delegation target `deviceSync` is PARTIALLY_IMPLEMENTED and not authoritative (G2); device persistence is a documented gap, not a claimed capability. R13 (`/tasks`) partner service (`app/api/v1/tasks/route.ts` + `agent_tasks`, PRESENT at dcbf122f) is B1-IMPLEMENTED, but Weaver-authoritative task state is UNMAPPED — no Weaver task store identified; R13 Weaver-state is explicitly NOT implemented and no new task service is claimed (WP-IR2 alignment). No route claims development qualification (G1), hardware gates (G2), or commercial gates (G5) as implemented merely because related source files exist; those are gateway-layer authority enforcement, proposed not implemented.
 
 **Implementation claim restriction.** A route may only claim implemented behavior where every delegation target is B1-classified IMPLEMENTED. R7 (`/evolution`) and R13 (`/tasks` Weaver-state) are explicitly NOT implemented; R9 (`/devices`) service is PARTIALLY_IMPLEMENTED. R13's partner task stream (`app/api/v1/tasks/route.ts` + `agent_tasks`) is B1-IMPLEMENTED and present at dcbf122f, but Weaver-authoritative task state is UNMAPPED, so R13 composes over existing services via a consumer-authorized adapter and claims no Weaver task persistence, scheduling, or execution (WP-IR2 alignment). No route claims development qualification (G1), hardware gates (G2), or commercial gates (G5) as implemented merely because related source files exist; those are gateway-layer authority enforcement, proposed not implemented.
 
@@ -291,22 +352,30 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 - **Idempotency:** PUT requires `Idempotency-Key`; revision checked server-side
 - **Versioning:** v1 header
 - **Rate limits:** standard; writes tighter than reads
-- **Backend delegation:** `app/api/memory/events/route.ts` + `memory_bank` (B1 §119); every PUT appends a `WeaverInteractionEventV1` record (R4) and expression state is a server-computed projection of that event log
+- **Backend delegation:** `app/api/memory/events/route.ts` + `memory_bank` (B1 §119); every PUT appends a `WeaverInteractionEventRecordV1` record (R4) and expression state is a server-computed projection of that event log
 - **Mutation policy:** client-editable fields = `kind`, `content`, `metadata` only; server-owned fields = `expression_id`, `user_id`, `workspace_id`, `revision`, `created_at`, `updated_at` — client must not supply (rejected/ignored if present); revision via `If-Match` header only; stale revision → 409; client may not assert `verified`/trust state class; client assertions of verified computational states prohibited
-- **Acceptance criteria:** PUT with stale revision → 409; every PUT appends a WeaverInteractionEventV1 record (R4); expression state is a server-computed projection of that event log (never a client-asserted record); client-asserted verified/trust state rejected; client may optimistic-update locally and reconcile on revision mismatch
+- **Acceptance criteria:** PUT with stale revision → 409; every PUT appends a WeaverInteractionEventRecordV1 record (R4); expression state is a server-computed projection of that event log (never a client-asserted record); client-asserted verified/trust state rejected; client may optimistic-update locally and reconcile on revision mismatch
 
 #### R4 GET/POST /interaction-events
-- **Request schema:** GET query `{ aggregate_id, aggregate_type, since_revision }`; POST body WeaverInteractionEventV1 with `idempotency_key`
-- **Response schema:** GET → list; POST → created event + revision
-- **Error codes:** 401; 403; 409 duplicate idempotency key; 429
+- **Request schema:** GET query `{ aggregate_id, aggregate_type, since_revision }`; POST body `WeaverInteractionEventInputV1` — only `aggregate_id`, `aggregate_type`, `event_type`, `payload`, `idempotency_key`, `occurred_at` (client clock, untrusted; server clock overrides at write).
+- **Response schema:** GET → list of `WeaverInteractionEventRecordV1`; POST → created `WeaverInteractionEventRecordV1` + server-assigned `revision`.
+- **Error codes:** 400 (forged/ignored client fields — client-supplied `revision`, `user_id`, `workspace_id`, trust classification, verification result, or approval decision); 401; 403 (client-supplied `user_id` ≠ authenticated Clerk userId); 409 duplicate/stale idempotency key (WP-IR3 consistency); 429.
 - **Authentication:** Clerk required
 - **Scope resolution:** aggregate ownership
 - **Permission checks:** requireAuth; organizational aggregates need workspace RBAC
-- **Idempotency:** POST idempotency key dedupes at the aggregate level (mirrors `spend_credits` idempotency key, B1 §158)
+- **Idempotency:** POST idempotency key dedupes at the aggregate level (mirrors `spend_credits` idempotency key, B1 §158); replay / stale idempotency key → 409 (WP-IR3 consistency).
 - **Versioning:** v1
 - **Rate limits:** standard
 - **Backend delegation:** relay_commands / conversation messages pattern (B1 §129, §28); event-sourced append-only (B1 §112)
-- **Acceptance criteria:** duplicate idempotency key returns existing event without side effect; events immutable after write
+- **Negative tests (specified, not run):**
+  - (a) forged `revision` in client POST → 400; server ignores/overrides client `revision` and assigns its own monotonic revision per aggregate.
+  - (b) client-supplied `user_id` ≠ authenticated Clerk `userId` → 403 denied; `user_id` is server-derived from the Clerk session.
+  - (c) client-supplied `trust_classification=CONFIRMED` → stored as `UNVERIFIED`; never honored (promotion only via DeltaEngine / World Model path).
+  - (d) client assertion of `verification_result` → ignored; server computes via DeltaEngine.
+  - (e) client `approval_decision=approve` → ignored; approvals only via R17 server-side.
+  - (f) replay / stale idempotency key → 409 (WP-IR3 consistency).
+  - (g) attempt to bypass R3 expression revision checking through R4 interaction events → rejected; R4 events do not mutate expression state; R3 PUT requires `If-Match` on `/expression` independently.
+- **Acceptance criteria:** duplicate idempotency key returns existing event without side effect; events immutable after write; **R4 interaction events do not mutate R3 expression state** (no bypass of R3 `If-Match` / 409); expression state updates only via R3 PUT (`/expression` with `If-Match: revision`); every R3 PUT appends a `WeaverInteractionEventRecordV1` record (R4) and expression state remains a server-computed projection of that event log (never a client-asserted record).
 
 #### R5 GET/POST /realtime
 - **Request schema:** GET SSE stream `Accept: text/event-stream`, query `{ cursor, aggregate_types }`; POST body `{ action_type, payload, device_id }` — `requires_approval` is not a client field and is never accepted from client input

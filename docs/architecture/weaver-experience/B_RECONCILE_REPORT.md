@@ -107,7 +107,7 @@ Scratch originals remain in /Users/jjem/.hermes/cache/scratch/ (unmodified). The
 
 ## 7. Draft PR status
 
-gh CLI: available at /usr/local/bin/gh, logged in as `invidias-codem` (token scoped, active), protocol https. Repository access confirmed (origin = github.com/invidias-codem/ai-saas). Branch `documentation/wvr-par-01-reconciliation` is committed at `7506bc14` and pushed to origin (branch is up to date with `origin/documentation/wvr-par-01-reconciliation`). PR #582 head = `7506bc14`, state OPEN/draft, base = `main`, awaiting independent re-review. No further commits or pushes are made by this work package (WP-IR6_7 is docs-only on the already-pushed branch).
+gh CLI: available at /usr/local/bin/gh, logged in as `invidias-codem` (token scoped, active), protocol https. Repository access confirmed (origin = github.com/invidias-codem/ai-saas). Verified via `gh pr view 582`: PR #582 head = `a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf` (short `a2bf5458`), state OPEN, draft = true, base = `main` (dcbf122f). Document provenance is bound to reviewed parent SHA `a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf` (the CHANGES_REQUIRED candidate); this report's checkout HEAD = `a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf`. The WP-5 edits in this report (§7 rewritten; new terminal section "Evidence receipt (post-commit)") are uncommitted working-tree changes pending the WVR-PAR-01.4 commit — no commit, no push.
 
 ---
 
@@ -340,7 +340,7 @@ Ordering rule: no phase begins until the prior phase's exit criteria are verifie
 
 ## 12. Findings Register
 
-**Edit status of this report (corrects stale "not committed, not pushed" statement):** this report (`B_RECONCILE_REPORT.md`) is committed at `7506bc14` on `documentation/wvr-par-01-reconciliation` and pushed to origin; PR #582 head = `7506bc14`, state OPEN/draft, base = `main`, awaiting independent re-review. It is no longer "not committed, not pushed".
+**Edit status of this report:** this report's prior committed state was at `7506bc14` (PR #582 head, superseded). Checkout HEAD = `a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf`; PR #582 head = `a2bf5458`, state OPEN/draft, base = `main`, awaiting independent re-review (verified via `gh pr view 582`). The WP-5 edits (§7 rewrite; new "Evidence receipt (post-commit)" section) are uncommitted working-tree changes pending the WVR-PAR-01.4 commit — not committed, not pushed.
 
 Carried forward from B1–B6 (design mitigations, not fixes; repository read-only for this package):
 
@@ -421,10 +421,28 @@ Interpretation: every Weaver-experience component (GP-01–10, WE-01–11, AP-01
 
 ## Final disposition
 
-**work_package_id:** WP-IR6_7  
-**File edited:** docs/architecture/weaver-experience/B_RECONCILE_REPORT.md + new manifest docs/architecture/weaver-experience/traceability_manifest.json — docs-only edit on branch documentation/wvr-par-01-reconciliation. Branch HEAD = 7506bc14, committed and pushed to origin; PR #582 head = 7506bc14, OPEN/draft vs main, awaiting independent re-review (corrects stale "not committed, not pushed" statement). WP-IR6_7 edits are uncommitted working-tree changes (not committed, not pushed per instruction); zero production source files created, modified, or deleted.  
+**work_package_id:** WP-5 (supersedes WP-IR6_7 for this edit cycle)  
+**Files edited:** docs/architecture/weaver-experience/B_RECONCILE_REPORT.md (§7 "Draft PR status" rewritten to bind provenance to parent SHA a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf; new terminal section "Evidence receipt (post-commit)" added); docs/architecture/weaver-experience/AUTHORITY_MATRIX.md (header checkout HEAD + submission status → a2bf5458/PR #582); docs/architecture/weaver-experience/COMPONENT_BACKEND_MAP.md (header checkout HEAD + submission status → a2bf5458/PR #582) — docs-only edits on branch documentation/wvr-par-01-reconciliation, checkout HEAD a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf; PR #582 head = a2bf5458, OPEN/draft vs main, awaiting independent re-review (verified via `gh pr view 582`). WP-5 edits are uncommitted working-tree changes pending the WVR-PAR-01.4 commit — not committed, not pushed; zero production source files created, modified, or deleted.  
 **Sections added:** §8 WEX-R07 traceability matrix (11 deliverables); §9 bidirectional traceability chains (exhaustive 47/47: 32 MAPPED, 15 UNMAPPED, no invented backend state); §10 existing vs proposed authority enforcement; §11 gated roadmap S0–S5; §12 findings register split into architectural gaps (G1–G5, RF1–RF4, RF6), threats (T-01/T-02/T-03/T-10), blocked (PayPal, MLX), and authority gate identifiers (G1–G7, qualified = not qualified); §13 remaining uncertainties; §13.1 Validation report  
 **Traceability manifest:** docs/architecture/weaver-experience/traceability_manifest.json — 47 component entries + validation_report block (components_accounted = 47/47; unregistered_proposed_endpoints = 0; conflicting_task_plane_ownership = 0; client_authoritative_approval_decisions = 0; premature_runtime_qualification_claims = 0; unexplained_register_discrepancies = 0; production_source_changes = 0)  
 **Findings register:** OPEN — G1, G2, G3, G4, G5, T-01, T-02, T-03, T-10, RF1, RF2, RF3, RF4, RF6; BLOCKED — PayPal credit issuance (402 pending S8), MLX local inference (unqualified hardware).  
 **Flags preserved:** IMPLEMENTATION_VERIFIED = FALSE; TRAINING_AUTHORIZED = FALSE; WEAVER_EXPERIENCE_IMPLEMENTATION = NOT_AUTHORIZED.  
-**Final disposition:** PASS — WP-IR6_7 traceability correction complete; all 47 Weaver-experience components traced with explicit UNMAPPED links; findings separated into gaps/threats/blocked/gate-identifiers; machine-readable manifest created; validation report added; no source writes; no implementation claimed; WP-IR6_7 edits left as uncommitted working-tree changes (not committed, not pushed); branch already at 7506bc14, pushed to origin, PR #582 open/draft.
+**Final disposition:** PASS — WP-5 evidence-integrity edit complete; stale `7506bc14` submission statements removed from §7, §12 edit status, and final disposition (verified checkout HEAD = a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf = PR #582 head via `gh pr view 582`); "Evidence receipt (post-commit)" terminal section added; AUTHORITY_MATRIX.md and COMPONENT_BACKEND_MAP.md headers re-attested to checkout HEAD a2bf5458 with PR #582 submission status. Open findings retained unchanged: T-01, T-02, T-03, T-10 (OPEN), G1–G5 (OPEN), RF6 (OPEN), PayPal credit issuance BLOCKED (402 pending S8), MLX BLOCKED; flags IMPLEMENTATION_VERIFIED = FALSE, TRAINING_AUTHORIZED = FALSE, WEAVER_EXPERIENCE_IMPLEMENTATION = NOT_AUTHORIZED; no gate claimed runtime-qualified (design acceptance ≠ runtime qualification). Zero production source writes; edits uncommitted, not pushed, pending WVR-PAR-01.4 commit.
+
+## Evidence receipt (post-commit)
+
+Skeleton bound to parent SHA; the final candidate SHA is captured by the commit that lands these edits — not embedded here self-referentially.
+
+| Field | Value |
+|-------|-------|
+| work_package_id | WP-5 |
+| Parent SHA (reviewed CHANGES_REQUIRED candidate) | a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf |
+| Final candidate SHA | <to be captured at commit — do not self-reference> |
+| Repository | https://github.com/invidias-codem/ai-saas |
+| Branch | documentation/wvr-par-01-reconciliation |
+| PR | #582 (head = a2bf5458, OPEN/draft vs main; verified via `gh pr view 582`) |
+| Edited files | docs/architecture/weaver-experience/B_RECONCILE_REPORT.md (§7 rewritten; this section added); docs/architecture/weaver-experience/AUTHORITY_MATRIX.md (header); docs/architecture/weaver-experience/COMPONENT_BACKEND_MAP.md (header) |
+| Production source files changed | none (docs-only; zero production source writes) |
+| Commit / push status | not committed, not pushed — pending the WVR-PAR-01.4 commit that will capture the final candidate SHA |
+| Open findings retained | T-01, T-02, T-03, T-10 (OPEN); G1–G5 (OPEN); RF6 (OPEN); PayPal credit issuance BLOCKED (402 pending S8); MLX BLOCKED |
+| Flags preserved | IMPLEMENTATION_VERIFIED = FALSE; TRAINING_AUTHORIZED = FALSE; WEAVER_EXPERIENCE_IMPLEMENTATION = NOT_AUTHORIZED; no gate claimed runtime-qualified (design acceptance ≠ runtime qualification) |
