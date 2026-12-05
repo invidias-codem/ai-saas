@@ -4,10 +4,11 @@
 **Work package:** B4  
 **Status:** Read-only design artifact. Findings are design-level observations from the read-only baseline review; no source was modified.  
 **Repository:** /Users/jjem/Projects/ai-saas  
-**Branch:** blacksmith-migration-9197282  
+**Branch:** documentation/wvr-par-01-reconciliation @ 7506bc148c56f3215011de98415571f20e716494  
 **Baseline SHA:** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor; threat register re-attested against dcbf122f, drift risk: none (T-01/T-02/T-03/T-10 remain open mitigations, unchanged by the delta)  
 **Methodology:** STRIDE-style threat register over the unified Weaver ecosystem (Relay device gateway, World Model memory, Delta Engine claim audit, UCOL routing/Decision Plane, execution runtimes, credit ledger).  
-**Commercial stance:** no approved billing changes — this model addresses authority, not pricing.
+**Commercial stance:** no approved billing changes — this model addresses authority, not pricing. 
+**Submission status:** WP-IR5 (WVR-PAR-01.3) — committed 7506bc14, pushed, PR #582 head 7506bc14 — OPEN/draft, awaiting independent re-review.
 
 ---
 

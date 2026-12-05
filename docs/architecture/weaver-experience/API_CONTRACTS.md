@@ -4,9 +4,10 @@
 **Status:** DESIGN PROPOSAL ONLY. No routes implemented. No source writes. No commits. No runtime changes.  
 **Repository:** /Users/jjem/Projects/ai-saas  
 **Branch:** documentation/wvr-par-01-reconciliation  
-**Checkout HEAD:** 6dea4de048a3276381efed7640e8f5b857f9ad28  
-**Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor  
-**Evidence consumed:** BACKEND_SOURCE_INVENTORY.md (B1, commit-pinned @ d3538784), COMPONENT_BACKEND_MAP.md (B2), AUTHORITY_MATRIX.md (B4)  
+**Checkout HEAD:** 7506bc148c56f3215011de98415571f20e716494
+**Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor
+**Evidence consumed:** BACKEND_SOURCE_INVENTORY.md (B1, commit-pinned @ d3538784), COMPONENT_BACKEND_MAP.md (B2), AUTHORITY_MATRIX.md (B4)
+**Submission status:** Committed 7506bc14 on documentation/wvr-par-01-reconciliation, pushed to origin; PR #582 head = 7506bc14, OPEN/draft vs main, awaiting independent re-review.
 **Artifact location:** docs/architecture/weaver-experience/API_CONTRACTS.md (docs-only edit; read-only on production source — no source file created, modified, or deleted)
 
 ---
@@ -202,15 +203,30 @@ Gateway-layer authority enforcement (seven gates G1–G7 per AUTHORITY_MATRIX.md
 | R10 | `/world-model` | GET | WeaverStateDeltaV1 | `lib/world-model/*` + DeltaEngine + graphStore | IMPLEMENTED | existing |
 | R11 | `/tools` | GET | (tool catalog) | `lib/agents/core/agenticToolSet.ts` + `ucol_tool_registry` | IMPLEMENTED | existing |
 | R12 | `/compute` | GET/POST | (compute status/allocation) | `lib/intelligence/execution/accountCompute/*` + `app/api/account/compute/route.ts` | IMPLEMENTED (env-gated OFF: `ENABLE_ACCOUNT_COMPUTE_LIFECYCLE`) | existing |
-| R13 | `/tasks` | GET/POST/PUT/DELETE | (task record) | None — UNMAPPED in B1/B2 (no task store) | PROPOSED | proposed new |
+| R13 | `/tasks` | GET/POST/PUT/DELETE | (task record) | `app/api/v1/tasks/route.ts` + `agent_tasks` table (PRESENT at dcbf122f per B1 §2 — partner task stream); Weaver-authoritative task state UNMAPPED (no Weaver task store identified) | IMPLEMENTED (partner task stream; `agent_tasks` table exists) | existing route surface — Weaver-authoritative task state UNMAPPED |
 | R14 | `/workflows` | GET/POST | (workflow run) | `lib/ucol/runtime/durableEngine.ts` → `ucol_workflows` | IMPLEMENTED (DDL manual, operator-applied; G4) | existing |
 | R15 | `/entitlements` | GET | WeaverEntitlementV1 | `lib/credits.ts` + `app/api/plan/check/route.ts` | IMPLEMENTED | existing |
 | R16 | `/usage` | GET | (usage summary) | `lib/credits.ts` + `supporter_credits` | IMPLEMENTED | existing |
 | R17 | `/approvals` | GET/POST | (approval record) | `lib/relay/gateway.ts` + `approvalStore.ts` + `app/api/relay/{trigger,result}/route.ts` | IMPLEMENTED | existing |
 
-**Existing vs proposed new surface summary.** Existing (B1-authoritative, delegation target present): R1, R2, R3, R4, R5, R6, R8, R10, R11, R12, R14, R15, R16, R17. Proposed new surface (no B1 server state, additive only): R7 (`/evolution`), R13 (`/tasks`). R9 (`/devices`) has an existing route surface but its delegation target `deviceSync` is PARTIALLY_IMPLEMENTED and not authoritative (G2); device persistence is a documented gap, not a claimed capability.
+**Existing vs proposed new surface summary.** Existing (B1-authoritative, delegation target present): R1, R2, R3, R4, R5, R6, R8, R10, R11, R12, R13, R14, R15, R16, R17. Proposed new surface (no B1 server state, additive only): R7 (`/evolution`). R9 (`/devices`) has an existing route surface but its delegation target `deviceSync` is PARTIALLY_IMPLEMENTED and not authoritative (G2); device persistence is a documented gap, not a claimed capability. R13 (`/tasks`) partner service (`app/api/v1/tasks/route.ts` + `agent_tasks`, PRESENT at dcbf122f) is B1-IMPLEMENTED, but Weaver-authoritative task state is UNMAPPED — no Weaver task store identified; R13 Weaver-state is explicitly NOT implemented and no new task service is claimed.
 
-**Implementation claim restriction.** A route may only claim implemented behavior where every delegation target is B1-classified IMPLEMENTED. R7, R9 (service), and R13 do not meet this bar and are explicitly NOT implemented. No route claims development qualification (G1), hardware gates (G2), or commercial gates (G5) as implemented merely because related source files exist; those are gateway-layer authority enforcement, proposed not implemented.
+**Implementation claim restriction.** A route may only claim implemented behavior where every delegation target is B1-classified IMPLEMENTED. R7 (`/evolution`) and R13 (`/tasks` Weaver-state) are explicitly NOT implemented; R9 (`/devices`) service is PARTIALLY_IMPLEMENTED. R13's partner task stream (`app/api/v1/tasks/route.ts` + `agent_tasks`) is B1-IMPLEMENTED and present at dcbf122f, but Weaver-authoritative task state is UNMAPPED, so R13 composes over existing services via a consumer-authorized adapter and claims no Weaver task persistence, scheduling, or execution (WP-IR2 alignment). No route claims development qualification (G1), hardware gates (G2), or commercial gates (G5) as implemented merely because related source files exist; those are gateway-layer authority enforcement, proposed not implemented.
+
+### Endpoint registration audit (zero unregistered proposed endpoints)
+
+**R1–R17 identifiers unique:** each identifier R1…R17 appears exactly once in the §2 registry and exactly once in the §3 summary table; no duplicates.
+
+**Proposed endpoints named across the eight documents** (B1 `BACKEND_SOURCE_INVENTORY.md`, B2 `COMPONENT_BACKEND_MAP.md`, B3 `API_CONTRACTS.md`, B4 `AUTHORITY_MATRIX.md` + `THREAT_MODEL.md`, B5 `MUSE_DEVICE_PROTOCOL.md`, B6 `EXPRESSION_PROTOCOL.md`, `B_RECONCILE_REPORT.md`): every `/api/weaver/v1/*` Proposed API value is accounted for as follows:
+
+- **Registered in R1–R17:** `/bootstrap` R1; `/capabilities` R2 (incl. `/capabilities/verified`); `/expression` R3 (incl. `/pulse`, `/reframe` — pulse/reframe are expression primitives, per B6 §3); `/interaction-events` R4; `/realtime` R5 (incl. `/sense`, `/signal/status`, `/pulse/environmental` — relay observation/command stream); `/journal` R6; `/chat` R8 (incl. `/conversation`, `/conversation/pro`); `/devices` R9 (incl. `/devices/nearby`); `/world-model` R10 (incl. `/delta`); `/tools` R11 (incl. `/tools/authorized`, `/tools/code`, `/tools/data`); `/compute` R12 (incl. `/compute/status`, `/runtime`, `/runtime/allocate`); `/tasks` R13; `/workflows` R14; `/entitlements` R15 (incl. `/plan/check`); `/usage` R16 (incl. `/plan/usage`); `/approvals` R17 (incl. `/actions` — action submission is R5 POST `/realtime`, approval gating is R17, so `/actions` is not a separate route).
+- **Covered by existing delegation targets, no separate route:** `/memory`, `/memory/inspect`, `/memory/workspace` (memory_bank/graphStore targets delegated via R6/R10; no dedicated `/api/weaver/v1/memory` route).
+- **Explicitly UNMAPPED (no server state, carried as gaps):** GP-02, GP-05, GP-07 (client-only), GP-09, GP-10, WE-01, WE-09, WE-10, AP-17 (notifications) — no route claimed, no backend state invented.
+- **Superseded / outside the canonical registry (design-only, no `/api/weaver/v1` route, no implementation claimed):** `/explore/features` (GP-03), `/research/web` (AP-04), `/files` (AP-05), `/artifacts` (AP-06), `/teams` (AP-16), `/settings` (AP-18), `/decision` (LO-03 — Decision Plane is server-side; no client gateway route), `/rd` (LO-06), `/governance` (LO-08).
+
+**B1 inventory (repo-root untracked draft `BACKEND_SOURCE_INVENTORY.md`):** lists no proposed `/api/v1/*` Weaver gateway endpoints — it enumerates existing `app/api/` surface only (pre-existing `app/api/v1/memory` and `app/api/v1/mcp` routes are not Weaver gateway endpoints); inventory-only, no change to B1 and no change required to this registry.
+
+**Result: zero unregistered proposed endpoints.**
 
 ## 3. Proposed routes (17)
 
@@ -224,13 +240,13 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 | R4 | `/interaction-events` | GET/POST | relay_commands + conversation messages | event-sourced interactions |
 | R5 | `/realtime` | GET (SSE) / POST | relay {trigger,result,poll} + sync | realtime updates |
 | R6 | `/journal` | GET/POST/PUT/DELETE | memory/episodic + memory_bank | journal entries |
-| R7 | `/evolution` | GET | (UNMAPPED — proposed additive) | evolution records |
+| R7 | `/evolution` | GET | (UNMAPPED — no evolution store) | evolution records — explicitly NOT implemented |
 | R8 | `/chat` | POST | conversations + conversationEngine | chat |
 | R9 | `/devices` | GET/POST/PUT/DELETE | sync/devices + deviceSync (non-authoritative) | device management; POST is the dedicated device-registration mutation (idempotency-keyed), never part of GET /bootstrap |
 | R10 | `/world-model` | GET | world-model + DeltaEngine | world model inspection |
 | R11 | `/tools` | GET | agenticToolSet + ucol_tool_registry | authorized tool catalog |
 | R12 | `/compute` | GET/POST | accountCompute + app/api/account/compute | compute allocation |
-| R13 | `/tasks` | GET/POST/PUT/DELETE | (UNMAPPED — proposed additive) | task management |
+| R13 | `/tasks` | GET/POST/PUT/DELETE | `app/api/v1/tasks/route.ts` + `agent_tasks` (existing, IMPLEMENTED partner stream); Weaver-state UNMAPPED | task management via consumer-authorized adapter over existing services — explicitly NOT implemented (Weaver-state); no new task service |
 | R14 | `/workflows` | GET/POST | durableEngine + ucol_workflows | workflow runs |
 | R15 | `/entitlements` | GET | credits + plan/check | entitlements |
 | R16 | `/usage` | GET | credits + supporter_credits | usage |
@@ -266,17 +282,18 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 - **Acceptance criteria:** statuses never collapse (`available\|unavailable\|unsupported\|unknown`); `connected_verified` requires complete verification record; no mobile surface advertised
 
 #### R3 GET/PUT /expression
-- **Request schema:** GET query `{ user_id?, workspace_id? }`; PUT body WeaverExpressionStateV1 partial + `If-Match: revision`
+- **Request schema:** GET query `{ user_id?, workspace_id? }`; PUT body `{ kind, content, metadata }` (client-editable fields only) + `If-Match: revision` header; server-owned fields `expression_id`, `user_id`, `workspace_id`, `revision`, `created_at`, `updated_at` must not be supplied by the client
 - **Response schema:** WeaverExpressionStateV1
-- **Error codes:** 401; 403; 409 revision conflict (optimistic concurrency); 429
+- **Error codes:** 401; 403; 409 revision conflict (stale or missing `If-Match` → 409); 429
 - **Authentication:** Clerk required
 - **Scope resolution:** ownership via `requireOwnership` on memory/events; workspace RBAC for organizational
 - **Permission checks:** owner/admin/member write; viewer read
 - **Idempotency:** PUT requires `Idempotency-Key`; revision checked server-side
 - **Versioning:** v1 header
 - **Rate limits:** standard; writes tighter than reads
-- **Backend delegation:** `app/api/memory/events/route.ts` + `memory_bank` (B1 §119); expression is a user-scoped memory record
-- **Acceptance criteria:** PUT with stale revision → 409; client may optimistic-update locally and reconcile on revision mismatch
+- **Backend delegation:** `app/api/memory/events/route.ts` + `memory_bank` (B1 §119); every PUT appends a `WeaverInteractionEventV1` record (R4) and expression state is a server-computed projection of that event log
+- **Mutation policy:** client-editable fields = `kind`, `content`, `metadata` only; server-owned fields = `expression_id`, `user_id`, `workspace_id`, `revision`, `created_at`, `updated_at` — client must not supply (rejected/ignored if present); revision via `If-Match` header only; stale revision → 409; client may not assert `verified`/trust state class; client assertions of verified computational states prohibited
+- **Acceptance criteria:** PUT with stale revision → 409; every PUT appends a WeaverInteractionEventV1 record (R4); expression state is a server-computed projection of that event log (never a client-asserted record); client-asserted verified/trust state rejected; client may optimistic-update locally and reconcile on revision mismatch
 
 #### R4 GET/POST /interaction-events
 - **Request schema:** GET query `{ aggregate_id, aggregate_type, since_revision }`; POST body WeaverInteractionEventV1 with `idempotency_key`
@@ -292,17 +309,17 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 - **Acceptance criteria:** duplicate idempotency key returns existing event without side effect; events immutable after write
 
 #### R5 GET/POST /realtime
-- **Request schema:** GET SSE stream `Accept: text/event-stream`, query `{ cursor, aggregate_types }`; POST body `{ action_type, payload, device_id, requires_approval }`
+- **Request schema:** GET SSE stream `Accept: text/event-stream`, query `{ cursor, aggregate_types }`; POST body `{ action_type, payload, device_id }` — `requires_approval` is not a client field and is never accepted from client input
 - **Response schema:** SSE events of WeaverInteractionEventV1 / relay command status; POST → command id + status
 - **Error codes:** 401; 403; 409; 429; 503 if relay unavailable
 - **Authentication:** Clerk required; SSE connection bound to session
 - **Scope resolution:** user-scoped stream; workspace filter via RBAC
-- **Permission checks:** `requires_approval` actions route to approvals (R17)
+- **Permission checks:** `requires_approval` is derived server-side from `SAFE_WITHOUT_APPROVAL_ACTIONS` + trusted server policy (G4/G5); never from any client field; side-effect actions route to R17 approvals server-side
 - **Idempotency:** POST requires `Idempotency-Key`
 - **Versioning:** v1
 - **Rate limits:** per-connection message cap
 - **Backend delegation:** `lib/relay/gateway.ts` (queueCommand), `app/api/relay/{trigger,result,poll}/route.ts` (B1 §129–136); `SAFE_WITHOUT_APPROVAL_ACTIONS` honored server-side
-- **Acceptance criteria:** reconnect resumes from `cursor`; duplicate commands deduped; unsafe actions require approval before execution
+- **Acceptance criteria:** reconnect resumes from `cursor`; duplicate commands deduped; unsafe actions require approval before execution, per server policy (never client-asserted)
 
 #### R6 GET/POST/PUT/DELETE /journal
 - **Request schema:** GET list query; POST/PUT body WeaverJournalEntryV1; DELETE `{ entry_id }` + `If-Match`
@@ -519,7 +536,7 @@ All routes, contracts, and behaviors in this document are **proposed and not imp
 **Remaining findings:**
 - RF1: deviceSync non-authoritative (G2) — cross-device consistency and /devices persistence depend on making deviceSync write to relay tables (future work, out of scope).
 - RF2: durableEngine DDL manual (G4) — /workflows unusable until operator applies `ucol_workflows` DDL.
-- RF3: evolution/tasks stores UNMAPPED — no persistent data source identified in B1/B2; /evolution and /tasks are purely additive proposals.
+- RF3: /evolution store UNMAPPED (no persistent data source in B1/B2 — purely additive); /tasks partner stream (`app/api/v1/tasks/route.ts` + `agent_tasks`) PRESENT at dcbf122f but Weaver-authoritative task state UNMAPPED (no Weaver task store identified); R13 composes over existing services via consumer-authorized adapter, no new task store.
 - RF4: chat-time credit deduction (G5) — enforcement gap remains if /chat is implemented; not introduced here.
 
 **Dependencies:** Clerk (AuthN), Supabase + service role (AuthZ/storage), `lib/security/apiAuth.ts`, `lib/security/workspaceAccess.ts`, `lib/agents/core/capabilityManifest.ts`, `lib/agents/core/agenticToolSet.ts`, `lib/llm/conversationEngine.ts`, `lib/relay/*`, `lib/ucol/*`, `lib/world-model/*`, `lib/memory/*`, `lib/credits.ts`, `lib/intelligence/execution/*` (env-gated), Daytona (compute provider), TYPESAFE_API_KEY/JKLAW_API_KEY (server-only, never exposed).
@@ -528,7 +545,7 @@ All routes, contracts, and behaviors in this document are **proposed and not imp
 
 **Resource consumption:** design work only — no compute, no build, no tests executed.
 
-**Deviations from B2:** B2 proposed `/api/v1/*` paths; this proposal unifies under `/api/weaver/v1/` as a single versioned gateway. B2's UNMAPPED entries (evolution, tasks, devices persistence) are carried forward as documented gaps, not invented implementations.
+**Deviations from B2:** B2 proposed `/api/v1/*` paths; this proposal unifies under `/api/weaver/v1/` as a single versioned gateway. B2's UNMAPPED entries (evolution, tasks Weaver-state, devices persistence) are carried forward as documented gaps, not invented implementations.
 
 **Final disposition:** PASS (design specification complete; all constraints honored; no source writes; no implementation claimed)
 

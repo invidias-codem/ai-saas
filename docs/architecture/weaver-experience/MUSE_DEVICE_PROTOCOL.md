@@ -3,11 +3,12 @@
 **Work package:** B5 — WVR-PAR-01.2 Track B correction (WEX-R05: persistent Weaver identity vs session/device credentials; WEX-R02: server-authoritative expression state, device side)
 **Status:** PROPOSED design only. Not implemented. No firmware, no hardware, no source writes, no live sensor collection, no production changes. Docs-only edit.
 **Repository:** /Users/jjem/Projects/ai-saas
-**Branch inspected:** documentation/wvr-par-01-reconciliation (checkout HEAD 6dea4de048a3276381efed7640e8f5b857f9ad28)
+**Branch inspected:** documentation/wvr-par-01-reconciliation (checkout HEAD 7506bc148c56f3215011de98415571f20e716494)
 **Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor; Muse protocol re-attested against dcbf122f Relay endpoints (all six present), drift risk: none
 **Consumed inputs:** BACKEND_SOURCE_INVENTORY.md (B1), AUTHORITY_MATRIX.md + THREAT_MODEL.md (B4), API_CONTRACTS.md (B3 WeaverIdentityV1)
 **Relay baseline inspected (read-only):** /api/relay/exchange, observe, poll, result, intent, trigger
 **Evidence artifact location:** /Users/jjem/.hermes/cache/scratch/MUSE_DEVICE_PROTOCOL.md (scratch; deliberately NOT written into /Users/jjem/Projects/ai-saas source tree)
+**Submission status:** WP-IR5 (WVR-PAR-01.3) — committed 7506bc14, pushed, PR #582 head 7506bc14 — OPEN/draft, awaiting independent re-review.
 
 ---
 
@@ -30,7 +31,7 @@ Seven gates (G1–G7) from AUTHORITY_MATRIX.md apply unchanged to every Muse cod
 Threat register carried forward and addressed by this design:
 - **T-01** Device-ID collision/hijack at exchange (`onConflict: 'device_id'` without user ownership check) → mitigation proposed: device-to-owner binding + ownership-verified exchange (§3.2, §3.6). T-01 remains OPEN in THREAT_MODEL.md; baseline exchange code unmodified by this package.
 - **T-02** Observation injection at observe (no device-ownership check) → mitigation proposed: signed envelopes + ownership-verified ingestion (§6 WEX-R02, §3.6). T-02 remains OPEN in THREAT_MODEL.md; baseline observe code unmodified by this package.
-- **T-03** Agent self-approval (trigger hardcodes `requires_approval: false`) → command authorization via queueCommand default `requires_approval: true`; trigger route removed from the side-effect path.
+- **T-03** Agent self-approval (trigger hardcodes `requires_approval: false`) → mitigation proposed: route trigger through `queueCommand` default `requires_approval: true`; T-03 remains OPEN in THREAT_MODEL.md — baseline trigger/route.ts hardcoded `requires_approval: false`, unmodified by this read-only package.
 - **T-10** Automatic neural training authorization → explicit per-entity revocable consent; no sensory data to training this cycle.
 - **T-11** Delta Engine mistaken for a sensory prediction engine → documented boundary: Delta Engine audits textual claims only; never gates Muse actuation.
 
@@ -139,7 +140,7 @@ Every Muse observation is transmitted as a signed envelope:
 
 ## 9. Command authorization
 
-- All device-directed commands flow through `RelayGateway.queueCommand`, which defaults `requires_approval = true` (server baseline already correct; the trigger/route.ts bypass `requires_approval: false` is removed — closes T-03).
+- All device-directed commands flow through `RelayGateway.queueCommand`, which defaults `requires_approval = true` (server path already correct; no baseline route modified by this package). Mitigation proposed: route trigger/route.ts through `queueCommand` instead of hardcoded `requires_approval: false`; the bypass remains in baseline trigger/route.ts — T-03 remains OPEN in THREAT_MODEL.md, not closed.
 - Side-effect commands (write_file, run_script, open_app, calendar_create, take_screenshot, ...) require `requires_approval = true` and an independent human/organizational approver before dispatch (no agent self-approval — G4 rule). Read-only safe actions (`read_file`, `list_directory`, `get_system_info`, `echo`) remain in `SAFE_WITHOUT_APPROVAL_ACTIONS`.
 - Commands are scoped to `(user_id, device_id)` (poll/result already correct). The device polls only its own command queue; a device cannot observe or claim another device's commands.
 - Every command issuance, approval, rejection, and result is a Decision Event (audit-logged).
@@ -246,7 +247,7 @@ Implementation of the mitigations (table DDL, route edits) is deferred to a foll
 - Persistent Weaver identity (`weaver:{clerk_user_id}`) separated from physical device identity (`device_id` + ed25519) and rotating credentials (session/refresh tokens, `credential_generation`).
 - All observation transport authenticated and signed; unsigned data never ingested.
 - Replay and offline-buffer abuse bounded by seq/nonce/window controls.
-- Commands default to requiring approval; no agent self-approval.
+- Commands default to requiring approval; no agent self-approval — design statement only (not implemented); T-03 remains OPEN in THREAT_MODEL.md, baseline trigger/route.ts unmodified by this read-only package.
 - Sensor capture gated on per-capability consent; raw audio/video off by default; no third-party profiles without consent.
 - Observed / inferred / predicted kept as separate strata.
 - Home/org isolation preserved; no automatic cross-location fusion.

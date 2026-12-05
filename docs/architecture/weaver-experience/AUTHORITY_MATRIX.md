@@ -4,8 +4,9 @@
 **Work package:** B4  
 **Status:** Read-only design artifact (Lattice OS read-only design plane). No source writes, no production changes, no approved billing changes.  
 **Repository:** /Users/jjem/Projects/ai-saas  
-**Branch:** blacksmith-migration-9197282  
+**Branch:** documentation/wvr-par-01-reconciliation @ 7506bc148c56f3215011de98415571f20e716494  
 **Baseline SHA:** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor; gates G1–G7 re-attested against dcbf122f sources (all enforcement points present), drift risk: none  
+**Submission status:** WP-IR5 (WVR-PAR-01.3) — committed 7506bc14, pushed, PR #582 head 7506bc14 — OPEN/draft, awaiting independent re-review.
 **Ecosystem term:** "Weaver" = the user-facing intelligence inside Lattice OS (see app/api/guest-chat/route.ts).
 
 ---
@@ -118,6 +119,8 @@ The following cases must all be denied server-side; none may be influenced by cl
 - Insufficient workspace permission → 403 (G4 failure).
 - Unentitled tier for the capability class → 402/403 (G5 failure).
 - Agent self-approval attempt (agent sets or claims `requires_approval=false`) → denied; no agent self-approval (rule 6).
+- Replayed command / stale idempotency key → 409 denied (replay protection; idempotency key already consumed).
+- Cross-tenant access: `device.user_id` ≠ authenticated user's tenant → 403/404 denied (no cross-tenant device or task access, rule 5).
 
 Every failure is logged server-side with gate ID; the client receives only a non-disclosing allow/deny outcome.
 

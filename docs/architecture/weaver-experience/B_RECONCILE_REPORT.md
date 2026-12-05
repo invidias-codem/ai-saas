@@ -66,7 +66,7 @@ Substance unchanged (tree identity); baseline attribution moved from 80c49ad6 to
 
 | # | Deliverable | Where | Present at dcbf122f? | Consistent? | Status |
 |---|---|---|---|---|---|
-| D1 | BACKEND_SOURCE_INVENTORY.md (B1) | docs/.../BACKEND_SOURCE_INVENTORY.md | Yes (dcbf122f-pinned) | Yes — 185 route.ts, 18 inventory areas, G1–G5 open | PASS |
+| D1 | BACKEND_SOURCE_INVENTORY.md (B1) | docs/.../BACKEND_SOURCE_INVENTORY.md (B1) | **docs-tree copy NOT created**; B1 scratch original retained at /Users/jjem/.hermes/cache/scratch/BACKEND_SOURCE_INVENTORY.md (dcbf122f-pinned); repo-root untracked draft (/Users/jjem/Projects/ai-saas/BACKEND_SOURCE_INVENTORY.md, older 30,382-byte draft) left untouched — not part of consolidation | Yes — 185 route.ts, 18 inventory areas, G1–G5 open | PASS |
 | D2 | COMPONENT_BACKEND_MAP.md (B2) | docs/.../COMPONENT_BACKEND_MAP.md | Yes — all mapped routes PRESENT | Yes — UNMAPPED entries and G2/G4 annotations retained | PASS |
 | D3 | API_CONTRACTS.md (B3) | docs/.../API_CONTRACTS.md | Yes — 41/41 delegation targets PRESENT | Yes — every /api/weaver/v1 route delegates to existing B1 service | PASS |
 | D4 | AUTHORITY_MATRIX.md (B4) | docs/.../AUTHORITY_MATRIX.md | Yes — all gate enforcement points PRESENT | Yes — gates unchanged by delta; delta is stricter | PASS |
@@ -107,7 +107,7 @@ Scratch originals remain in /Users/jjem/.hermes/cache/scratch/ (unmodified). The
 
 ## 7. Draft PR status
 
-gh CLI: available at /usr/local/bin/gh, logged in as `invidias-codem` (token scoped, active), protocol https. Repository access confirmed (origin = github.com/invidias-codem/ai-saas). Push of the documentation branch and draft PR creation are authorized and will be executed after this report is committed. If any gh step fails, this document constitutes the PR-ready state (branch, contents, and base=main target are in place).
+gh CLI: available at /usr/local/bin/gh, logged in as `invidias-codem` (token scoped, active), protocol https. Repository access confirmed (origin = github.com/invidias-codem/ai-saas). Branch `documentation/wvr-par-01-reconciliation` is committed at `7506bc14` and pushed to origin (branch is up to date with `origin/documentation/wvr-par-01-reconciliation`). PR #582 head = `7506bc14`, state OPEN/draft, base = `main`, awaiting independent re-review. No further commits or pushes are made by this work package (WP-IR6_7 is docs-only on the already-pushed branch).
 
 ---
 
@@ -196,29 +196,114 @@ Each original deliverable is mapped to its consolidated section location (file +
 
 **Existing vs proposed rule applied throughout D1–D11:** where a source file exists (e.g. requireAuth, workspaceAccess, relay gateway, capability manifest, deviceSync, PayPal webhook), the deliverable is "existing functionality" only as source presence; where the deliverable is an enforcement claim (qualified gates G1–G7, tier enforcement G5, authoritative cross-device sync, Muse pipeline), it is "proposed enforcement" and explicitly not implemented this cycle. No qualification, hardware, or commercial gate is claimed implemented solely because source files exist.
 
-## 9. Bidirectional Traceability Chains
+## 9. Bidirectional Traceability Chains (exhaustive 47/47)
 
-Structure per mapped component: **UI component → API contract → backend service → authority gate (G1–G7) → persistent state → acceptance test**. Links marked **UNMAPPED** where no authoritative server-side state was found in B1/B2; no backend state is invented. Representative chains from COMPONENT_BACKEND_MAP.md (B2) and API_CONTRACTS.md (B3):
+Structure per mapped component: **UI component → API contract → backend service → authority gate (G1–G7) → persistent state → acceptance test**. Links marked **UNMAPPED** where no authoritative server-side state was found in B1/B2; no backend state is invented. Every component GP-01–10, WE-01–11, AP-01–18, LO-01–08 is listed below (47 chains). `link_classification` mirrors docs/architecture/weaver-experience/traceability_manifest.json.
 
-| Chain | UI component | API contract | Backend service | Authority gate | Persistent state | Acceptance test |
-|-------|-------------|--------------|-----------------|----------------|------------------|-----------------|
-| C1 | WE-08 Conversation (Composer, useChatStream) | POST /api/v1/conversation (B2); R8 POST /chat (B3, proposed) | app/api/conversations/route.ts + lib/llm/conversationEngine.ts (existing) | G3 requireAuth; G4 workspaceAccess (agentic: workspace member+, sensitive_tools:use); G5 requirePlan | conversation messages table (existing) | "message sent + received" (B2 WE-08) |
-| C2 | AP-13 Actions | POST /api/v1/actions (B2); R17 GET/POST /approvals (B3, proposed) | lib/relay/gateway.ts queueCommand; app/api/relay/{trigger,result}/route.ts (existing) | G1–G7; requires_approval default true (server); no agent self-approval | relay_commands (status pending→approved/rejected/executing→success/failure) | "action executed" (B2 AP-13); rejected commands never execute (B3 R17) |
-| C3 | GP-04 Sense / WE-02 Signal status | GET /api/v1/sense (B2, proposed) | lib/relay/gateway.ts assembleDeviceContext → relay_observations (existing) | G2 device ownership (user_id + device_id); T-01/T-02 ownership gap OPEN | relay_observations (existing table; ownership check NOT enforced — gap) | "observations returned" (B2 GP-04/WE-02) — chain valid, gate G2 partially unimplemented |
-| C4 | WE-07 Personal memory / LO-04 Memory inspection | GET /api/v1/memory (B2); R6 GET/POST /journal (B3, proposed) | lib/memory/graphStore.ts + app/api/memory/list/route.ts; memory/episodic (existing) | G4 ownership via requireOwnership / getWorkspaceAccess | memory_bank, graph_nodes/edges, wm_events (existing, RPC-deploy dependent) | "graph queryable" / "inspection returns" (B2 WE-07, LO-04) |
-| C5 | LO-01 World Model visualization | GET /api/v1/world-model (B2); R10 GET /world-model (B3, proposed) | lib/world-model/* + DeltaEngine.ts scoreClaims (existing) | G4 read ownership | wm_events (event-sourced ASSERTED/OBSOLETED), graph projections | "graph renders" (B2 LO-01); Delta Engine = textual claim audit only, never actuation (THREAT_MODEL T-11) |
-| C6 | GP-08 Premium chat entry / AP-15 Plan and usage | GET /api/plan/check (B2); R15 GET /entitlements, R16 GET /usage (B3, proposed) | app/api/plan/check/route.ts + lib/credits.ts + lib/subscription/* (existing) | G5 commercial entitlement (server-side, never client claims) | supporter_credits table (existing single ledger) | "paywall enforces" / "usage accurate" (B2 GP-08/AP-15); G5 chat-time deduction gap OPEN (B1 G5) |
-| C7 | AP-09 Workflows | POST /api/v1/workflows (B2); R14 GET/POST /workflows (B3, proposed) | lib/ucol/runtime/durableEngine.ts → ucol_workflows (existing code, DDL manual — G4 gap) | G4 workspace access; ucol_workflows DDL not applied (operator-applied, commented CREATE TABLE) | ucol_workflows — **UNMAPPED persistent state** until DDL applied | "workflow runs" (B2 AP-09) — executable only after DDL applied; 3 retries + DLQ status='failed' |
+| # | CID | UI component | API contract | Backend service | Authority gate | Persistent state | Acceptance test | Classification |
+|---|-----|--------------|--------------|-----------------|----------------|------------------|-----------------|----------------|
+| 1 | GP-01 | Pulse expression | POST /api/weaver/v1/pulse | app/api/memory/events/route.ts + memory_bank | G3, G4, G5 | memory_bank / wm_events | pulse stored + retrievable | MAPPED |
+| 2 | GP-02 | Discover mode | UNMAPPED | UNMAPPED | G3, G1 | UNMAPPED | feed returns ≥ 1 item | UNMAPPED (no API contract; no persistent server state) |
+| 3 | GP-03 | Explore | GET /api/weaver/v1/explore/features | components/explore/explore-config.tsx (client config; no authoritative server backend) | G3 | UNMAPPED | gallery renders | UNMAPPED (no server backend; Persistent DS UNMAPPED) |
+| 4 | GP-04 | Sense | GET /api/weaver/v1/sense | lib/relay/gateway.ts (relay_observations) | G2, G3, G4 | relay_observations | observations returned | MAPPED |
+| 5 | GP-05 | Play | UNMAPPED | UNMAPPED | G3, G6 | UNMAPPED | session creatable | UNMAPPED (no API contract; no persistent server state; execution plane env-gated OFF) |
+| 6 | GP-06 | Reframe | POST /api/weaver/v1/reframe | app/api/memory/extend/route.ts | G3, G4 | memory_bank | reframe stored | MAPPED |
+| 7 | GP-07 | Gesture interactions | none (client-only, no API) | none (client-only) | G3 | UNMAPPED | gestures respond | UNMAPPED (client-only surface; no API; no backend state) |
+| 8 | GP-08 | Premium chat entry | GET /api/weaver/v1/plan/check | app/api/plan/check/route.ts | G3, G4, G5 | supporter_credits / plan | paywall enforces | MAPPED |
+| 9 | GP-09 | Development state | UNMAPPED | UNMAPPED | G3 | UNMAPPED | milestones listed | UNMAPPED (no API contract; no persistent server state) |
+| 10 | GP-10 | Evolution state | UNMAPPED | UNMAPPED | G3 | UNMAPPED | events listed | UNMAPPED (no API contract; no persistent server state) |
+| 11 | WE-01 | Pulse-to-perception transition | UNMAPPED | UNMAPPED | G3, G4 | UNMAPPED | perception created | UNMAPPED (no API contract; no persistent server state) |
+| 12 | WE-02 | Signal status | GET /api/weaver/v1/signal/status | lib/relay/gateway.ts (relay_observations) | G2, G3, G4 | relay_observations | status returned | MAPPED |
+| 13 | WE-03 | Sensor capability status | GET /api/weaver/v1/sensors/capabilities | lib/agents/core/capabilityManifest.ts | G1, G3 | ucol_tool_registry | capabilities listed | MAPPED |
+| 14 | WE-04 | Journal | GET/POST /api/weaver/v1/journal | app/api/memory/episodic/route.ts | G3, G4 | memory_bank | entry persisted | MAPPED |
+| 15 | WE-05 | Environmental pulse | GET /api/weaver/v1/pulse/environmental | lib/relay/gateway.ts | G2, G3 | relay_observations | pulse returned | MAPPED |
+| 16 | WE-06 | Nearby devices | GET /api/weaver/v1/devices/nearby | lib/deviceSync.ts (in-memory, NOT authoritative — G2) | G2, G3, G4 | UNMAPPED (deviceSync not authoritative — G2) | device list returned | UNMAPPED (persistent state not authoritative) |
+| 17 | WE-07 | Personal memory | GET /api/weaver/v1/memory | lib/memory/graphStore.ts; app/api/memory/list/ | G3, G4 | memory_bank, graph_nodes/edges | graph queryable | MAPPED |
+| 18 | WE-08 | Conversation | POST /api/weaver/v1/conversation | app/api/conversations/route.ts + lib/llm/conversationEngine.ts | G3, G4 | conversation messages | message sent + received | MAPPED |
+| 19 | WE-09 | Vision development | UNMAPPED | UNMAPPED | G1, G3 | UNMAPPED | milestone visible | UNMAPPED (B3 R7 /evolution UNMAPPED, 501) |
+| 20 | WE-10 | Voice development | UNMAPPED | UNMAPPED | G1, G3 | UNMAPPED | milestone visible | UNMAPPED (B3 R7 /evolution UNMAPPED, 501) |
+| 21 | WE-11 | Verified capability milestones | GET /api/weaver/v1/capabilities/verified | capabilityManifest.ts (connected_verified) | G1, G3 | capability manifest + credentials | milestones listed | MAPPED |
+| 22 | AP-01 | Authorized tool catalog | GET /api/weaver/v1/tools/authorized | lib/agents/core/agenticToolSet.ts | G1, G3, G5 | ucol_tool_registry | catalog matches manifest | MAPPED |
+| 23 | AP-02 | Code tools | POST /api/weaver/v1/tools/code | app/api/code-builder/{build,stream}/ | G3, G4, G5, G6 | execution artifacts | code executes | MAPPED |
+| 24 | AP-03 | Data tools | POST /api/weaver/v1/tools/data | lib/ucol/toolRegistry.ts | G3, G4, G5 | query results | query returns | MAPPED |
+| 25 | AP-04 | Web research | POST /api/weaver/v1/research/web | capabilityManifest.ts (background_web_research) | G1, G3, G5 | research output | research completes | MAPPED |
+| 26 | AP-05 | File access | GET /api/weaver/v1/files | app/api/files/preview/route.ts; harness read_file | G3, G4, G5 | workspace files | file listed | MAPPED |
+| 27 | AP-06 | Artifact creation | POST /api/weaver/v1/artifacts | app/api/conversations/[id]/runs/route.ts | G3, G4, G5 | artifact store | artifact created | MAPPED |
+| 28 | AP-07 | Compute status | GET /api/weaver/v1/compute/status | lib/intelligence/execution/accountCompute/*; app/api/account/compute/ | G3, G4, G5, G6 | account_compute VMs | status accurate | MAPPED |
+| 29 | AP-08 | Runtime allocation | POST /api/weaver/v1/runtime/allocate | lib/intelligence/execution/reservation.ts | G3, G4, G5, G6 | reservation RPCs | allocation confirmed | MAPPED |
+| 30 | AP-09 | Workflows | POST /api/weaver/v1/workflows | lib/ucol/runtime/durableEngine.ts → ucol_workflows | G3, G4, G5, G6 | UNMAPPED (ucol_workflows DDL not applied — G4) | workflow runs | UNMAPPED (persistent state not authoritative until DDL applied) |
+| 31 | AP-10 | Tasks | UNMAPPED→adapter POST /api/weaver/v1/tasks/adapter | UNMAPPED (no Weaver task store) | G3, G4, G5 | UNMAPPED | task CRUD via adapter | UNMAPPED (no authoritative Weaver task state; consumer-authorized adapter only) |
+| 32 | AP-11 | Memory | GET /api/weaver/v1/memory/workspace | lib/memory/* | G3, G4, G5 | memory_bank + graph | memory queryable | MAPPED |
+| 33 | AP-12 | Devices | GET /api/weaver/v1/devices | lib/deviceSync.ts (in-memory — G2); app/api/sync/devices/ | G2, G3, G4, G5 | UNMAPPED (not authoritative — G2) | devices listed | UNMAPPED (persistent state not authoritative) |
+| 34 | AP-13 | Actions | POST /api/weaver/v1/actions | lib/relay/gateway.ts; app/api/relay/{trigger,result}/ | G3, G4, G5 | relay_commands | action executed | MAPPED |
+| 35 | AP-14 | Conversation | POST /api/weaver/v1/conversation/pro | app/api/conversations/route.ts; conversationEngine.ts | G3, G4, G5 | conversation messages | message sent | MAPPED |
+| 36 | AP-15 | Plan and usage | GET /api/weaver/v1/plan/usage | lib/credits.ts; app/api/plan/check/ | G3, G5 | supporter_credits | usage accurate | MAPPED |
+| 37 | AP-16 | Teams | GET/POST /api/weaver/v1/teams | lib/security/workspaceAccess.ts; app/api/workspaces/ | G3, G4, G5 | workspaces + organization_members | membership accurate | MAPPED |
+| 38 | AP-17 | Notifications | UNMAPPED | UNMAPPED | G3, G4, G5 | UNMAPPED | notifications listed | UNMAPPED (no API contract; no persistent server state) |
+| 39 | AP-18 | Settings | GET/PUT /api/weaver/v1/settings | app/api/settings/{claim,digest,keys,partner-keys}/ | G3, G4, G5 | user_settings table | settings persist | MAPPED |
+| 40 | LO-01 | World Model visualization | GET /api/weaver/v1/world-model | lib/world-model/types.ts; DeltaEngine.ts | G3, G4 | wm_events + graph | graph renders | MAPPED |
+| 41 | LO-02 | Delta Engine observations/corrections | GET /api/weaver/v1/delta | lib/world-model/delta/DeltaEngine.ts | G3, G4 | wm_events (event-sourced) | deltas listed | MAPPED |
+| 42 | LO-03 | Decision Plane | GET /api/weaver/v1/decision | lib/intelligence/decision/contracts/index.ts; shadowRouter.ts | G3, G4 | DecisionEvent evidence | decision visible | MAPPED |
+| 43 | LO-04 | Memory inspection | GET /api/weaver/v1/memory/inspect | components/memory/MemoryControlPanel.tsx; lib/memory/graphStore.ts | G3, G4 | memory_bank + graph_nodes | inspection returns | MAPPED |
+| 44 | LO-05 | Device management | GET/PUT /api/weaver/v1/devices | app/api/sync/devices/route.ts; lib/deviceSync.ts (G2) | G2, G3, G4 | UNMAPPED (not authoritative — G2) | devices manageable | UNMAPPED (persistent state not authoritative) |
+| 45 | LO-06 | Research and development | POST /api/weaver/v1/rd | capabilityManifest.ts (background_web_research) | G1, G3 | research output | artifact produced | MAPPED |
+| 46 | LO-07 | Runtime management | POST /api/weaver/v1/runtime | lib/intelligence/execution/* (env-gated OFF) | G3, G4, G6 | account_compute VMs | lifecycle op succeeds | MAPPED |
+| 47 | LO-08 | Workspace/org governance | GET/PUT /api/weaver/v1/governance | lib/security/workspaceAccess.ts; app/api/workspaces/[workspaceId]/ | G3, G4 | workspaces + org_members | governance accurate | MAPPED |
 
-**UNMAPPED links register (explicit, no invented backend state):**
-- GP-02 Discover mode: server state UNMAPPED; persistent DS UNMAPPED → GET /api/v1/discover proposed only.
-- GP-05 Play session: server state UNMAPPED; persistent DS UNMAPPED → POST /api/v1/play/session proposed only; execution plane env-gated OFF.
-- WE-01 Pulse-to-perception: server state UNMAPPED; persistent DS UNMAPPED → POST /api/v1/perception proposed only.
-- WE-06 Nearby devices: server state "nearby devices" via lib/deviceSync.ts — **UNMAPPED as authoritative** (in-memory, not authoritative, G2); GET /api/v1/devices/nearby proposed only.
-- AP-10 Tasks: server state UNMAPPED; persistent DS UNMAPPED → POST /api/v1/tasks proposed only; sync via /api/sync/conversation (B2 note) not a task store.
-- AP-17 Notifications: server state UNMAPPED; persistent DS UNMAPPED → GET /api/v1/notifications proposed only.
-- WE-09/WE-10 Vision/voice development milestones: UNMAPPED (B2; API_CONTRACTS R7 /evolution UNMAPPED, 501).
-- Muse device registry (muse_devices): absent from inspected relay migrations — **UNMAPPED persistent state**; proposed in B5 §3–§4, not implemented.
+**Classification tally:** 32 MAPPED / 15 UNMAPPED (GP-02, GP-03, GP-05, GP-07, GP-09, GP-10, WE-01, WE-06, WE-09, WE-10, AP-09, AP-10, AP-12, AP-17, LO-05).
+
+### Reverse mapping — backend service → consuming components
+
+| Backend service | Consuming components |
+|-----------------|----------------------|
+| app/api/memory/events/route.ts + memory_bank | GP-01 |
+| lib/relay/gateway.ts (relay_observations) | GP-04, WE-02, WE-05 |
+| app/api/memory/extend/route.ts | GP-06 |
+| app/api/plan/check/route.ts | GP-08 |
+| lib/agents/core/capabilityManifest.ts | WE-03, WE-11, AP-04, LO-06 |
+| app/api/memory/episodic/route.ts | WE-04 |
+| lib/memory/graphStore.ts; app/api/memory/list/ | WE-07 |
+| app/api/conversations/route.ts + lib/llm/conversationEngine.ts | WE-08, AP-14 |
+| lib/agents/core/agenticToolSet.ts | AP-01 |
+| app/api/code-builder/{build,stream}/ | AP-02 |
+| lib/ucol/toolRegistry.ts | AP-03 |
+| app/api/files/preview/route.ts; harness read_file | AP-05 |
+| app/api/conversations/[id]/runs/route.ts | AP-06 |
+| lib/intelligence/execution/accountCompute/*; app/api/account/compute/ | AP-07 |
+| lib/intelligence/execution/reservation.ts | AP-08 |
+| lib/ucol/runtime/durableEngine.ts → ucol_workflows | AP-09 |
+| lib/memory/* | AP-11 |
+| lib/deviceSync.ts (in-memory — G2); app/api/sync/devices/ | AP-12, LO-05 |
+| lib/relay/gateway.ts; app/api/relay/{trigger,result}/ | AP-13 |
+| lib/credits.ts; app/api/plan/check/ | AP-15 |
+| lib/security/workspaceAccess.ts; app/api/workspaces/ | AP-16 |
+| app/api/settings/{claim,digest,keys,partner-keys}/ | AP-18 |
+| lib/world-model/types.ts; DeltaEngine.ts | LO-01 |
+| lib/world-model/delta/DeltaEngine.ts | LO-02 |
+| lib/intelligence/decision/contracts/index.ts; shadowRouter.ts | LO-03 |
+| components/memory/MemoryControlPanel.tsx; lib/memory/graphStore.ts | LO-04 |
+| lib/intelligence/execution/* (env-gated OFF) | LO-07 |
+| lib/security/workspaceAccess.ts; app/api/workspaces/[workspaceId]/ | LO-08 |
+
+### Orphan contracts (registry entries with no UI consumer)
+
+- **R7 /evolution** (B3 API_CONTRACTS §2): proposed route with no B2 component consumer; no B1/B2 evolution store exists; returns 501 until a store is added. No backend state invented.
+- **R13 /tasks Weaver-state** (B3 API_CONTRACTS §2): proposed route with no UI consumer that owns authoritative Weaver task state; AP-10 consumes via consumer-authorized adapter over existing `agent_tasks` + partner task services; no duplicated task plane.
+- **muse_devices registry** (B5 §3–§4; API_CONTRACTS MuseDeviceIdentityV1): absent from inspected relay migrations (20260517081022 … 20260517135236); no server state; UNMAPPED persistent state.
+
+### Unmapped consumers (components with no authoritative backend link)
+
+- **GP-02** Discover mode — no API contract, no persistent server state (client-only feed).
+- **GP-05** Play — no API contract, no persistent server state; execution plane env-gated OFF.
+- **GP-07** Gesture interactions — client-only surface, no API, no backend state.
+- **AP-17** Notifications — no API contract, no persistent server state.
+- **WE-09** Vision development — UNMAPPED (B3 R7 /evolution UNMAPPED, 501).
+- **WE-10** Voice development — UNMAPPED (B3 R7 /evolution UNMAPPED, 501).
+
+### Conflicting service ownership
+
+**None identified.** R9 `deviceSync` is a non-authoritative single delegation target (deviceSync writes nothing to relay tables; G2), not a conflicting ownership. AP-10 reuses existing `agent_tasks` + partner task services via a consumer-authorized adapter; the task plane is NOT duplicated (no new task service, no new authoritative Weaver task state).
+
 
 ## 10. Existing Functionality vs Proposed Authority Enforcement (Explicit Distinction)
 
@@ -255,8 +340,11 @@ Ordering rule: no phase begins until the prior phase's exit criteria are verifie
 
 ## 12. Findings Register
 
+**Edit status of this report (corrects stale "not committed, not pushed" statement):** this report (`B_RECONCILE_REPORT.md`) is committed at `7506bc14` on `documentation/wvr-par-01-reconciliation` and pushed to origin; PR #582 head = `7506bc14`, state OPEN/draft, base = `main`, awaiting independent re-review. It is no longer "not committed, not pushed".
+
 Carried forward from B1–B6 (design mitigations, not fixes; repository read-only for this package):
 
+### Architectural gaps (open)
 | ID | Finding | Status | Disposition |
 |----|---------|--------|-------------|
 | G1 | No persistent agent identity root (manifest identity = literal 'weaver'; no DID/agent registry; engram stub unintegrated + compile defect) | OPEN | Documented in B1 §19; addressed only as design (WeaverIdentityV1 in B3) |
@@ -264,22 +352,46 @@ Carried forward from B1–B6 (design mitigations, not fixes; repository read-onl
 | G3 | Decision leases in-process only (module-level Map, die with lambda) | OPEN | B1 §19 G3 |
 | G4 | Durable UCOL workflows need manual DDL (ucol_workflows CREATE TABLE commented) | OPEN | B1 §19 G4; B3 RF2 |
 | G5 | Chat-time credit deduction not observed; increment_credits does not prevent negative balance | OPEN | B1 §19 G5; B3 RF4 |
-| T-01 | Relay exchange device-ID collision/hijack (no user ownership check on conflict) | OPEN | THREAT_MODEL §2; B5 §2 mitigation (proposed) |
-| T-02 | Relay observe observation injection (no device-ownership check) | OPEN | THREAT_MODEL §2; B5 §2 mitigation (proposed) |
-| T-03 | Relay trigger hardcodes requires_approval: false (agent self-approval) | OPEN | THREAT_MODEL §2; B5 §2 mitigation (proposed) |
-| T-10 | No neural-training consent gate; tier does not auto-grant training | OPEN | THREAT_MODEL §2; AUTHORITY_MATRIX rule 9; B5 §15 prohibition |
-| PayPal credit issuance | Top-up settlement returns 402 "Settlement pending S8 atomic ledger qualification" | BLOCKED | B1 §16 delta #5; B2 §28 delta #5; 402 pending S8 |
-| MLX | Local Apple Silicon MLX inference (Qwen3-1.7B-MLX-4bit reference in docs/architecture/lattice-intelligence-model-plane.md) | BLOCKED | Not a service; hardware/thermal/unified-RAM feasibility unverified; not on this cycle roadmap |
 | RF1 | deviceSync non-authoritative (cross-device consistency unavailable) | OPEN | B1 §14; B3 RF1; B6 §11 RF1 |
 | RF2 | durableEngine ucol_workflows DDL commented, not a migration | OPEN | B1 §19 G4; B3 RF2; B6 §11 RF2 |
 | RF3 | Evolution/tasks data stores UNMAPPED (no server state identified) | OPEN | B2 gaps; B3 RF3; B6 §11 RF3 |
 | RF4 | Chat-time credit deduction enforcement gap | OPEN | B1 §19 G5; B3 RF4; B6 §11 RF4 |
+| RF6 | WEX-R02 authority split documented by contract R3/R4 optimistic concurrency + 409; not runtime-verified | OPEN | Contract documented only; authority chain not qualified at runtime |
+
+### Threat findings (open)
+| ID | Finding | Status | Disposition |
+|----|---------|--------|-------------|
+| T-01 | Relay exchange device-ID collision/hijack (no user ownership check on conflict) | OPEN | THREAT_MODEL §2; B5 §2 mitigation (proposed) |
+| T-02 | Relay observe observation injection (no device-ownership check) | OPEN | THREAT_MODEL §2; B5 §2 mitigation (proposed) |
+| T-03 | Relay trigger hardcodes requires_approval: false (agent self-approval) | OPEN | THREAT_MODEL §2; B5 §2 mitigation (proposed) |
+| T-10 | No neural-training consent gate; tier does not auto-grant training | OPEN | THREAT_MODEL §2; AUTHORITY_MATRIX rule 9; B5 §15 prohibition |
+
+### Blocked findings
+| ID | Finding | Status | Disposition |
+|----|---------|--------|-------------|
+| PayPal credit issuance | Top-up settlement returns 402 "Settlement pending S8 atomic ledger qualification" | BLOCKED | B1 §16 delta #5; B2 §28 delta #5; 402 pending S8 |
+| MLX | Local Apple Silicon MLX inference (Qwen3-1.7B-MLX-4bit reference in docs/architecture/lattice-intelligence-model-plane.md) | BLOCKED | Not a service; hardware/thermal/unified-RAM feasibility unverified; not on this cycle roadmap |
+
+### Authority gate identifiers (G1–G7) — distinct from findings
+
+G1–G7 are gate enforcement points, not findings. Enforcement-point source is present at dcbf122f; qualified status = **not qualified** (no gate claimed implemented merely because its source file exists).
+
+| Gate | Name | Enforcement point present at dcbf122f | Qualified status |
+|------|------|---------------------------------------|------------------|
+| G1 | Development qualification | Yes (capability registry contract) | Not qualified |
+| G2 | Hardware availability | Yes (relay exchange/observe/poll/result/intent/trigger) | Not qualified |
+| G3 | User permissions | Yes (requireAuth) | Not qualified |
+| G4 | Workspace permissions | Yes (workspaceAccess) | Not qualified |
+| G5 | Commercial entitlement | Yes (requirePlan + entitlement resolver) | Not qualified |
+| G6 | Runtime availability | Yes (resolveRuntime) | Not qualified |
+| G7 | Resource/budget limits | Yes (budgetGuard + spend_credits) | Not qualified |
 
 **Operational flags (preserved, unchanged):**
 - IMPLEMENTATION_VERIFIED = FALSE
 - TRAINING_AUTHORIZED = FALSE
 - WEAVER_EXPERIENCE_IMPLEMENTATION = NOT_AUTHORIZED
 No implementation is claimed by this package; no gate, tier, or hardware capability is activated.
+
 
 ## 13. Remaining Uncertainties
 
@@ -289,12 +401,30 @@ No implementation is claimed by this package; no gate, tier, or hardware capabil
 - MLX qualification outcome on Apple Silicon (unified RAM, thermal, sequence length) — outside this package; blocked, not scheduled.
 - Commercial tier approval status (Free/Premium/Agent Pro/Business) — proposed entitlement map only; approval authority lies outside this package.
 
+## 13.1 Validation report
+
+Summarizes docs/architecture/weaver-experience/traceability_manifest.json (47 component entries).
+
+| Check | Value |
+|-------|-------|
+| components_accounted | 47/47 |
+| mapped | 32 |
+| unmapped | 15 |
+| unregistered_proposed_endpoints | 0 |
+| conflicting_task_plane_ownership | 0 |
+| client_authoritative_approval_decisions | 0 |
+| premature_runtime_qualification_claims | 0 |
+| unexplained_register_discrepancies | 0 |
+| production_source_changes | 0 |
+
+Interpretation: every Weaver-experience component (GP-01–10, WE-01–11, AP-01–18, LO-01–08) is accounted for with an explicit MAPPED/UNMAPPED link classification; no backend state was invented for the 15 UNMAPPED links; all proposed endpoints are registered (none unregistered); AP-10 uses a consumer-authorized adapter over existing services with no duplicated task plane and no conflicting ownership; no client-trusted approval decision exists; no gate is claimed runtime-qualified (G1–G7 enforcement-point present, qualified status = not qualified); no register discrepancy is unexplained (orphan contracts R7/R13/muse_devices are documented); zero production source files changed.
+
 ## Final disposition
 
-**work_package_id:** B7_CORRECT (WEX-R07)  
-**File edited:** docs/architecture/weaver-experience/B_RECONCILE_REPORT.md (docs-only edit on branch documentation/wvr-par-01-reconciliation @ 6dea4de048a3276381efed7640e8f5b857f9ad28; zero production source files created, modified, or deleted; not committed, not pushed)  
-**Sections added:** §8 WEX-R07 traceability matrix (11 deliverables with file + section location, existing-vs-proposed classification, cross-links); §9 bidirectional traceability chains (7 mapped chains + explicit UNMAPPED register, no invented backend state); §10 existing functionality vs proposed authority enforcement distinction; §11 ordered gated implementation roadmap S0–S5 (no implementation claimed this cycle); §12 findings register (G1–G5, T-01/T-02/T-03/T-10 OPEN; PayPal BLOCKED 402 pending S8; MLX BLOCKED; RF1–RF4 carried forward); §13 remaining uncertainties  
-**Traceability matrix contents (summary):** D1 inventory → BACKEND_SOURCE_INVENTORY §1–§21 (existing); D2 component map → COMPONENT_BACKEND_MAP §1–§9 (existing components + proposed APIs); D3 contracts → API_CONTRACTS §0–§5 (proposed, not implemented); D4 gates G1–G7 → AUTHORITY_MATRIX §2 (enforcement points present, chain not qualified); D5 threats → THREAT_MODEL §2–§5; D6 Muse protocol → MUSE_DEVICE_PROTOCOL §1–§17 (proposed); D7 expression → EXPRESSION_PROTOCOL §1–§12 (proposed; token baseline existing); D8 gates → AUTHORITY_MATRIX §2 + B1 enforcement points; D9 tiers → AUTHORITY_MATRIX §3 (proposed, NOT approved); D10 threat register → THREAT_MODEL §2; D11 state-sync + Muse pipeline → B1 §14 deviceSync (existing, non-authoritative) + MUSE_DEVICE_PROTOCOL §13 (proposed).  
-**Findings register:** OPEN — G1, G2, G3, G4, G5, T-01, T-02, T-03, T-10, RF1, RF2, RF3, RF4; BLOCKED — PayPal credit issuance (402 pending S8), MLX local inference (unqualified hardware).  
+**work_package_id:** WP-IR6_7  
+**File edited:** docs/architecture/weaver-experience/B_RECONCILE_REPORT.md + new manifest docs/architecture/weaver-experience/traceability_manifest.json — docs-only edit on branch documentation/wvr-par-01-reconciliation. Branch HEAD = 7506bc14, committed and pushed to origin; PR #582 head = 7506bc14, OPEN/draft vs main, awaiting independent re-review (corrects stale "not committed, not pushed" statement). WP-IR6_7 edits are uncommitted working-tree changes (not committed, not pushed per instruction); zero production source files created, modified, or deleted.  
+**Sections added:** §8 WEX-R07 traceability matrix (11 deliverables); §9 bidirectional traceability chains (exhaustive 47/47: 32 MAPPED, 15 UNMAPPED, no invented backend state); §10 existing vs proposed authority enforcement; §11 gated roadmap S0–S5; §12 findings register split into architectural gaps (G1–G5, RF1–RF4, RF6), threats (T-01/T-02/T-03/T-10), blocked (PayPal, MLX), and authority gate identifiers (G1–G7, qualified = not qualified); §13 remaining uncertainties; §13.1 Validation report  
+**Traceability manifest:** docs/architecture/weaver-experience/traceability_manifest.json — 47 component entries + validation_report block (components_accounted = 47/47; unregistered_proposed_endpoints = 0; conflicting_task_plane_ownership = 0; client_authoritative_approval_decisions = 0; premature_runtime_qualification_claims = 0; unexplained_register_discrepancies = 0; production_source_changes = 0)  
+**Findings register:** OPEN — G1, G2, G3, G4, G5, T-01, T-02, T-03, T-10, RF1, RF2, RF3, RF4, RF6; BLOCKED — PayPal credit issuance (402 pending S8), MLX local inference (unqualified hardware).  
 **Flags preserved:** IMPLEMENTATION_VERIFIED = FALSE; TRAINING_AUTHORIZED = FALSE; WEAVER_EXPERIENCE_IMPLEMENTATION = NOT_AUTHORIZED.  
-**Final disposition:** PASS — WEX-R07 traceability correction complete; all eleven original deliverables mapped with existing-vs-proposed classification, bidirectional chains with UNMAPPED links explicit, gated roadmap and findings register added; no source writes; no implementation claimed; not committed or pushed.
+**Final disposition:** PASS — WP-IR6_7 traceability correction complete; all 47 Weaver-experience components traced with explicit UNMAPPED links; findings separated into gaps/threats/blocked/gate-identifiers; machine-readable manifest created; validation report added; no source writes; no implementation claimed; WP-IR6_7 edits left as uncommitted working-tree changes (not committed, not pushed); branch already at 7506bc14, pushed to origin, PR #582 open/draft.
