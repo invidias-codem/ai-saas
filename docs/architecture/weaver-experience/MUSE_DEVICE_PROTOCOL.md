@@ -1,11 +1,11 @@
 # MUSE_DEVICE_PROTOCOL.md — Muse Tabletop Device & Sensory-Event Protocol (Lattice OS)
 
-**Work package:** B5 — read-only design artifact
-**Status:** PROPOSED design only. Not implemented. No firmware, no hardware, no source writes, no live sensor collection, no production changes.
+**Work package:** B5 — WVR-PAR-01.2 Track B correction (WEX-R05: persistent Weaver identity vs session/device credentials; WEX-R02: server-authoritative expression state, device side)
+**Status:** PROPOSED design only. Not implemented. No firmware, no hardware, no source writes, no live sensor collection, no production changes. Docs-only edit.
 **Repository:** /Users/jjem/Projects/ai-saas
-**Branch inspected:** blacksmith-migration-9197282 (checkout HEAD d3538784d32933588379d1e6c1661e848964cdf2)
+**Branch inspected:** documentation/wvr-par-01-reconciliation (checkout HEAD 6dea4de048a3276381efed7640e8f5b857f9ad28)
 **Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor; Muse protocol re-attested against dcbf122f Relay endpoints (all six present), drift risk: none
-**Consumed inputs:** BACKEND_SOURCE_INVENTORY.md (B1), AUTHORITY_MATRIX.md + THREAT_MODEL.md (B4)
+**Consumed inputs:** BACKEND_SOURCE_INVENTORY.md (B1), AUTHORITY_MATRIX.md + THREAT_MODEL.md (B4), API_CONTRACTS.md (B3 WeaverIdentityV1)
 **Relay baseline inspected (read-only):** /api/relay/exchange, observe, poll, result, intent, trigger
 **Evidence artifact location:** /Users/jjem/.hermes/cache/scratch/MUSE_DEVICE_PROTOCOL.md (scratch; deliberately NOT written into /Users/jjem/Projects/ai-saas source tree)
 
@@ -13,7 +13,7 @@
 
 ## 1. Scope and non-goals
 
-**In scope:** device enrollment model, unique device credentials, device-to-owner binding, workspace/location binding, credential rotation, device revocation, signed observation envelopes, replay protection, bounded offline buffering, command authorization, firmware trust model, sensor permissions, secure reconnect, sensory capability categories, observed/inferred/predicted information strata, the governed Muse→Relay→World Model→Delta Engine→Decision Plane→Engram→Weaver pipeline, location-specific isolation, and the training boundary.
+**In scope:** device enrollment model, unique device credentials, device-to-owner binding, workspace/location binding, credential rotation, device revocation, signed observation envelopes, replay protection, bounded offline buffering, command authorization, firmware trust model, sensor permissions, secure reconnect, sensory capability categories, observed/inferred/predicted information strata, the governed Muse→Relay→World Model→Delta Engine→Decision Plane→Engram→Weaver pipeline, location-specific isolation, persistent Weaver identity vs rotating session/device credentials (WEX-R05), server-authoritative device observation expression state (WEX-R02), and the training boundary.
 
 **Non-goals (explicitly out of this cycle):** firmware implementation, hardware selection/purchase, live sensor data collection, source-code changes to /Users/jjem/Projects/ai-saas, database migrations, production deployment, neural training on sensory data, automatic cross-location memory fusion.
 
@@ -28,8 +28,8 @@ Lattice OS governing principle: probabilistic intelligence PROPOSES, determinist
 Seven gates (G1–G7) from AUTHORITY_MATRIX.md apply unchanged to every Muse code path: device qualification, hardware availability (device registered/online/not revoked; Relay session bound to user+device pair), user permissions (Clerk), workspace permissions (accepted membership), commercial entitlement, runtime availability, resource/budget limits. Any gate fails → denied, non-disclosing message, server-side audit log.
 
 Threat register carried forward and addressed by this design:
-- **T-01** Device-ID collision/hijack at exchange (`onConflict: 'device_id'` without user ownership check) → device-to-owner binding + ownership-verified exchange.
-- **T-02** Observation injection at observe (no device-ownership check) → signed envelopes + ownership-verified ingestion.
+- **T-01** Device-ID collision/hijack at exchange (`onConflict: 'device_id'` without user ownership check) → mitigation proposed: device-to-owner binding + ownership-verified exchange (§3.2, §3.6). T-01 remains OPEN in THREAT_MODEL.md; baseline exchange code unmodified by this package.
+- **T-02** Observation injection at observe (no device-ownership check) → mitigation proposed: signed envelopes + ownership-verified ingestion (§6 WEX-R02, §3.6). T-02 remains OPEN in THREAT_MODEL.md; baseline observe code unmodified by this package.
 - **T-03** Agent self-approval (trigger hardcodes `requires_approval: false`) → command authorization via queueCommand default `requires_approval: true`; trigger route removed from the side-effect path.
 - **T-10** Automatic neural training authorization → explicit per-entity revocable consent; no sensory data to training this cycle.
 - **T-11** Delta Engine mistaken for a sensory prediction engine → documented boundary: Delta Engine audits textual claims only; never gates Muse actuation.
@@ -46,7 +46,7 @@ Baseline schema gap: exchange route writes `relay_devices`, but no `relay_device
 
 ### 3.2 Device-to-owner binding
 - Enrollment requires an authenticated Clerk session (`requireAuth`, G3). The device presents its public key and signs an enrollment challenge. The server verifies the signature, then inserts one row into `muse_devices(device_id PK, user_id FK auth.users, location_id, public_key, status, registered_at, last_seen_at, revoked_at, credential_generation)`.
-- Exchange (`/api/relay/exchange`) is modified so the `device_id` upsert rejects any conflict where the existing row's `user_id != authenticated user_id` — binding a session to the `(user_id, device_id)` pair and closing T-01. A device can be bound to exactly one owner; re-enrollment under another owner requires explicit revocation + re-enrollment by that owner.
+- Exchange (`/api/relay/exchange`) is modified so the `device_id` upsert rejects any conflict where the existing row's `user_id != authenticated user_id` — binding a session to the `(user_id, device_id)` pair (proposed mitigation for T-01; T-01 remains OPEN). A device can be bound to exactly one owner; re-enrollment under another owner requires explicit revocation + re-enrollment by that owner.
 
 ### 3.3 Workspace / location binding
 - Each Muse device is bound to exactly one `location_id` (user-defined location context, e.g. "home", "org-acme") at enrollment. `location_id` is stored on the device row and stamped on every observation envelope. Locations are isolation domains: observations from location A are never merged into location B's World Model projection by the protocol.
@@ -57,6 +57,24 @@ Baseline schema gap: exchange route writes `relay_devices`, but no `relay_device
 2. Companion app calls `/api/relay/exchange` with Clerk auth code + `device_id`, `device_name`, `platform`, `location_id`, device public key, and a signature over the enrollment challenge.
 3. Server verifies Clerk session, verifies device signature, checks `muse_devices` ownership on conflict, inserts/updates the device row bound to `(user_id, location_id)`, issues a short-lived device session token + refresh token (user-scoped only; never service-role credentials — T-05 preserved).
 4. Device stores tokens in secure storage; all subsequent Relay calls present the device session token.
+
+### 3.5 Persistent Weaver identity vs rotating session/device credentials (WEX-R05)
+
+**Persistent Weaver identity** — `weaver:{clerk_user_id}` agent principal (B3 WeaverIdentityV1, API_CONTRACTS.md §1). Bound to the authenticated Clerk session; stable per user; namespaced per user (`'weaver'` per Clerk userId) so agent actions are attributable independent of any single HTTP session or device. The Weaver identity is a logical agent principal, not a device credential: it does not sign observation envelopes, is not derived from `device_id`, and does not rotate with device credentials.
+
+**Physical Muse hardware identity** — `device_id` (UUIDv4, random, generated at enrollment; not derived from serial number, MAC address, or user identity) plus a device-scoped ed25519 key pair. The public key is registered at enrollment into `muse_devices.public_key`; the private key lives in the device secure element/TPM-equivalent (design intent — no secure-element implementation exists in this repo; a software-only fallback is out of scope for this design cycle). The pair (`device_id`, registered public key) is the physical hardware identity and signs observation envelopes (§6).
+
+**Rotating session/device credentials** — short-lived device session token + refresh token issued at enrollment/re-enrollment (§3.4). Refresh tokens are single-use with reuse detection; rotation increments `muse_devices.credential_generation`, invalidates all tokens issued under the previous generation, and requires the device to re-sign the next observation envelope with the new key (§4). Credentials are user-scoped only; never service-role credentials (T-05 preserved).
+
+**Namespace separation rule** — the persistent Weaver identity (`weaver:{clerk_user_id}`), the physical device identity (`device_id` + ed25519 key pair), and the rotating credentials (session token / refresh token / `credential_generation`) are three distinct namespaces. Device-credential compromise or rotation never re-roots the Weaver identity; Clerk session rotation never re-keys the device. The binding between them is administrative: enrollment binds `device_id` to `clerk_user_id` via `muse_devices.user_id` under an authenticated Clerk session (§3.2).
+
+**Contract field reconciliation (muse_devices)** — `device_id` PK; `user_id` FK (`auth.users` / clerk_user_id); `location_id` (isolation domain — every observation carries `location_id` and World Model writes are location-scoped, §3.3/§14); `public_key` (registered at enrollment, valid only at the current `credential_generation`); `status` (`'active' | 'revoked' | 'quarantined'`); `registered_at`; `last_seen_at`; `revoked_at` (set only on revocation; row is never deleted so the revocation event is audit-preserved); `credential_generation` (increments on rotation, revocation, or re-enrollment; stale-generation signatures/tokens rejected with non-disclosing 401-equivalent). Revocation marks `status = 'revoked'` + `revoked_at`; the revocation check is uncached and evaluated on every Relay request (G2) — no cached revocation state.
+
+### 3.6 Existing Relay baseline vs proposed authority enforcement (WEX-R02/R05 scope boundary)
+
+**Existing functionality (baseline, unmodified by this package):** Relay exchange/observe/poll/result/intent/trigger endpoints as inspected at dcbf122f (§1). Exchange writes device rows; observe ingests observations; poll returns command queues scoped to `(user_id, device_id)`; result records idempotent command results. Baseline behavior carries the T-01/T-02/T-03/T-10/T-11 gaps documented in §16.
+
+**Proposed authority enforcement (design mitigations, not implemented):** `muse_devices` registry table (DDL absent in baseline migrations — §16 gap), ownership-verified exchange conflict resolution, signed observation envelopes with ed25519 verification against the registered public key at current `credential_generation`, replay protection (`seq`/`nonce`), uncached per-request revocation checks, `credential_generation` rotation with token invalidation, and the Weaver-identity / device-identity / credential namespace separation (§3.5). None of these are implemented; no source writes, migrations, or route changes accompany this package. T-01 and T-02 remain OPEN findings in THREAT_MODEL.md; mitigations here are design-only.
 
 ---
 
@@ -95,9 +113,11 @@ Every Muse observation is transmitted as a signed envelope:
 }
 ```
 
-- Relay ingestion verifies: device session valid, device not revoked, device bound to the authenticated user, `location_id` matches the device's registered location, signature verifies against the registered public key at the current `credential_generation`. Unsigned or invalid signatures are rejected before any observation is written (closes T-02).
+- Relay ingestion verifies: device session valid, device not revoked, device bound to the authenticated user, `location_id` matches the device's registered location, signature verifies against the registered public key at the current `credential_generation`. Unsigned or invalid signatures are rejected before any observation is written (proposed mitigation for T-02; T-02 remains OPEN).
 - Observation payload schema is capability-typed; arbitrary free-form sensor blobs are not accepted.
 - `observed_at` is device clock time; server records `received_at` independently. Skew tolerance is a narrow window (design parameter); envelopes outside the window are rejected (replay/freshness).
+
+- **WEX-R02 (device side, server-authoritative expression state):** device observations enter the World Model as UNVERIFIED content (§13 stage [4]); the device never asserts pulse/mood/telemetry or any expression state. Expression state is server-authoritative (WeaverExpressionStateV1, API_CONTRACTS.md §1) and may only be established by the server from authenticated, ownership-verified ingestion. A device observation is an input fact, not an assertion of the user's expression.
 
 ---
 
@@ -209,7 +229,9 @@ Enforcement points: [1] Relay gateway, [2] policy validator at ingestion, [6] De
 |---|---|---|
 | `relay_devices` table absent from inspected migrations | exchange/route.ts writes an undeclared table | Add `muse_devices` registry (owner, location, public key, generation, revocation) |
 | Exchange upserts device without ownership check | T-01 | Ownership-verified conflict resolution |
-| Observe inserts without device-ownership check | T-02 | Signed envelopes + ownership-verified ingestion |
+| Observe inserts without device-ownership check | T-02 | Signed envelopes + ownership-verified ingestion proposed (§6 WEX-R02, §3.6); T-02 remains OPEN |
+| Persistent Weaver identity not separated from device/session credentials | WEX-R05 | `weaver:{clerk_user_id}` principal vs `device_id` + ed25519 key pair vs rotating session/refresh tokens and `credential_generation` (§3.5) |
+| `muse_devices` field contract not reconciled across contracts | WEX-R05 | `device_id` PK, `user_id` FK, `location_id` isolation domain, `public_key`, `status`, `registered_at`, `last_seen_at`, `revoked_at`, `credential_generation`; revocation marks `status = 'revoked'` + `revoked_at` (audit-preserved row, uncached per-request check) (§3.5) |
 | Trigger hardcodes `requires_approval: false` | T-03 | Remove bypass; route through queueCommand default true |
 | No neural-training consent gate | T-10 | Explicit prohibition + consent requirement in this design |
 | Delta Engine could be mistaken for sensory predictor | T-11 | Documented textual-claims-only boundary |
@@ -221,6 +243,7 @@ Implementation of the mitigations (table DDL, route edits) is deferred to a foll
 ## 17. Summary of security properties
 
 - Device identity unguessable; bound to one owner and one location.
+- Persistent Weaver identity (`weaver:{clerk_user_id}`) separated from physical device identity (`device_id` + ed25519) and rotating credentials (session/refresh tokens, `credential_generation`).
 - All observation transport authenticated and signed; unsigned data never ingested.
 - Replay and offline-buffer abuse bounded by seq/nonce/window controls.
 - Commands default to requiring approval; no agent self-approval.
@@ -230,4 +253,4 @@ Implementation of the mitigations (table DDL, route edits) is deferred to a foll
 - No personal sensory data to training this cycle.
 
 ## Consolidation — re-attestation @ dcbf122f
-Drift risk: none. All six Relay endpoints used by the Muse pipeline (exchange, observe, poll, result, intent, trigger) verified PRESENT at dcbf122f and map to the B5 §13 governed pipeline stages. T-01/T-02/T-03 mitigations are design-only (baseline Relay code unmodified by this package) and remain open findings in THREAT_MODEL.md; device-to-owner binding, signed envelopes, and rotation are proposed, not implemented. muse_devices registry DDL remains absent (baseline gap, documented §16).
+Drift risk: none. All six Relay endpoints used by the Muse pipeline (exchange, observe, poll, result, intent, trigger) verified PRESENT at dcbf122f and map to the B5 §13 governed pipeline stages. T-01/T-02/T-03 mitigations are design-only (baseline Relay code unmodified by this package) and remain open findings in THREAT_MODEL.md; device-to-owner binding, signed envelopes, rotation, and the Weaver-identity/credential separation (WEX-R05) are proposed, not implemented. T-01/T-02 remain OPEN. muse_devices registry DDL remains absent (baseline gap, documented §16).

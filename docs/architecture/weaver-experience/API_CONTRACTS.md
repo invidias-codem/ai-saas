@@ -1,13 +1,13 @@
 # API_CONTRACTS.md — Proposed Unified Versioned Weaver Gateway /api/weaver/v1/
 
-**Work package:** B3 — Weaver gateway read-only design  
+**Work package:** B3_CORRECT (WVR-PAR-01 Track B — B3 correction: WEX-R01 unified API route registry + WEX-R06 GET bootstrap purity)  
 **Status:** DESIGN PROPOSAL ONLY. No routes implemented. No source writes. No commits. No runtime changes.  
 **Repository:** /Users/jjem/Projects/ai-saas  
-**Branch:** blacksmith-migration-9197282  
-**Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor; substance unchanged at dcbf122f (working tree tree-identical), baseline attribution re-attested for this consolidation  
-**Checkout HEAD:** d3538784d32933588379d1e6c1661e848964cdf2  
-**Evidence consumed:** BACKEND_SOURCE_INVENTORY.md (B1, commit-pinned @ d3538784), COMPONENT_BACKEND_MAP.md (B2, scratch)  
-**Artifact location:** scratch only — /Users/jjem/.hermes/cache/scratch/API_CONTRACTS.md (never production source)
+**Branch:** documentation/wvr-par-01-reconciliation  
+**Checkout HEAD:** 6dea4de048a3276381efed7640e8f5b857f9ad28  
+**Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor  
+**Evidence consumed:** BACKEND_SOURCE_INVENTORY.md (B1, commit-pinned @ d3538784), COMPONENT_BACKEND_MAP.md (B2), AUTHORITY_MATRIX.md (B4)  
+**Artifact location:** docs/architecture/weaver-experience/API_CONTRACTS.md (docs-only edit; read-only on production source — no source file created, modified, or deleted)
 
 ---
 
@@ -42,15 +42,14 @@ Purpose: address B1 gap G1 (no persistent agent identity root). Identity bound t
 | rotation_policy | string | `'session_bound'` — identity rotates with Clerk session |
 
 ### WeaverBootstrapV1 — first-contact handshake
-Purpose: single call that returns everything a client needs to initialize (identity, manifest, entitlements, sync cursor, device registration).
+Purpose: single side-effect-free call that returns everything a client needs to initialize (identity, manifest, entitlements, sync cursor). GET returns authoritative read state only and triggers no mutation — no device registration, no cursor advancement, no replay, no snapshot write.
 
 | Field | Type | Notes |
 |---|---|---|
 | identity | WeaverIdentityV1 | |
 | manifest | WeaverCapabilityManifestV1 | server-built, identical catalog for web + worker (B1 §58) |
 | entitlements | WeaverEntitlementV1[] | plan + credit-backed feature gates |
-| sync_cursor | string | opaque server-authoritative revision for delta sync |
-| device_id | string | issued if MuseDeviceIdentityV1 registration requested |
+| sync_cursor | string | opaque server-authoritative revision for delta sync; returned read-only, never advanced or written by GET |
 | session_ttl_seconds | integer | Clerk session bound |
 | expires_at | string | RFC3339 |
 
@@ -183,13 +182,43 @@ Purpose: maps to `relay_observations` + `lib/relay/gateway.ts` (B1 §129).
 
 ---
 
-## 2. Proposed routes (17)
+## 2. Canonical route registry (WEX-R01)
+
+The unified gateway mounts a single canonical route registry at `/api/weaver/v1/`. Every route below delegates to exactly one authoritative backend service identified in B1 (§2–§19); there is no duplication of backend responsibility across routes. "Surface" distinguishes the route's delegation target: **existing** = the B1-identified backend service is present in source at HEAD; **proposed new** = no existing B1 server state exists for the contract (UNMAPPED), carried forward as an additive proposal. "Service classification" is the B1 classification of the delegation target; a route is only as implemented as its weakest delegation target, and no route claims implementation unless B1 classifies its backend service as IMPLEMENTED.
+
+Gateway-layer authority enforcement (seven gates G1–G7 per AUTHORITY_MATRIX.md: development qualification, hardware availability, user permissions, workspace permissions, commercial entitlement, runtime availability, resource/budget limits) is **proposed, not implemented**. The existence of enforcement-point source files (`lib/security/apiAuth.ts`, `lib/security/workspaceAccess.ts`, `lib/credits.ts`, `lib/intelligence/execution/contracts.ts`, `lib/relay/gateway.ts`) does not qualify any gate as implemented for the `/api/weaver/v1/` surface.
+
+| # | Route | Method | Contract | Authoritative backend service (B1) | Service classification (B1) | Surface |
+|---|---|---|---|---|---|---|
+| R1 | `/bootstrap` | GET | WeaverBootstrapV1 | `lib/llm/conversationEngine.ts` + `lib/ucol/sessionHandler.ts` + `lib/agents/core/capabilityManifest.ts` | IMPLEMENTED | existing |
+| R2 | `/capabilities` | GET | WeaverCapabilityManifestV1 | `lib/agents/core/capabilityManifest.ts` (`buildCapabilityManifest`) | IMPLEMENTED | existing |
+| R3 | `/expression` | GET/PUT | WeaverExpressionStateV1 | `app/api/memory/events/route.ts` + `memory_bank` | IMPLEMENTED | existing |
+| R4 | `/interaction-events` | GET/POST | WeaverInteractionEventV1 | `relay_commands` + conversation messages (`lib/relay/*`, `app/api/relay/*`) | IMPLEMENTED | existing |
+| R5 | `/realtime` | GET (SSE) / POST | (relay command status / WeaverInteractionEventV1) | `lib/relay/gateway.ts` + `app/api/relay/{trigger,result,poll}/route.ts` | IMPLEMENTED | existing |
+| R6 | `/journal` | GET/POST/PUT/DELETE | WeaverJournalEntryV1 | `app/api/memory/episodic/route.ts` + `memory_bank` | IMPLEMENTED | existing |
+| R7 | `/evolution` | GET | WeaverEvolutionRecordV1 | None — UNMAPPED in B1/B2 (no evolution store) | PROPOSED | proposed new |
+| R8 | `/chat` | POST | (message in WeaverInteractionEventV1) | `app/api/conversations/route.ts` + `lib/llm/conversationEngine.ts` | IMPLEMENTED | existing |
+| R9 | `/devices` | GET/POST/PUT/DELETE | MuseDeviceIdentityV1 | `app/api/sync/devices/route.ts` surface + `lib/deviceSync.ts` | PARTIALLY_IMPLEMENTED (deviceSync in-memory, not authoritative; G2) | existing route surface / non-authoritative service |
+| R10 | `/world-model` | GET | WeaverStateDeltaV1 | `lib/world-model/*` + DeltaEngine + graphStore | IMPLEMENTED | existing |
+| R11 | `/tools` | GET | (tool catalog) | `lib/agents/core/agenticToolSet.ts` + `ucol_tool_registry` | IMPLEMENTED | existing |
+| R12 | `/compute` | GET/POST | (compute status/allocation) | `lib/intelligence/execution/accountCompute/*` + `app/api/account/compute/route.ts` | IMPLEMENTED (env-gated OFF: `ENABLE_ACCOUNT_COMPUTE_LIFECYCLE`) | existing |
+| R13 | `/tasks` | GET/POST/PUT/DELETE | (task record) | None — UNMAPPED in B1/B2 (no task store) | PROPOSED | proposed new |
+| R14 | `/workflows` | GET/POST | (workflow run) | `lib/ucol/runtime/durableEngine.ts` → `ucol_workflows` | IMPLEMENTED (DDL manual, operator-applied; G4) | existing |
+| R15 | `/entitlements` | GET | WeaverEntitlementV1 | `lib/credits.ts` + `app/api/plan/check/route.ts` | IMPLEMENTED | existing |
+| R16 | `/usage` | GET | (usage summary) | `lib/credits.ts` + `supporter_credits` | IMPLEMENTED | existing |
+| R17 | `/approvals` | GET/POST | (approval record) | `lib/relay/gateway.ts` + `approvalStore.ts` + `app/api/relay/{trigger,result}/route.ts` | IMPLEMENTED | existing |
+
+**Existing vs proposed new surface summary.** Existing (B1-authoritative, delegation target present): R1, R2, R3, R4, R5, R6, R8, R10, R11, R12, R14, R15, R16, R17. Proposed new surface (no B1 server state, additive only): R7 (`/evolution`), R13 (`/tasks`). R9 (`/devices`) has an existing route surface but its delegation target `deviceSync` is PARTIALLY_IMPLEMENTED and not authoritative (G2); device persistence is a documented gap, not a claimed capability.
+
+**Implementation claim restriction.** A route may only claim implemented behavior where every delegation target is B1-classified IMPLEMENTED. R7, R9 (service), and R13 do not meet this bar and are explicitly NOT implemented. No route claims development qualification (G1), hardware gates (G2), or commercial gates (G5) as implemented merely because related source files exist; those are gateway-layer authority enforcement, proposed not implemented.
+
+## 3. Proposed routes (17)
 
 Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib/security/apiAuth.ts` (401/403). AuthZ = `lib/security/workspaceAccess.ts` RBAC (owner/admin/member/viewer) + `requireOwnership`. Rate limits via existing `limitApiEndpoint` (B1 §46). Idempotency via idempotency-key header where write operations occur; existing `spend_credits` RPC idempotency pattern (B1 §158) is the model.
 
 | # | Route | Method | Owner service (B1) | Summary |
 |---|---|---|---|---|
-| R1 | `/bootstrap` | GET | conversationEngine + sessionHandler + capabilityManifest | first-contact handshake |
+| R1 | `/bootstrap` | GET | conversationEngine + sessionHandler + capabilityManifest | first-contact handshake (side-effect-free GET; device registration moved to POST /devices) |
 | R2 | `/capabilities` | GET | capabilityManifest | capability manifest |
 | R3 | `/expression` | GET/PUT | memory/events + memory_bank | expression state |
 | R4 | `/interaction-events` | GET/POST | relay_commands + conversation messages | event-sourced interactions |
@@ -197,7 +226,7 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 | R6 | `/journal` | GET/POST/PUT/DELETE | memory/episodic + memory_bank | journal entries |
 | R7 | `/evolution` | GET | (UNMAPPED — proposed additive) | evolution records |
 | R8 | `/chat` | POST | conversations + conversationEngine | chat |
-| R9 | `/devices` | GET/POST/PUT/DELETE | sync/devices + deviceSync (non-authoritative) | device management |
+| R9 | `/devices` | GET/POST/PUT/DELETE | sync/devices + deviceSync (non-authoritative) | device management; POST is the dedicated device-registration mutation (idempotency-keyed), never part of GET /bootstrap |
 | R10 | `/world-model` | GET | world-model + DeltaEngine | world model inspection |
 | R11 | `/tools` | GET | agenticToolSet + ucol_tool_registry | authorized tool catalog |
 | R12 | `/compute` | GET/POST | accountCompute + app/api/account/compute | compute allocation |
@@ -210,17 +239,18 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 ### Route detail
 
 #### R1 GET /bootstrap
-- **Request schema:** query `{ include_manifest?: boolean, include_entitlements?: boolean, register_device?: boolean }`
-- **Response schema:** WeaverBootstrapV1
+- **Request schema:** query `{ include_manifest?: boolean, include_entitlements?: boolean }` — no `register_device` parameter; device registration is not a bootstrap concern.
+- **Response schema:** WeaverBootstrapV1 (identity, manifest, entitlements, sync_cursor, session_ttl_seconds, expires_at). `sync_cursor` is returned read-only; GET never advances or writes it.
+- **Side effects:** none. GET is side-effect-safe and idempotent; it triggers no device registration, no cursor mutation, no replay, no snapshot write.
 - **Error codes:** 401 unauthenticated; 403 if organizational scope requested without workspace access; 429 rate limited; 503 if manifest build fails
 - **Authentication:** Clerk session required (`requireAuth`)
 - **Scope resolution:** user-scoped by default; `workspace_id` query + `requireWorkspacePermission` for organizational
 - **Permission checks:** none for personal; workspace RBAC read for organizational
-- **Idempotency:** safe (GET); client may supply `Idempotency-Key` for device registration side effect
+- **Idempotency:** safe (GET); no mutation endpoint; idempotency keys apply only to mutation endpoints (POST/PUT/DELETE), never to GET /bootstrap
 - **Versioning:** `Accept: application/vnd.lattice.weaver.v1+json`; `X-Weaver-Version: 1`
 - **Rate limits:** `limitApiEndpoint` per user + IP (existing pattern, B1 §46)
-- **Backend delegation:** `lib/ucol/sessionHandler.ts` (session), `lib/agents/core/capabilityManifest.ts` (manifest), `lib/credits.ts` (entitlements)
-- **Acceptance criteria:** returns identity + manifest + entitlements + sync cursor in a single round trip; no credentials in response
+- **Backend delegation:** `lib/ucol/sessionHandler.ts` (session), `lib/agents/core/capabilityManifest.ts` (manifest), `lib/credits.ts` (entitlements) — all B1-IMPLEMENTED
+- **Acceptance criteria:** returns identity + manifest + entitlements + sync cursor in a single round trip; no credentials in response; zero server-side state change on repeated GET
 
 #### R2 GET /capabilities
 - **Request schema:** query `{ workspace_id?: string }`
@@ -314,17 +344,20 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 - **Acceptance criteria:** manifest and context bundle cannot drift (B1 §72); credit cost telemetry via UDIF (B1 §74); deduction enforcement gap G5 noted — gateway surfaces cost but does not deduct (B1 constraint: no duplication)
 
 #### R9 GET/POST/PUT/DELETE /devices
-- **Request schema:** GET list; POST body MuseDeviceIdentityV1; PUT/PATCH partial; DELETE `{ device_id }`
-- **Response schema:** MuseDeviceIdentityV1 or list
-- **Error codes:** 401; 403; 404; 409; 429; 501 (deviceSync not authoritative — G2)
+- **Request schema:** GET list; POST body `{ device_type, location_id?, device_name? }` + `Idempotency-Key` (dedicated device-registration mutation, separate from GET /bootstrap); PUT/PATCH partial `{ device_id }`; DELETE `{ device_id }` + `If-Match`
+- **Response schema:** MuseDeviceIdentityV1 or list; POST returns server-issued `device_id` (server-authoritative, opaque, not derivable from serial/MAC/user identity)
+- **Side effects:** POST registers a device (mutation); GET lists read-only, no registration. Device registration is never triggered by GET /bootstrap.
+- **Error codes:** 401; 403; 404; 409 (duplicate idempotency key or device conflict); 429; 501 (deviceSync not authoritative — G2; persistence gap)
 - **Authentication:** Clerk required
 - **Scope resolution:** device ownership (user_id)
-- **Permission checks:** device ownership required for write
-- **Idempotency:** POST idempotency key
+- **Permission checks:** device ownership required for write/revoke; workspace admin may revoke org-located devices
+- **Idempotency:** POST idempotency key dedupes registration at the device level; replayed POST with same key returns the existing device without side effect
+- **Revocation:** DELETE marks `status='revoked'` + `revoked_at` (row retained for audit, consistent with G4 revocation-by-row-deletion pattern evaluated uncached on every request); revoked device rejected on next Relay exchange/poll/observe; no cached revocation state
+- **Sync cursor:** device re-registration re-syncs from the server-authoritative `sync_cursor`; cursor is advanced only by mutation, never by GET
 - **Versioning:** v1
 - **Rate limits:** standard
 - **Backend delegation:** `app/api/sync/devices/route.ts` surface exists (B1 §30) but `lib/deviceSync.ts` is in-memory per-process, not authoritative, writes nothing to relay tables (B1 §138–142, G2). Proposed route delegates to relay tables (`relay_commands`/`relay_sessions`) as the persistent target once deviceSync is made authoritative.
-- **Acceptance criteria:** device list accurate across reconnects; registration survives cold start only if backed by persistent relay tables (currently NOT — gap documented)
+- **Acceptance criteria:** registration survives cold start only if backed by persistent relay tables (currently NOT — gap documented); duplicate idempotency key returns existing device without side effect; revoked device cannot re-enroll until re-bound by authorized owner
 
 #### R10 GET /world-model
 - **Request schema:** query `{ entity_id?, trust_tier?, since_revision }`
@@ -432,7 +465,7 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 
 ---
 
-## 3. Cross-cutting client/server behavior
+## 4. Cross-cutting client/server behavior
 
 **Optimistic client behavior:** clients may optimistic-update expression, journal, device, and task state locally, tagged with a client revision; server responds with authoritative revision; mismatch triggers reconcile (re-fetch + merge). Applies to R3, R6, R9, R13.
 
@@ -456,15 +489,24 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 
 **Personal vs organizational state isolation:** personal state = user_id-scoped (Clerk); organizational = workspace_id-scoped + `getWorkspaceAccess` RBAC; `listAccessibleWorkspaces` deduplicates owned vs shared (B1 §149); no default-workspace creation; cross-scope leaks prevented by per-route ownership checks.
 
+**Server-authoritative sync semantics (WEX-R06):**
+- **sync cursor:** opaque server-authoritative revision returned by GET /bootstrap and advanced only by mutation endpoints (POST/PUT/DELETE). Never advanced, written, or replay-triggered by GET. Client presents `cursor`/`since_revision` on reconnect to resume delta sync; server validates and assigns authoritative cursor at write.
+- **revision:** every aggregate carries an opaque server-assigned `revision`; writes require `If-Match`; stale revision → 409; server never accepts client-generated revisions. Revision is per aggregate root, monotonic.
+- **replay:** on reconnect, client replays queued writes in revision order from `since_revision`; server dedupes by idempotency key and assigns authoritative revision; replay is a client-initiated read path, not a GET-triggered mutation.
+- **idempotency:** idempotency keys required on all mutation endpoints (POST/PUT/DELETE); deduped at aggregate level (mirrors `spend_credits` RPC idempotency pattern, B1 §158); idempotency keys are never honored or acted upon on GET.
+- **revocation:** device revocation (R9 DELETE) and workspace membership revocation (row deletion in `organization_members`, B1 §147) are server-authoritative, uncached, effective on next check; no cached revocation state to invalidate. Revocation is never triggered by GET.
+- **snapshot-recovery:** clients recover state by re-fetching GET /bootstrap (identity, manifest, entitlements, sync_cursor) plus delta sync from `sync_cursor`; snapshot is server-authoritative and captured only via GET read; no snapshot write is triggered by GET.
+- **GET purity rule:** sync cursor, revision, replay, idempotency, revocation, and snapshot-recovery are all server-authoritative and none is triggered by a GET.
+
 ---
 
-## 4. Explicit non-implementation statement
+## 5. Explicit non-implementation statement
 
-All routes, contracts, and behaviors in this document are **proposed and not implemented**. No source file in `/Users/jjem/Projects/ai-saas` was created, modified, or deleted. No route under `/api/weaver/v1/` exists or is wired. No runtime endpoint was added. No credentials, flags, migrations, or deployments were touched. This document is the sole artifact and lives in scratch only.
+All routes, contracts, and behaviors in this document are **proposed and not implemented**. No source file in `/Users/jjem/Projects/ai-saas` was created, modified, or deleted. No route under `/api/weaver/v1/` exists or is wired. No runtime endpoint was added. No credentials, flags, migrations, or deployments were touched. This document is the sole artifact; it lives in `docs/architecture/weaver-experience/API_CONTRACTS.md` (docs-only, read-only on production source).
 
 ---
 
-## 5. Findings
+## 6. Findings
 
 **Findings closed (by analysis, not execution):**
 - F1: Gateway can delegate every mapped route to an existing B1-authoritative service (manifest, relay, conversationEngine, credits, world-model, accountCompute, durableEngine, workspaceAccess). CLOSED — delegation targets named per route above.
@@ -490,5 +532,9 @@ All routes, contracts, and behaviors in this document are **proposed and not imp
 
 **Final disposition:** PASS (design specification complete; all constraints honored; no source writes; no implementation claimed)
 
-## Consolidation — re-attestation @ dcbf122f
+## Consolidation — re-attestation @ dcbf122f (B3_CORRECT)
 Drift risk: none. All 17 /api/weaver/v1 routes delegate to B1-authoritative services; 41/41 delegation targets verified PRESENT at dcbf122f. The only delegation target touched by the 8-path delta is capabilityManifest.ts (additive only — no capability-id, status, or catalog change). No route delegates to a removed or changed path without annotation; Muse/Muse-mobile surface is not advertised (manifest stays web|trigger-worker). UNMAPPED entries (/evolution, /tasks, persistent /devices) carried forward as documented gaps.
+
+**B3_CORRECT corrections applied:**
+- WEX-R01: added Section 2 "Canonical route registry" listing all 17 routes across the 11 contracts, each mapped to its B1-identified authoritative backend service with service classification (IMPLEMENTED / PARTIALLY_IMPLEMENTED / PROPOSED) and surface (existing vs proposed new); no route claims implementation unless B1 classifies its backend service as IMPLEMENTED; gateway-layer authority enforcement (G1–G7) stated as proposed, not implemented.
+- WEX-R06: GET /bootstrap specified side-effect-free (no `register_device` parameter, `device_id` removed from response, `sync_cursor` returned read-only, zero state change on repeated GET); device registration defined as a dedicated idempotency-keyed POST mutation on /devices, separate from GET bootstrap; sync cursor / revision / replay / idempotency / revocation / snapshot-recovery specified as server-authoritative, none triggered by GET.

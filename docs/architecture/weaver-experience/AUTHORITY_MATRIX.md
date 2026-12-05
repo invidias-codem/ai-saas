@@ -74,7 +74,7 @@ Every tier is subject to G1–G4 and G6–G7 identically; only G5 (commercial en
 3. **No raw provider/service-role credentials in clients.** SUPABASE_SERVICE_ROLE_KEY and provider secret keys never ship to the browser/Electron client; relay exchange returns only user-scoped session tokens (access_token/refresh_token) to the authenticated device.
 4. **No unauthorized organizational memory access.** Memory reads require workspace/org permission (G4); all new content enters the World Model as UNVERIFIED; AXIOM-tier content is immutable and never written by the LLM layer; no cross-org memory leakage.
 5. **No cross-tenant device/task access.** Relay device binding is (user_id, device_id); poll/result are scoped to both; observe and exchange must verify device ownership on conflict (baseline gap — see THREAT_MODEL T-01/T-02).
-6. **No agent self-approval.** Commands with side effects require `requires_approval = true` and an independent human/organizational approver; the Relay trigger baseline's hardcoded `requires_approval: false` is a violation pending remediation (THREAT_MODEL T-03).
+6. **No agent self-approval / no client-authoritative approval.** `requires_approval` is derived exclusively from trusted server policy (G4 workspace permissions + G5 entitlement + this authority matrix), never from client-supplied flags. The client receives only the allow/deny outcome; it never supplies an approval decision the server trusts. Commands with side effects require `requires_approval = true` and an independent human/organizational approver; the Relay trigger baseline's hardcoded `requires_approval: false` is a violation pending remediation (THREAT_MODEL T-03).
 7. **No bypass of existing Decision Plane protections.** Intelligence proposes; deterministic policy grants authority; no engine, agent, or workflow can self-approve, select its own trusted evaluator, or auto-promote on replay scores.
 8. **No duplicate billing/credit ledger.** One credit ledger (supporter_credits + credit_transactions), atomic spend via `spend_credits` RPC, idempotency keys on every spend (BILLING.md). No second ledger or off-ledger credit.
 9. **No automatic neural training authorization.** Training/fine-tuning on user or organizational memory requires explicit, per-entity, revocable consent; no tier auto-grants training authorization; consent is tier-independent.
@@ -108,6 +108,27 @@ Every gate decision emits a Decision Event (planeSchemaVersion, consumer, engine
 - G5: tier table above — the only gate that differs by tier.
 - G6: runtime adapter resolution — all tiers requiring execution (Agent Pro, Business).
 - G7: token budget + credit ledger — all tiers; enterprise soft-warn only.
+
+## 8. Negative authorization tests — must fail
+
+The following cases must all be denied server-side; none may be influenced by client-supplied `requires_approval` or any other client flag:
+
+- Client sends `requires_approval=false` on a side-effecting command → server must still require approval (granted only via G4 + G5 server policy); request denied unless independently approved.
+- Unauthenticated request → 401 (G3 failure).
+- Insufficient workspace permission → 403 (G4 failure).
+- Unentitled tier for the capability class → 402/403 (G5 failure).
+- Agent self-approval attempt (agent sets or claims `requires_approval=false`) → denied; no agent self-approval (rule 6).
+
+Every failure is logged server-side with gate ID; the client receives only a non-disclosing allow/deny outcome.
+
+## 9. Existing vs proposed authority enforcement (design vs implemented)
+
+| Item | Status | Basis |
+|------|--------|-------|
+| `RelayGateway.queueCommand` defaults `requires_approval=true` | Existing server path | Server-side default in the Relay gateway; applies approval gating server-side. |
+| Trigger route routes through `queueCommand` with approval gating | Design only — not implemented | The trigger baseline hardcodes `requires_approval: false` and bypasses `queueCommand` (THREAT_MODEL T-03). Routing the trigger through `queueCommand` with server-side approval gating is proposed authority enforcement, not yet implemented code. |
+
+No source writes accompany this document; enforcement remains pending an implementation work package.
 
 ## Consolidation — re-attestation @ dcbf122f
 Drift risk: none. All seven gate enforcement points (requireAuth, workspaceAccess, requirePlan, budgetGuard, resolveRuntime, relay gateway, capability-registry contract) verified PRESENT at dcbf122f. The 8-path delta narrows authorization (owner-only grants/resume, RBAC-gated workspace reads, PayPal signature verification fail-closed, Telegram autonomous-command removal) — stricter than, and consistent with, gates G1–G7. Commercial tiers (Free / Premium / Agent Pro / Business) unchanged; G5 remains the only tier-differing gate. No authority rule references a removed/changed route without annotation.

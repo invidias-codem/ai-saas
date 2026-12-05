@@ -1,12 +1,12 @@
 # EXPRESSION_PROTOCOL.md — Lattice OS Weaver: Shared Expression Protocol & Cross-Platform Design Continuity
 
-**Work package:** B6 (read-only design work — NO source writes, NO production changes, NO commits)  
-**Status:** DESIGN PROPOSAL ONLY. Proposed design is not an implemented feature. No source file in `/Users/jjem/Projects/ai-saas` was created, modified, or deleted. No runtime endpoint exists as a result of this document.  
-**Artifact location:** scratch only — `/Users/jjem/.hermes/cache/scratch/EXPRESSION_PROTOCOL.md` (never production source)  
-**Repository:** `/Users/jjem/Projects/ai-saas`  
-**Branch inspected:** `blacksmith-migration-9197282` (checkout HEAD `d3538784d32933588379d1e6c1661e848964cdf2`, 3 commits ahead of local main)  
-**Baseline (origin/main):** `dcbf122f18292775c343064d1ac90d4dcee014db` — remote main HEAD verified; local main `80c49ad6c6c01f6f665b839695b6f26135041a54` is an ancestor; `app/mineral-copper.css` unchanged at dcbf122f (token baseline re-attested), drift risk: none  
-**Evidence consumed:** BACKEND_SOURCE_INVENTORY.md (B1, commit-pinned @ d3538784), COMPONENT_BACKEND_MAP.md (B2), API_CONTRACTS.md (B3), AUTHORITY_MATRIX.md + THREAT_MODEL.md (B4), MUSE_DEVICE_PROTOCOL.md (B5 context). All read-only.
+**Work package:** B6_CORRECT (WEX-R02 correction; docs-only edit — NO source writes, NO production changes, NO commits)
+**Status:** DESIGN PROPOSAL + WEX-R02 CORRECTION. Proposed design is not an implemented feature. No source file outside `docs/` was created, modified, or deleted; no production source write was made. No runtime endpoint exists as a result of this document.
+**Artifact location:** `/Users/jjem/Projects/ai-saas/docs/architecture/weaver-experience/EXPRESSION_PROTOCOL.md` (docs/ tree; production source code untouched)
+**Repository:** `/Users/jjem/Projects/ai-saas`
+**Branch inspected:** `documentation/wvr-par-01-reconciliation` (checkout HEAD `6dea4de048a3276381efed7640e8f5b857f9ad28`)
+**Baseline (origin/main):** `dcbf122f18292775c343064d1ac90d4dcee014db` — baseline attested at prior consolidation; `app/mineral-copper.css` token baseline re-attested against this checkout (five tokens present, §1). origin/main not re-fetched this session; drift claim rests on prior attestation.
+**Evidence consumed:** BACKEND_SOURCE_INVENTORY.md (B1), COMPONENT_BACKEND_MAP.md (B2), API_CONTRACTS.md (B3 — WeaverExpressionStateV1, route R3 GET/PUT /expression), AUTHORITY_MATRIX.md + THREAT_MODEL.md (B4), MUSE_DEVICE_PROTOCOL.md (B5 context). All read-only.
 
 ---
 
@@ -84,15 +84,28 @@ Continuity rule: a token's semantic role is identical across platforms (e.g., ve
 
 **Pulse definition.** The pulse is the user-visible visualization of the Weaver agent's computational and interaction state — what the system is doing right now (idle, observing, reasoning, executing, …). It is an expression primitive owned by the client, grounded in server-authoritative state where available.
 
-**Pulse is NOT.** Not a biological heartbeat. Not evidence of consciousness, sentience, or internal experience. Not neural telemetry. No pulse state implies, measures, or simulates any biological or mental process. Any client animation of the pulse is a state visualization bound to an event source (§4), never an independent signal.
+**Pulse is NOT.** Not a biological heartbeat. Not mood or affect. Not evidence of consciousness, sentience, or internal experience. Not neural telemetry. No biometric signal of any kind. No pulse state implies, measures, or simulates any biological or mental process. Any client animation of the pulse is a state visualization bound to an event source (§4), never an independent signal.
 
-States and transitions are client-side expressions of server state; the server is authoritative, the client expresses. Local-only pulses (offline draft, optimistic UI) are clearly distinguished from verified states (§4–§5).
+States and transitions are client-side expressions of server state; the server is authoritative, the client expresses. Local-only pulses (offline draft, optimistic UI) are clearly distinguished from verified states (§4–§5). See §3.1 (WEX-R02) for the authority split between server expression state and client gestures/feedback/local animations.
+
+---
+
+## 3.1 WEX-R02 — server-authoritative expression state vs client gestures, feedback, local animations
+
+**Authority split.** Server-authoritative expression state is the only authoritative record of a user's expression. It is the WeaverExpressionStateV1 aggregate (B3, route R3 GET/PUT /expression): `expression_id`, `kind`, `content`, `revision`, `created_at`/`updated_at` (plus `user_id`, `workspace_id`, `metadata`). The server is the source of truth; optimistic concurrency is enforced with `If-Match: revision` and a `409` revision conflict forces client re-fetch + merge (API_CONTRACTS §R3). No client path mutates this record.
+
+**Client gestures, feedback, local animations — client-side only.** Gestures (tap, click, voice or gesture input), feedback (haptics, toasts, status text), and local animations (pulse frames, transitions) execute in the client process only. They:
+- never mutate server-authoritative expression state and never create, amend, or delete WeaverExpressionStateV1 rows;
+- map to events (WeaverInteractionEventV1 via R4 /interaction-events, or relay commands for side-effect actions), not to pulse semantics;
+- are written only through server-authoritative revision control; stale client expression writes receive `409`.
+
+**Pulse under WEX-R02.** The pulse visualizes computational/interaction state (§3) and is bound to an event source; client pulse animation expresses server state, never invents it. The pulse is not mood, not a biological heartbeat, not neural/biometric/consciousness telemetry, and not evidence of consciousness (Genesis pulse-first principle). Local-only pulses (offline draft, optimistic UI) are tagged pending reconciliation (§5) and are never represented as verified server state.
 
 ---
 
 ## 4. Expression states — definition, event source, state class
 
-Ten states. Each maps to an authoritative event source where one exists in B1–B4; gaps are documented as gaps, not simulated to look verified.
+Ten states. Each maps to an authoritative event source where one exists in B1–B4; gaps are documented as gaps, not simulated to look verified. Client gestures, feedback, and local animations map to events (§3.1), not to pulse semantics, and never alter server-authoritative expression state.
 
 | # | State | Meaning | Authoritative event source | State class |
 |---|-------|---------|---------------------------|-------------|
@@ -124,7 +137,7 @@ Ten states. Each maps to an authoritative event source where one exists in B1–
 | Local | Single-process client state, dies with process/cold start | `deviceSync` in-memory `Map<deviceId, SyncSession>` (B1 §141) | Non-authoritative (G2) |
 | Verified | Server-authoritative, event-sourced or table-backed | `relay_commands` status transitions, `wm_events`, capability manifest `connected_verified` | Server is source of truth |
 
-**No neural telemetry.** The Delta Engine audits textual claims against the World Model graph (verdicts CONFIRMED/SUPPORTED/UNVERIFIED/CONTRADICTED/MISATTRIBUTED/OUTDATED, delta_score 0.0–1.0). It ingests no sensors, predicts no physical state, and has no actuation authority (THREAT_MODEL §3, T-11). This protocol never presents Delta Engine output, pulse state, or expression state as neural, biometric, consciousness, or sensory-grounded telemetry. "Eyes" and "voice" (§9) are capability-dependent UI expressions, not sensor readings.
+**No neural telemetry.** The Delta Engine audits textual claims against the World Model graph (verdicts CONFIRMED/SUPPORTED/UNVERIFIED/CONTRADICTED/MISATTRIBUTED/OUTDATED, delta_score 0.0–1.0). It ingests no sensors, predicts no physical state, and has no actuation authority (THREAT_MODEL §3, T-11). This protocol never presents Delta Engine output, pulse state, or expression state as neural, biometric, consciousness, or sensory-grounded telemetry. "Eyes" and "voice" (§9) are capability-dependent UI expressions, not sensor readings. The §3.1 authority split (WEX-R02) adds no telemetry of any kind.
 
 ---
 
@@ -188,16 +201,17 @@ Milestones `vision_development` / `voice_development` correspond to B2 WE-09 / W
 - RF3: evolution/tasks data stores UNMAPPED (B2 WE-09/WE-10, AP-10) — no server state identified.
 - RF4: chat-time credit deduction not observed (B1 G5) — expression protocol surfaces credit cost telemetry (UDIF) but introduces no deduction.
 - Token naming discrepancy: Copper #CD7A53 carried as `--lattice-action`, no `--lattice-copper` property (read-only, documented §1).
+- RF6: WEX-R02 authority split (client gestures/feedback/animations cannot mutate server expression state) is documented by contract (R3/R4 optimistic concurrency, 409 merge) but not runtime-verified in this read-only docs pass.
 
 ---
 
 ## 12. Explicit non-implementation statement
 
-All states, mappings, token contracts, routes, routes delegation, and behaviors in this document are **proposed and not implemented**. No source file in `/Users/jjem/Projects/ai-saas` was created, modified, or deleted. No runtime endpoint, token file, or native asset was added. No commit was made. This document is the sole artifact and lives in scratch only.
+All states, mappings, token contracts, routes, routes delegation, and behaviors in this document are **proposed and not implemented**. No source file outside `docs/` was created, modified, or deleted; production source and `app/mineral-copper.css` are untouched. No runtime endpoint, token file, or native asset was added. No neural, biometric, or consciousness telemetry is claimed, simulated, or implemented. No commit was made. This document is the sole artifact; it lives in the docs/ tree and production source is untouched.
 
 ---
 
 **End of EXPRESSION_PROTOCOL.md.**
 
 ## Consolidation — re-attestation @ dcbf122f
-Drift risk: none. All expression-state event sources (§4 table) verified PRESENT at dcbf122f; token baseline app/mineral-copper.css unchanged at dcbf122f (five tokens confirmed present). No pulse/state semantics depend on the 8 changed paths. Gaps RF1–RF4 unchanged (deviceSync G2 non-authoritative, durableEngine G4 manual DDL, UNMAPPED evolution/tasks stores, G5 chat-time credit deduction not observed).
+Drift risk: none. All expression-state event sources (§4 table) verified PRESENT at dcbf122f; token baseline app/mineral-copper.css unchanged at dcbf122f (five tokens confirmed present). No pulse/state semantics depend on the 8 changed paths. Open findings RF1–RF6 (§11); RF6 is new in this WEX-R02 correction (authority split documented by contract, not runtime-verified).
