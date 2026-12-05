@@ -1,0 +1,233 @@
+# MUSE_DEVICE_PROTOCOL.md — Muse Tabletop Device & Sensory-Event Protocol (Lattice OS)
+
+**Work package:** B5 — read-only design artifact
+**Status:** PROPOSED design only. Not implemented. No firmware, no hardware, no source writes, no live sensor collection, no production changes.
+**Repository:** /Users/jjem/Projects/ai-saas
+**Branch inspected:** blacksmith-migration-9197282 (checkout HEAD d3538784d32933588379d1e6c1661e848964cdf2)
+**Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor; Muse protocol re-attested against dcbf122f Relay endpoints (all six present), drift risk: none
+**Consumed inputs:** BACKEND_SOURCE_INVENTORY.md (B1), AUTHORITY_MATRIX.md + THREAT_MODEL.md (B4)
+**Relay baseline inspected (read-only):** /api/relay/exchange, observe, poll, result, intent, trigger
+**Evidence artifact location:** /Users/jjem/.hermes/cache/scratch/MUSE_DEVICE_PROTOCOL.md (scratch; deliberately NOT written into /Users/jjem/Projects/ai-saas source tree)
+
+---
+
+## 1. Scope and non-goals
+
+**In scope:** device enrollment model, unique device credentials, device-to-owner binding, workspace/location binding, credential rotation, device revocation, signed observation envelopes, replay protection, bounded offline buffering, command authorization, firmware trust model, sensor permissions, secure reconnect, sensory capability categories, observed/inferred/predicted information strata, the governed Muse→Relay→World Model→Delta Engine→Decision Plane→Engram→Weaver pipeline, location-specific isolation, and the training boundary.
+
+**Non-goals (explicitly out of this cycle):** firmware implementation, hardware selection/purchase, live sensor data collection, source-code changes to /Users/jjem/Projects/ai-saas, database migrations, production deployment, neural training on sensory data, automatic cross-location memory fusion.
+
+This document is a design baseline for a follow-up implementation work package. Baseline gaps it relies on (T-01/T-02/T-03/T-10) remain open findings in THREAT_MODEL.md and are design mitigations here, not fixes.
+
+---
+
+## 2. Authority and threat context carried forward (B4)
+
+Lattice OS governing principle: probabilistic intelligence PROPOSES, deterministic policy GRANTS AUTHORITY, validated execution PERFORMS, evidence RECORDS. Muse observations enter as UNVERIFIED World Model content; nothing about a Muse observation grants authority by itself.
+
+Seven gates (G1–G7) from AUTHORITY_MATRIX.md apply unchanged to every Muse code path: device qualification, hardware availability (device registered/online/not revoked; Relay session bound to user+device pair), user permissions (Clerk), workspace permissions (accepted membership), commercial entitlement, runtime availability, resource/budget limits. Any gate fails → denied, non-disclosing message, server-side audit log.
+
+Threat register carried forward and addressed by this design:
+- **T-01** Device-ID collision/hijack at exchange (`onConflict: 'device_id'` without user ownership check) → device-to-owner binding + ownership-verified exchange.
+- **T-02** Observation injection at observe (no device-ownership check) → signed envelopes + ownership-verified ingestion.
+- **T-03** Agent self-approval (trigger hardcodes `requires_approval: false`) → command authorization via queueCommand default `requires_approval: true`; trigger route removed from the side-effect path.
+- **T-10** Automatic neural training authorization → explicit per-entity revocable consent; no sensory data to training this cycle.
+- **T-11** Delta Engine mistaken for a sensory prediction engine → documented boundary: Delta Engine audits textual claims only; never gates Muse actuation.
+
+Baseline schema gap: exchange route writes `relay_devices`, but no `relay_devices` migration exists in inspected relay migrations (20260517081022 … 20260517135236). This design adds a `muse_devices` registry table as a prerequisite.
+
+---
+
+## 3. Device model and enrollment
+
+### 3.1 Unique device identity
+- Every Muse device is assigned a `device_id` (UUIDv4) generated at enrollment, plus a device-scoped ed25519 key pair (device credential). The private key is generated and stored inside the device's secure element/TPM-equivalent and never exported; the public key is registered at enrollment. Design intent only — no secure-element implementation exists in this repo; a software-only fallback is out of scope for this design cycle.
+- `device_id` is opaque and random; it is not derived from serial numbers, MAC addresses, or user identity, so it cannot be guessed or correlated across owners.
+
+### 3.2 Device-to-owner binding
+- Enrollment requires an authenticated Clerk session (`requireAuth`, G3). The device presents its public key and signs an enrollment challenge. The server verifies the signature, then inserts one row into `muse_devices(device_id PK, user_id FK auth.users, location_id, public_key, status, registered_at, last_seen_at, revoked_at, credential_generation)`.
+- Exchange (`/api/relay/exchange`) is modified so the `device_id` upsert rejects any conflict where the existing row's `user_id != authenticated user_id` — binding a session to the `(user_id, device_id)` pair and closing T-01. A device can be bound to exactly one owner; re-enrollment under another owner requires explicit revocation + re-enrollment by that owner.
+
+### 3.3 Workspace / location binding
+- Each Muse device is bound to exactly one `location_id` (user-defined location context, e.g. "home", "org-acme") at enrollment. `location_id` is stored on the device row and stamped on every observation envelope. Locations are isolation domains: observations from location A are never merged into location B's World Model projection by the protocol.
+- A user may own multiple Muse devices across multiple locations (home Muse, office Muse). The protocol treats each `(user_id, location_id, device_id)` tuple as a separate observation stream. Correlation between locations requires an explicit user-initiated action (never automatic).
+
+### 3.4 Enrollment flow
+1. Device generates key pair, displays enrollment code; user authenticates via Clerk in the Lattice companion app and approves binding.
+2. Companion app calls `/api/relay/exchange` with Clerk auth code + `device_id`, `device_name`, `platform`, `location_id`, device public key, and a signature over the enrollment challenge.
+3. Server verifies Clerk session, verifies device signature, checks `muse_devices` ownership on conflict, inserts/updates the device row bound to `(user_id, location_id)`, issues a short-lived device session token + refresh token (user-scoped only; never service-role credentials — T-05 preserved).
+4. Device stores tokens in secure storage; all subsequent Relay calls present the device session token.
+
+---
+
+## 4. Credential rotation
+
+- Device credentials rotate on: (a) user-initiated revocation/re-enrollment, (b) suspected compromise, (c) scheduled rotation interval (design parameter, e.g. 90 days).
+- Rotation increments `credential_generation` on `muse_devices`, issues a new device public key registration, invalidates all tokens issued under the previous generation, and requires the device to re-sign the next observation envelope with the new key. Relay rejects envelopes signed with a key whose `credential_generation` is stale (rejects with non-disclosing 401-equivalent).
+- Refresh tokens are single-use with reuse detection; refresh-token family tree reset on rotation (consistent with T-05 mitigation: short-lived tokens, rotation, reuse detection).
+
+---
+
+## 5. Device revocation
+
+- Revocation is per-device: owner (or workspace admin for org-located devices) marks `muse_devices.status = 'revoked'` + `revoked_at`; row deletion is not used so the revocation event is audit-preserved (consistent with G4 revocation semantics).
+- G2 hardware-availability check: Relay exchange/poll/observe reject any request from a revoked device; the revocation check is uncached and evaluated on every request (no cached revocation state).
+- Revoked device's observation stream stops immediately; pending commands for the device are marked `cancelled`; the device cannot re-enroll until re-bound by an authorized owner.
+- Revocation events are emitted to the Decision Event stream (audit-logged; Business tier org audit log).
+
+---
+
+## 6. Signed observation envelopes
+
+Every Muse observation is transmitted as a signed envelope:
+
+```
+{
+  envelope_version: 1,
+  device_id, location_id, user_id,
+  capability: "touch"|"gesture"|...|"speech_output",
+  observed_at: ISO-8601 UTC,
+  seq: <monotonic per-device uint64>,
+  nonce: <random 128-bit>,
+  payload_hash: sha256(canonical payload),
+  payload: { ... capability-specific observation ... },
+  sig: ed25519(device_private_key, canonical(envelope minus sig))
+}
+```
+
+- Relay ingestion verifies: device session valid, device not revoked, device bound to the authenticated user, `location_id` matches the device's registered location, signature verifies against the registered public key at the current `credential_generation`. Unsigned or invalid signatures are rejected before any observation is written (closes T-02).
+- Observation payload schema is capability-typed; arbitrary free-form sensor blobs are not accepted.
+- `observed_at` is device clock time; server records `received_at` independently. Skew tolerance is a narrow window (design parameter); envelopes outside the window are rejected (replay/freshness).
+
+---
+
+## 7. Replay protection
+
+- Per-device monotonic `seq`; Relay tracks the highest accepted `seq` per device and rejects envelopes with `seq <= highest_seen` (within a bounded lookback window to survive reorder).
+- `nonce` is stored briefly (short TTL cache) to reject identical envelope resubmission within the window.
+- Idempotency key on command results (result endpoint) mirrors the existing credit-ledger idempotency pattern (BILLING.md) so retried command results cannot double-apply.
+
+---
+
+## 8. Bounded offline buffering
+
+- When offline, the device buffers signed envelopes in a ring buffer with two hard bounds: maximum entry count (design parameter) and maximum age (design parameter, e.g. 24h). On overflow, oldest entries are discarded (FIFO); the device records a `buffer_overflow` event locally but never silently drops specific high-integrity categories — those categories instead require online capture (design decision point).
+- Raw ambient audio/video is never buffered by default (retention disabled by default — §10). Buffered envelopes are encrypted at rest on the device using a device-local key.
+- On reconnect, buffered envelopes flush in `seq` order through the signed-envelope path; server-side replay protection reorders safely. Partial flush on connection loss resumes from the last acknowledged `seq`.
+
+---
+
+## 9. Command authorization
+
+- All device-directed commands flow through `RelayGateway.queueCommand`, which defaults `requires_approval = true` (server baseline already correct; the trigger/route.ts bypass `requires_approval: false` is removed — closes T-03).
+- Side-effect commands (write_file, run_script, open_app, calendar_create, take_screenshot, ...) require `requires_approval = true` and an independent human/organizational approver before dispatch (no agent self-approval — G4 rule). Read-only safe actions (`read_file`, `list_directory`, `get_system_info`, `echo`) remain in `SAFE_WITHOUT_APPROVAL_ACTIONS`.
+- Commands are scoped to `(user_id, device_id)` (poll/result already correct). The device polls only its own command queue; a device cannot observe or claim another device's commands.
+- Every command issuance, approval, rejection, and result is a Decision Event (audit-logged).
+
+---
+
+## 10. Firmware trust (model, not implementation)
+
+- Firmware updates are distributed as signed manifests (ed25519 over manifest hash; hash covers signed firmware image). The device verifies the manifest signature against a vendor root of trust before installing; installation requires the device to be enrolled and online; rollback is prevented by monotonic firmware version checks.
+- The device reports `firmware_version` at enrollment and on each observe envelope; stale-firmware devices can be quarantined (status `quarantined`) by G2 hardware availability.
+- No firmware build, signing infrastructure, or update client exists in this repo; this section is a trust model only.
+
+---
+
+## 11. Sensor permissions
+
+### 11.1 Capability categories
+
+| Category | Modality | Example observations | Default consent | Raw retention default |
+|---|---|---|---|---|
+| Touch | contact/pressure on tabletop surface | tap, long-press, swipe, object placement | Required (per-episode) | No raw storage |
+| Gesture | hand/body gesture in view | wave, point, pinch-to-zoom | Required | No raw storage |
+| Proximity | presence/distance sensing | user approached, user left | Required (implicit presence) | Binary presence events only |
+| Movement | acceleration/orientation of device | device moved, tilted | Required | Aggregated deltas only |
+| Ambient light | illuminance | room lux level | Required | Aggregated samples only |
+| Temperature | ambient temperature | °C reading | Required | Aggregated samples only |
+| Humidity | relative humidity | %RH reading | Required | Aggregated samples only |
+| Audio | ambient sound | raw audio, speech segments | **Required; raw disabled by default** | Never by default |
+| Vision | camera imagery | frames, object detection | **Required; raw disabled by default** | Never by default |
+| Speech output | TTS to device speaker | spoken response to user | Required (output) | Utterance text may be logged; audio not retained |
+
+- **Observation permissions before capture:** each capability is a separately gated permission on the device row (`muse_devices_sensor_consents` or equivalent consent flags). Capture of any category requires its consent flag to be `granted` at capture time. Consent can be revoked per-capability per-device; revoked sensors stop producing observations on the next check (matches AUTHORITY_MATRIX §5 "Sensor revocation").
+- **Raw ambient audio/video retention disabled by default:** Audio and Vision capabilities never store raw samples/frames unless the user explicitly enables raw retention for a bounded purpose; the protocol default stores only derived, non-identifying features (e.g., "speech detected: yes/no", lux, occupancy) and never retains raw mic/camera bytes.
+- **No identifying profiles of visitors/coworkers/third parties:** The protocol may record observed facts (e.g., "presence detected", "voice activity") but may not build or store face/voice prints or identity-linked profiles of any person other than the owner without that person's explicit authorization and consent, and without workspace/org approval where applicable. Visitor/coworker data is never added to the owner's World Model as an identified entity.
+
+### 11.2 Information strata (kept separate)
+- **Observed facts:** raw sensor-derived assertions at capture time (e.g., "touch at (x,y) at t", "lux 120 at t"). Stored as UNVERIFIED World Model nodes; never enriched with identity unless consented.
+- **Inferred relationships:** derived links between facts (e.g., "user was present at home location during 09:00–10:00"). Stored as causal edges with provenance; never conflated with observed facts.
+- **Predicted outcomes:** forward-looking scores (e.g., "probability user is at desk"). Produced only by the perception/Delta path, marked predictive, never treated as observed fact, never used to gate actuation (T-11 boundary).
+
+---
+
+## 12. Secure reconnect
+
+- On network restoration, the device presents its session token; if expired, it uses the refresh token (single-use, reuse-detected). If refresh fails, the device re-enters the enrollment challenge flow without re-generating its device key (unless rotation is required).
+- Reconnect performs a device heartbeat: server verifies device status (online/not revoked/not quarantined), returns the highest acknowledged `seq`, and the device resumes buffered-envelope flush from `seq + 1`.
+- Exponential backoff on reconnect attempts (jittered); no thundering herd. Failed envelope deliveries are retried with the same `seq` until acknowledged.
+
+---
+
+## 13. Governed pipeline (Muse → Weaver state projection)
+
+```
+Muse observation
+  → [1] authenticated Relay ingestion (signed envelope, device+owner binding, replay check)
+  → [2] consent/policy validation (capability consent granted; location isolation; G1–G7)
+  → [3] perception adapter (normalizes capability payload into observation facts; facts/inferred/predicted strata separated)
+  → [4] World Model (write as UNVERIFIED temporal knowledge nodes, location-scoped, event-sourced OBSOLETED/SUPERSEDES)
+  → [5] Delta Engine evaluation (claim audit against graph projections; textual claims only — NOT a sensory prediction engine; never gates actuation)
+  → [6] Decision Plane authorization (deterministic policy; engines propose, policy grants; no engine self-approval)
+  → [7] eligible Engram consolidation (distillation only for observations the user/org has consented to consolidate; no personal sensory data to training this cycle)
+  → [8] Weaver state projection (read-only projection served to the user-facing intelligence)
+```
+
+Enforcement points: [1] Relay gateway, [2] policy validator at ingestion, [6] Decision Plane contracts (lib/intelligence/decision/contracts). Every stage emits a Decision Event; denials logged with gate ID only.
+
+---
+
+## 14. Location-specific isolation
+
+- Multiple Muse devices per user (home, office) each bind to one `location_id`. Observations carry `location_id`; World Model writes are location-scoped; poll/command queues are scoped to `(user_id, device_id)` within a location.
+- The protocol does **not** auto-combine home and org observations into a single user profile. Cross-location correlation (e.g., "same user at home and office") is never performed by the protocol; any such correlation requires explicit user action and separate consent.
+- Workspace permissions (G4) apply per location context: org-located Muse devices additionally require workspace/org membership for the observer.
+
+---
+
+## 15. Training boundary
+
+- **Contextual adaptation ≠ neural weight updates:** the device may adapt its local presentation behavior (e.g., UI timing) from observed patterns without persisting personal sensory data.
+- **No personal sensory data to training in this cycle:** Muse observations (audio, vision, touch, ...) are never used for fine-tuning or training of any model. Training/fine-tuning on user or organizational memory requires explicit, per-entity, revocable consent, is tier-independent, and is never auto-granted (T-10, AUTHORITY_MATRIX rule 9). This design does not implement a training pipeline; it establishes the prohibition.
+
+---
+
+## 16. Baseline gaps this design depends on (remain open)
+
+| Gap | Reference | Design mitigation in B5 |
+|---|---|---|
+| `relay_devices` table absent from inspected migrations | exchange/route.ts writes an undeclared table | Add `muse_devices` registry (owner, location, public key, generation, revocation) |
+| Exchange upserts device without ownership check | T-01 | Ownership-verified conflict resolution |
+| Observe inserts without device-ownership check | T-02 | Signed envelopes + ownership-verified ingestion |
+| Trigger hardcodes `requires_approval: false` | T-03 | Remove bypass; route through queueCommand default true |
+| No neural-training consent gate | T-10 | Explicit prohibition + consent requirement in this design |
+| Delta Engine could be mistaken for sensory predictor | T-11 | Documented textual-claims-only boundary |
+
+Implementation of the mitigations (table DDL, route edits) is deferred to a follow-up implementation work package; this package is read-only design.
+
+---
+
+## 17. Summary of security properties
+
+- Device identity unguessable; bound to one owner and one location.
+- All observation transport authenticated and signed; unsigned data never ingested.
+- Replay and offline-buffer abuse bounded by seq/nonce/window controls.
+- Commands default to requiring approval; no agent self-approval.
+- Sensor capture gated on per-capability consent; raw audio/video off by default; no third-party profiles without consent.
+- Observed / inferred / predicted kept as separate strata.
+- Home/org isolation preserved; no automatic cross-location fusion.
+- No personal sensory data to training this cycle.
+
+## Consolidation — re-attestation @ dcbf122f
+Drift risk: none. All six Relay endpoints used by the Muse pipeline (exchange, observe, poll, result, intent, trigger) verified PRESENT at dcbf122f and map to the B5 §13 governed pipeline stages. T-01/T-02/T-03 mitigations are design-only (baseline Relay code unmodified by this package) and remain open findings in THREAT_MODEL.md; device-to-owner binding, signed envelopes, and rotation are proposed, not implemented. muse_devices registry DDL remains absent (baseline gap, documented §16).

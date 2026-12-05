@@ -1,0 +1,494 @@
+# API_CONTRACTS.md — Proposed Unified Versioned Weaver Gateway /api/weaver/v1/
+
+**Work package:** B3 — Weaver gateway read-only design  
+**Status:** DESIGN PROPOSAL ONLY. No routes implemented. No source writes. No commits. No runtime changes.  
+**Repository:** /Users/jjem/Projects/ai-saas  
+**Branch:** blacksmith-migration-9197282  
+**Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor; substance unchanged at dcbf122f (working tree tree-identical), baseline attribution re-attested for this consolidation  
+**Checkout HEAD:** d3538784d32933588379d1e6c1661e848964cdf2  
+**Evidence consumed:** BACKEND_SOURCE_INVENTORY.md (B1, commit-pinned @ d3538784), COMPONENT_BACKEND_MAP.md (B2, scratch)  
+**Artifact location:** scratch only — /Users/jjem/.hermes/cache/scratch/API_CONTRACTS.md (never production source)
+
+---
+
+## 0. Design mandate (read-only)
+
+This document proposes contracts for a unified versioned Weaver gateway mounted at `/api/weaver/v1/`. It is a specification artifact. Every route below delegates to an authoritative existing backend service identified in B1 (§2–§19); none is implemented here, none is wired, and no new runtime endpoint exists as a result of this document.
+
+Core constraints honored:
+- Gateway reuses authoritative existing backend services rather than duplicating them.
+- No assumption that the existing capability manifest (`lib/agents/core/capabilityManifest.ts`, identity `'weaver'`, surface `web|trigger-worker`, 8 capability ids) supports mobile/Muse. Muse support is proposed as additive surface gated on future manifest extension, not on current behavior.
+- No partner API credentials (Stripe, TYPESAFE_API_KEY, JKLAW_API_KEY, Daytona, Clerk admin, Supabase service role) are exposed to consumer clients. Credential-backed paths delegate server-to-server.
+- Read-only: no source file was created, modified, or deleted in the repo. This document lives in scratch only.
+
+---
+
+## 1. Proposed contracts
+
+All contracts are versioned (`v1`) and expressed as request/response schemas. Timestamps are RFC3339 UTC. IDs are UUID v4 unless noted. `revision` is an opaque server-authoritative monotonic token per aggregate root.
+
+### WeaverIdentityV1 — stable agent principal
+Purpose: address B1 gap G1 (no persistent agent identity root). Identity bound to the Clerk-authenticated user session; the agent principal `'weaver'` is namespaced per user so agent actions are attributable independent of a single HTTP session.
+
+| Field | Type | Notes |
+|---|---|---|
+| agent_id | string | `weaver:{clerk_user_id}` — stable per user, not exposed as a signing key |
+| agent_name | string | literal `'weaver'` (manifest identity, B1 §50) |
+| scope | `personal\|organizational` | personal = user-scoped; organizational = workspace-scoped via RBAC |
+| workspace_id | string \| null | present when organizational |
+| capabilities_ref | string | pointer to WeaverCapabilityManifestV1 revision |
+| trust_root | string | `'clerk_session'` — no DID/agent registry exists today (G1 open) |
+| created_at | string | RFC3339 |
+| rotation_policy | string | `'session_bound'` — identity rotates with Clerk session |
+
+### WeaverBootstrapV1 — first-contact handshake
+Purpose: single call that returns everything a client needs to initialize (identity, manifest, entitlements, sync cursor, device registration).
+
+| Field | Type | Notes |
+|---|---|---|
+| identity | WeaverIdentityV1 | |
+| manifest | WeaverCapabilityManifestV1 | server-built, identical catalog for web + worker (B1 §58) |
+| entitlements | WeaverEntitlementV1[] | plan + credit-backed feature gates |
+| sync_cursor | string | opaque server-authoritative revision for delta sync |
+| device_id | string | issued if MuseDeviceIdentityV1 registration requested |
+| session_ttl_seconds | integer | Clerk session bound |
+| expires_at | string | RFC3339 |
+
+### WeaverExpressionStateV1 — pulse / expression aggregate
+Purpose: user's current expression (pulse/mood/state) — maps to B2 GP-01 / WE-05 and memory events.
+
+| Field | Type | Notes |
+|---|---|---|
+| expression_id | string | |
+| user_id | string | Clerk userId |
+| workspace_id | string \| null | organizational scope |
+| kind | string | `pulse\|perception\|reframe\|ambient` |
+| content | string | user expression text |
+| metadata | object | device, locale, signal health ref |
+| revision | string | server-authoritative |
+| created_at | string | RFC3339 |
+| updated_at | string | RFC3339 |
+
+### WeaverInteractionEventV1 — event-sourced interaction
+Purpose: append-only interaction ledger; maps to relay commands + conversation messages + wm_events pattern (event-sourced, no mutation of history, B1 §112).
+
+| Field | Type | Notes |
+|---|---|---|
+| event_id | string | |
+| aggregate_id | string | conversation or expression id |
+| aggregate_type | string | `conversation\|expression\|journal\|action` |
+| event_type | string | `message_sent\|message_received\|action_queued\|action_completed\|delta_applied` |
+| payload | object | event-specific |
+| revision | string | server-authoritative, monotonically increasing per aggregate |
+| user_id | string | Clerk userId |
+| workspace_id | string \| null |
+| occurred_at | string | RFC3339 |
+| idempotency_key | string \| null | client-supplied for duplicate prevention |
+
+### WeaverCapabilityManifestV1 — gateway-facing manifest
+Purpose: server-produced per-request manifest (reuses `buildCapabilityManifest()`, B1 §53). Never advertises mobile/Muse support unless the underlying manifest adds it.
+
+| Field | Type | Notes |
+|---|---|---|
+| identity | string | `'weaver'` |
+| surface | `web\|trigger-worker` | no `mobile` value today — proposed surface, not assumed |
+| resolved_mode | `fast\|quality\|agentic\|reasoning` | |
+| workspace_id | string \| null | |
+| capabilities | Record<string, status> | statuses `available\|unavailable\|unsupported\|unknown` |
+| connections | object | credential-backed, never exposes secrets |
+| revision | string | manifest revision for cache validation |
+| built_at | string | RFC3339 |
+
+### WeaverEvolutionRecordV1 — personal evolution timeline
+Purpose: B2 WE-10 / GP-10 — evolution milestones and events (no existing server state; UNMAPPED in B2, proposed here as additive).
+
+| Field | Type | Notes |
+|---|---|---|
+| evolution_id | string | |
+| user_id | string | Clerk userId |
+| milestone | string | e.g. `vision_development\|voice_development\|verified_capability` |
+| status | string | `not_started\|in_progress\|verified` |
+| evidence_ref | string \| null | pointer to interaction event or capability record |
+| revision | string | |
+| updated_at | string | RFC3339 |
+
+### WeaverEntitlementV1 — plan + credit entitlement
+Purpose: reuses `lib/credits.ts` + `lib/subscription/*` (B1 §153–159) + `app/api/plan/check/route.ts`.
+
+| Field | Type | Notes |
+|---|---|---|
+| entitlement_id | string | |
+| user_id | string | Clerk userId |
+| plan | string | starter/pro/scale/enterprise |
+| credits_balance | integer | from supporter_credits via `getCredits` |
+| has_unlimited | boolean | `hasUnlimitedUsageAccess` (MASTER_USER_EMAILS, UNLIMITED_USAGE_USER_IDS, enterprise, pro premium_until) |
+| features | Record<string, boolean> | feature gates derived from plan |
+| reset_at | string \| null | |
+| revision | string | |
+
+### WeaverJournalEntryV1 — journal aggregate
+Purpose: B2 WE-04 — maps to `app/api/memory/episodic/route.ts` + memory_bank.
+
+| Field | Type | Notes |
+|---|---|---|
+| entry_id | string | |
+| user_id | string | Clerk userId |
+| workspace_id | string \| null |
+| title | string | |
+| content | string | |
+| scope | `personal\|workspace` | |
+| revision | string | |
+| created_at | string | RFC3339 |
+| updated_at | string | RFC3339 |
+
+### WeaverStateDeltaV1 — world-model delta
+Purpose: reuses `lib/world-model/DeltaEngine.ts` + `wm_events` event-sourced store (B1 §112). Asserted/Obsoleted, no `valid_until` mutation.
+
+| Field | Type | Notes |
+|---|---|---|
+| delta_id | string | |
+| entity_id | string | world-model node id |
+| trust_tier | `AXIOM\|CONFIRMED\|SUPPORTED\|UNVERIFIED` | DeltaEngine promotion only |
+| verdict | string | ClaimAuditResult verdict |
+| delta_score | number | 0.0–1.0 |
+| event_type | string | `ASSERTED\|OBSOLETED` |
+| revision | string | |
+| created_at | string | RFC3339 |
+
+### MuseDeviceIdentityV1 — Muse (mobile) device identity
+Purpose: addresses B2 Muse device surface; deviceSync is PARTIALLY_IMPLEMENTED and NOT authoritative (B1 G2). Device identity is proposed surface only.
+
+| Field | Type | Notes |
+|---|---|---|
+| device_id | string | |
+| user_id | string | Clerk userId |
+| device_type | string | `muse_mobile\|muse_desktop\|web` |
+| registered_at | string | RFC3339 |
+| last_seen_at | string \| null | |
+| sync_capable | boolean | |
+| revision | string | |
+
+### MuseObservationEventV1 — Muse ambient observation
+Purpose: maps to `relay_observations` + `lib/relay/gateway.ts` (B1 §129).
+
+| Field | Type | Notes |
+|---|---|---|
+| observation_id | string | |
+| device_id | string | |
+| user_id | string | Clerk userId |
+| signal_type | string | e.g. `ambient\|location\|motion` |
+| payload | object | |
+| received_at | string | RFC3339 |
+| revision | string | |
+
+---
+
+## 2. Proposed routes (17)
+
+Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib/security/apiAuth.ts` (401/403). AuthZ = `lib/security/workspaceAccess.ts` RBAC (owner/admin/member/viewer) + `requireOwnership`. Rate limits via existing `limitApiEndpoint` (B1 §46). Idempotency via idempotency-key header where write operations occur; existing `spend_credits` RPC idempotency pattern (B1 §158) is the model.
+
+| # | Route | Method | Owner service (B1) | Summary |
+|---|---|---|---|---|
+| R1 | `/bootstrap` | GET | conversationEngine + sessionHandler + capabilityManifest | first-contact handshake |
+| R2 | `/capabilities` | GET | capabilityManifest | capability manifest |
+| R3 | `/expression` | GET/PUT | memory/events + memory_bank | expression state |
+| R4 | `/interaction-events` | GET/POST | relay_commands + conversation messages | event-sourced interactions |
+| R5 | `/realtime` | GET (SSE) / POST | relay {trigger,result,poll} + sync | realtime updates |
+| R6 | `/journal` | GET/POST/PUT/DELETE | memory/episodic + memory_bank | journal entries |
+| R7 | `/evolution` | GET | (UNMAPPED — proposed additive) | evolution records |
+| R8 | `/chat` | POST | conversations + conversationEngine | chat |
+| R9 | `/devices` | GET/POST/PUT/DELETE | sync/devices + deviceSync (non-authoritative) | device management |
+| R10 | `/world-model` | GET | world-model + DeltaEngine | world model inspection |
+| R11 | `/tools` | GET | agenticToolSet + ucol_tool_registry | authorized tool catalog |
+| R12 | `/compute` | GET/POST | accountCompute + app/api/account/compute | compute allocation |
+| R13 | `/tasks` | GET/POST/PUT/DELETE | (UNMAPPED — proposed additive) | task management |
+| R14 | `/workflows` | GET/POST | durableEngine + ucol_workflows | workflow runs |
+| R15 | `/entitlements` | GET | credits + plan/check | entitlements |
+| R16 | `/usage` | GET | credits + supporter_credits | usage |
+| R17 | `/approvals` | GET/POST | relay + approvalStore | action approvals |
+
+### Route detail
+
+#### R1 GET /bootstrap
+- **Request schema:** query `{ include_manifest?: boolean, include_entitlements?: boolean, register_device?: boolean }`
+- **Response schema:** WeaverBootstrapV1
+- **Error codes:** 401 unauthenticated; 403 if organizational scope requested without workspace access; 429 rate limited; 503 if manifest build fails
+- **Authentication:** Clerk session required (`requireAuth`)
+- **Scope resolution:** user-scoped by default; `workspace_id` query + `requireWorkspacePermission` for organizational
+- **Permission checks:** none for personal; workspace RBAC read for organizational
+- **Idempotency:** safe (GET); client may supply `Idempotency-Key` for device registration side effect
+- **Versioning:** `Accept: application/vnd.lattice.weaver.v1+json`; `X-Weaver-Version: 1`
+- **Rate limits:** `limitApiEndpoint` per user + IP (existing pattern, B1 §46)
+- **Backend delegation:** `lib/ucol/sessionHandler.ts` (session), `lib/agents/core/capabilityManifest.ts` (manifest), `lib/credits.ts` (entitlements)
+- **Acceptance criteria:** returns identity + manifest + entitlements + sync cursor in a single round trip; no credentials in response
+
+#### R2 GET /capabilities
+- **Request schema:** query `{ workspace_id?: string }`
+- **Response schema:** WeaverCapabilityManifestV1
+- **Error codes:** 401; 403; 429; 503 manifest build failure
+- **Authentication:** Clerk required
+- **Scope resolution:** user default; workspace override with RBAC read
+- **Permission checks:** manifest-gated per B1 §64 (harness tools iff `agentic_harness === 'available'`)
+- **Idempotency:** safe
+- **Versioning:** header-negotiated v1
+- **Rate limits:** standard
+- **Backend delegation:** `buildCapabilityManifest()` (B1 §53) — single source of truth; identical catalog for web + worker (B1 §58)
+- **Acceptance criteria:** statuses never collapse (`available\|unavailable\|unsupported\|unknown`); `connected_verified` requires complete verification record; no mobile surface advertised
+
+#### R3 GET/PUT /expression
+- **Request schema:** GET query `{ user_id?, workspace_id? }`; PUT body WeaverExpressionStateV1 partial + `If-Match: revision`
+- **Response schema:** WeaverExpressionStateV1
+- **Error codes:** 401; 403; 409 revision conflict (optimistic concurrency); 429
+- **Authentication:** Clerk required
+- **Scope resolution:** ownership via `requireOwnership` on memory/events; workspace RBAC for organizational
+- **Permission checks:** owner/admin/member write; viewer read
+- **Idempotency:** PUT requires `Idempotency-Key`; revision checked server-side
+- **Versioning:** v1 header
+- **Rate limits:** standard; writes tighter than reads
+- **Backend delegation:** `app/api/memory/events/route.ts` + `memory_bank` (B1 §119); expression is a user-scoped memory record
+- **Acceptance criteria:** PUT with stale revision → 409; client may optimistic-update locally and reconcile on revision mismatch
+
+#### R4 GET/POST /interaction-events
+- **Request schema:** GET query `{ aggregate_id, aggregate_type, since_revision }`; POST body WeaverInteractionEventV1 with `idempotency_key`
+- **Response schema:** GET → list; POST → created event + revision
+- **Error codes:** 401; 403; 409 duplicate idempotency key; 429
+- **Authentication:** Clerk required
+- **Scope resolution:** aggregate ownership
+- **Permission checks:** requireAuth; organizational aggregates need workspace RBAC
+- **Idempotency:** POST idempotency key dedupes at the aggregate level (mirrors `spend_credits` idempotency key, B1 §158)
+- **Versioning:** v1
+- **Rate limits:** standard
+- **Backend delegation:** relay_commands / conversation messages pattern (B1 §129, §28); event-sourced append-only (B1 §112)
+- **Acceptance criteria:** duplicate idempotency key returns existing event without side effect; events immutable after write
+
+#### R5 GET/POST /realtime
+- **Request schema:** GET SSE stream `Accept: text/event-stream`, query `{ cursor, aggregate_types }`; POST body `{ action_type, payload, device_id, requires_approval }`
+- **Response schema:** SSE events of WeaverInteractionEventV1 / relay command status; POST → command id + status
+- **Error codes:** 401; 403; 409; 429; 503 if relay unavailable
+- **Authentication:** Clerk required; SSE connection bound to session
+- **Scope resolution:** user-scoped stream; workspace filter via RBAC
+- **Permission checks:** `requires_approval` actions route to approvals (R17)
+- **Idempotency:** POST requires `Idempotency-Key`
+- **Versioning:** v1
+- **Rate limits:** per-connection message cap
+- **Backend delegation:** `lib/relay/gateway.ts` (queueCommand), `app/api/relay/{trigger,result,poll}/route.ts` (B1 §129–136); `SAFE_WITHOUT_APPROVAL_ACTIONS` honored server-side
+- **Acceptance criteria:** reconnect resumes from `cursor`; duplicate commands deduped; unsafe actions require approval before execution
+
+#### R6 GET/POST/PUT/DELETE /journal
+- **Request schema:** GET list query; POST/PUT body WeaverJournalEntryV1; DELETE `{ entry_id }` + `If-Match`
+- **Response schema:** WeaverJournalEntryV1 or list
+- **Error codes:** 401; 403; 404; 409; 429
+- **Authentication:** Clerk required
+- **Scope resolution:** personal default; workspace-scoped with RBAC
+- **Permission checks:** ownership; workspace RBAC read/write
+- **Idempotency:** POST/PUT idempotency key
+- **Versioning:** v1
+- **Rate limits:** standard
+- **Backend delegation:** `app/api/memory/episodic/route.ts` + `memory_bank` (B1 §119, B2 WE-04)
+- **Acceptance criteria:** entry persisted to memory_bank; local draft reconciled on revision mismatch; delete is soft via revision tombstone (event-sourced, no history mutation)
+
+#### R7 GET /evolution
+- **Request schema:** query `{ user_id?, milestone? }`
+- **Response schema:** list of WeaverEvolutionRecordV1
+- **Error codes:** 401; 403; 429; 501 (no existing server state — proposed additive surface)
+- **Authentication:** Clerk required
+- **Scope resolution:** user-scoped
+- **Permission checks:** read ownership
+- **Idempotency:** safe
+- **Versioning:** v1
+- **Rate limits:** standard
+- **Backend delegation:** UNMAPPED in B1/B2 (no evolution store); proposed to reuse memory_bank/graph_store pattern; explicitly NOT implemented
+- **Acceptance criteria:** returns milestones with status `not_started\|in_progress\|verified`; verified status requires capability-manifest verification record
+
+#### R8 POST /chat
+- **Request schema:** `{ conversation_id?, message, workspace_id?, mode? }` where mode ∈ `fast\|quality\|agentic\|reasoning`
+- **Response schema:** `{ message_id, conversation_id, reply, revision, credit_cost }`
+- **Error codes:** 401; 403; 402 insufficient credits; 429; 503 model provider
+- **Authentication:** Clerk required (`requireAuth`)
+- **Scope resolution:** workspace required for agentic mode (B1 §72); RBAC via `getWorkspaceAccess`
+- **Permission checks:** agentic requires workspace member+; `sensitive_tools:use` per RBAC (B1 §72)
+- **Idempotency:** idempotency key on message send
+- **Versioning:** v1
+- **Rate limits:** per-user + credit budget kill switch (`lib/budget/redisKillSwitch`, fail-open, B1 §73)
+- **Backend delegation:** `app/api/conversations/route.ts` + `lib/llm/conversationEngine.ts` (B1 §28, §68–74); manifest hoisted before agentic branch (B1 §72)
+- **Acceptance criteria:** manifest and context bundle cannot drift (B1 §72); credit cost telemetry via UDIF (B1 §74); deduction enforcement gap G5 noted — gateway surfaces cost but does not deduct (B1 constraint: no duplication)
+
+#### R9 GET/POST/PUT/DELETE /devices
+- **Request schema:** GET list; POST body MuseDeviceIdentityV1; PUT/PATCH partial; DELETE `{ device_id }`
+- **Response schema:** MuseDeviceIdentityV1 or list
+- **Error codes:** 401; 403; 404; 409; 429; 501 (deviceSync not authoritative — G2)
+- **Authentication:** Clerk required
+- **Scope resolution:** device ownership (user_id)
+- **Permission checks:** device ownership required for write
+- **Idempotency:** POST idempotency key
+- **Versioning:** v1
+- **Rate limits:** standard
+- **Backend delegation:** `app/api/sync/devices/route.ts` surface exists (B1 §30) but `lib/deviceSync.ts` is in-memory per-process, not authoritative, writes nothing to relay tables (B1 §138–142, G2). Proposed route delegates to relay tables (`relay_commands`/`relay_sessions`) as the persistent target once deviceSync is made authoritative.
+- **Acceptance criteria:** device list accurate across reconnects; registration survives cold start only if backed by persistent relay tables (currently NOT — gap documented)
+
+#### R10 GET /world-model
+- **Request schema:** query `{ entity_id?, trust_tier?, since_revision }`
+- **Response schema:** `{ nodes, edges, deltas: WeaverStateDeltaV1[] }`
+- **Error codes:** 401; 403; 429
+- **Authentication:** Clerk required
+- **Scope resolution:** user-scoped world state
+- **Permission checks:** read ownership
+- **Idempotency:** safe
+- **Versioning:** v1
+- **Rate limits:** standard
+- **Backend delegation:** `lib/world-model/*` — TrustTier, DeltaEngine, graphStore (B1 §107–113)
+- **Acceptance criteria:** trust tiers per DeltaEngine promotion only (UNVERIFIED→SUPPORTED→CONFIRMED); contradictions write OBSOLETED events, never mutate history
+
+#### R11 GET /tools
+- **Request schema:** query `{ workspace_id? }`
+- **Response schema:** authorized tool catalog (from `buildAuthorizedToolSet`, B1 §64)
+- **Error codes:** 401; 403; 429
+- **Authentication:** Clerk required
+- **Scope resolution:** user default; workspace override
+- **Permission checks:** manifest-gated; `agentic_harness === 'available'` required for harness tools; LOCAL intelligence tools refuse at execute-time without `context.ioHarness`
+- **Idempotency:** safe
+- **Versioning:** v1
+- **Rate limits:** standard
+- **Backend delegation:** `lib/agents/core/agenticToolSet.ts` + `ucol_tool_registry` (B1 §60–66, §82)
+- **Acceptance criteria:** catalog matches manifest exactly; no tool advertised that the manifest marks unavailable
+
+#### R12 GET/POST /compute
+- **Request schema:** GET status; POST `{ action: provision\|resume\|suspend\|destroy, workspace_id }`
+- **Response schema:** compute status / allocation
+- **Error codes:** 401; 403; 402; 409; 429; 503 if env-gated OFF
+- **Authentication:** Clerk required
+- **Scope resolution:** workspace via `getWorkspaceAccess` (owner/admin/member admit; viewer read-only, B1 §105)
+- **Permission checks:** workspace RBAC; lifecycle env-gated (`ENABLE_ACCOUNT_COMPUTE_LIFECYCLE` default OFF)
+- **Idempotency:** reservation RPCs with generation CAS (B1 §101)
+- **Versioning:** v1
+- **Rate limits:** strict per-workspace
+- **Backend delegation:** `lib/intelligence/execution/accountCompute/*` + `app/api/account/compute/route.ts` (B1 §97–105); Daytona provider adapter; fail-closed on isolation attestations
+- **Acceptance criteria:** no silent container fallback; generation-CAS ready/suspended transitions; idempotent replays
+
+#### R13 GET/POST/PUT/DELETE /tasks
+- **Request schema:** task CRUD
+- **Response schema:** task record
+- **Error codes:** 401; 403; 404; 409; 429; 501 (UNMAPPED — no task store in B1/B2)
+- **Authentication:** Clerk required
+- **Scope resolution:** ownership
+- **Permission checks:** ownership
+- **Idempotency:** POST idempotency key
+- **Versioning:** v1
+- **Rate limits:** standard
+- **Backend delegation:** UNMAPPED — proposed to reuse conversation/relay pattern; explicitly NOT implemented, no persistent DS identified
+- **Acceptance criteria:** task CRUD with local queue + sync; sync cursor via /api/sync/conversation (B2 AP-10)
+
+#### R14 GET/POST /workflows
+- **Request schema:** GET list; POST `{ definition, workspace_id }`
+- **Response schema:** workflow run
+- **Error codes:** 401; 403; 409; 429; 501 if durableEngine DDL not applied (G4)
+- **Authentication:** Clerk required
+- **Scope resolution:** workspace RBAC
+- **Permission checks:** workspace access
+- **Idempotency:** POST idempotency key
+- **Versioning:** v1
+- **Rate limits:** strict
+- **Backend delegation:** `lib/ucol/runtime/durableEngine.ts` → `ucol_workflows` (DDL is commented instructions, operator-applied, G4, B1 §84)
+- **Acceptance criteria:** 3 retries + exponential backoff; DLQ via `status='failed'`; only callable when DDL applied in target environment
+
+#### R15 GET /entitlements
+- **Request schema:** query `{ user_id? }`
+- **Response schema:** WeaverEntitlementV1 or list
+- **Error codes:** 401; 403; 429
+- **Authentication:** Clerk required
+- **Scope resolution:** user-scoped
+- **Permission checks:** read ownership
+- **Idempotency:** safe
+- **Versioning:** v1
+- **Rate limits:** standard
+- **Backend delegation:** `lib/credits.ts` (`getCredits`, `hasUnlimitedUsageAccess`) + `app/api/plan/check/route.ts` (B1 §158)
+- **Acceptance criteria:** credits balance accurate; unlimited bypass via allowlist/tier; no credentials leaked
+
+#### R16 GET /usage
+- **Request schema:** query `{ period, workspace_id? }`
+- **Response schema:** `{ credits_consumed, interactions, by_feature }`
+- **Error codes:** 401; 403; 429
+- **Authentication:** Clerk required
+- **Scope resolution:** user or workspace via RBAC
+- **Permission checks:** read
+- **Idempotency:** safe
+- **Versioning:** v1
+- **Rate limits:** standard
+- **Backend delegation:** `lib/credits.ts` + `supporter_credits`; interaction cost from `calculateInteractionCost` (B1 §158–159)
+- **Acceptance criteria:** usage matches credit ledger; gap G5 (chat-time deduction not observed) documented — usage is observational, not enforcement
+
+#### R17 GET/POST /approvals
+- **Request schema:** GET list; POST `{ command_id, decision: approve\|reject }`
+- **Response schema:** approval record / command status
+- **Error codes:** 401; 403; 404; 409; 429
+- **Authentication:** Clerk required
+- **Scope resolution:** command owner or workspace admin
+- **Permission checks:** `requires_approval` actions (relay SAFE_WITHOUT_APPROVAL_ACTIONS bypass, B1 §133)
+- **Idempotency:** POST idempotency key
+- **Versioning:** v1
+- **Rate limits:** standard
+- **Backend delegation:** `lib/relay/gateway.ts` + `app/api/relay/{trigger,result}/route.ts` + `approvalStore.ts` (B1 §129–136, §66)
+- **Acceptance criteria:** rejected commands never execute; approved commands execute via relay; audit trail in relay_commands status transitions
+
+---
+
+## 3. Cross-cutting client/server behavior
+
+**Optimistic client behavior:** clients may optimistic-update expression, journal, device, and task state locally, tagged with a client revision; server responds with authoritative revision; mismatch triggers reconcile (re-fetch + merge). Applies to R3, R6, R9, R13.
+
+**Server-authoritative revisions:** every aggregate carries an opaque `revision`; writes require `If-Match`; stale revision → 409; server never accepts client-generated revisions.
+
+**Reconnect handling:** SSE `/realtime` resumes from `cursor`/`since_revision`; device re-registration (R9) re-syncs from sync cursor; chat resumes conversation from last message id.
+
+**Duplicate event prevention:** idempotency keys on all writes (POST/PUT), deduped at aggregate level; mirrors existing `spend_credits` idempotency pattern (B1 §158).
+
+**Out-of-order event handling:** events carry `occurred_at` + `revision`; client buffers and replays in revision order on reconnect; server assigns authoritative revision at write.
+
+**Offline reconciliation:** writes queued locally (IndexedDB pattern noted in B1 §74), flushed on reconnect with idempotency keys; conflicts resolved by server revision (409 → client re-fetch + merge).
+
+**Session expiration:** bound to Clerk session; 401 on expired session triggers re-auth; gateway issues no independent session tokens.
+
+**Revocation propagation:** workspace membership revocation = row deletion in `organization_members` (B1 §147, no cached state) → next request 403; device revocation (R9 DELETE) removes from device registry; no cached device state to invalidate (deviceSync is in-memory, G2).
+
+**Stale-cache behavior:** manifest and capability catalogs cached with revision validation (`ETag`/`If-None-Match`); memory/graph results cached short-term with `/sync/*` invalidation (B1 §30); on 409/410 client discards cache for affected aggregate.
+
+**Cross-device consistency:** NOT authoritative today (deviceSync G2 — in-memory, wiped on cold start, writes nothing to relay tables). Proposed gateway routes (R5, R9) target relay tables as persistent convergence point; consistency guarantee exists only after deviceSync is backed by persistent state. Explicitly NOT implemented here.
+
+**Personal vs organizational state isolation:** personal state = user_id-scoped (Clerk); organizational = workspace_id-scoped + `getWorkspaceAccess` RBAC; `listAccessibleWorkspaces` deduplicates owned vs shared (B1 §149); no default-workspace creation; cross-scope leaks prevented by per-route ownership checks.
+
+---
+
+## 4. Explicit non-implementation statement
+
+All routes, contracts, and behaviors in this document are **proposed and not implemented**. No source file in `/Users/jjem/Projects/ai-saas` was created, modified, or deleted. No route under `/api/weaver/v1/` exists or is wired. No runtime endpoint was added. No credentials, flags, migrations, or deployments were touched. This document is the sole artifact and lives in scratch only.
+
+---
+
+## 5. Findings
+
+**Findings closed (by analysis, not execution):**
+- F1: Gateway can delegate every mapped route to an existing B1-authoritative service (manifest, relay, conversationEngine, credits, world-model, accountCompute, durableEngine, workspaceAccess). CLOSED — delegation targets named per route above.
+- F2: No persistent agent identity root (G1). CLOSED as documented gap — WeaverIdentityV1 namespaces `'weaver'` per Clerk userId; no DID/agent registry exists and none is introduced by this proposal.
+- F3: Cross-device state not authoritative (G2). CLOSED as documented gap — /devices and /realtime delegate to relay tables as intended persistent target; deviceSync remains in-memory/non-authoritative; guarantee not claimed.
+- F4: Durable workflows need manual DDL (G4). CLOSED as documented precondition — /workflows callable only when DDL applied.
+- F5: Credit deduction at chat time not observed (G5). CLOSED as documented observation — /chat surfaces cost, does not deduct; no new enforcement introduced.
+- F6: Capability manifest makes no mobile/Muse claim. CLOSED — WeaverCapabilityManifestV1 advertises `web|trigger-worker` only; Muse surface is additive and explicitly not assumed.
+
+**Remaining findings:**
+- RF1: deviceSync non-authoritative (G2) — cross-device consistency and /devices persistence depend on making deviceSync write to relay tables (future work, out of scope).
+- RF2: durableEngine DDL manual (G4) — /workflows unusable until operator applies `ucol_workflows` DDL.
+- RF3: evolution/tasks stores UNMAPPED — no persistent data source identified in B1/B2; /evolution and /tasks are purely additive proposals.
+- RF4: chat-time credit deduction (G5) — enforcement gap remains if /chat is implemented; not introduced here.
+
+**Dependencies:** Clerk (AuthN), Supabase + service role (AuthZ/storage), `lib/security/apiAuth.ts`, `lib/security/workspaceAccess.ts`, `lib/agents/core/capabilityManifest.ts`, `lib/agents/core/agenticToolSet.ts`, `lib/llm/conversationEngine.ts`, `lib/relay/*`, `lib/ucol/*`, `lib/world-model/*`, `lib/memory/*`, `lib/credits.ts`, `lib/intelligence/execution/*` (env-gated), Daytona (compute provider), TYPESAFE_API_KEY/JKLAW_API_KEY (server-only, never exposed).
+
+**Security implications:** No partner credentials in client responses; all credential-backed paths (Stripe, TYPESAFE, JKLAW, Daytona) remain server-to-server; `supabaseAdmin` bypasses RLS — all authorization decisions rest on server-side Clerk identity + service-role queries (B1 §48); idempotency keys prevent double-spend/double-execute; revocation by row deletion with no cached state (B1 §147–151) is the safe pattern to preserve.
+
+**Resource consumption:** design work only — no compute, no build, no tests executed.
+
+**Deviations from B2:** B2 proposed `/api/v1/*` paths; this proposal unifies under `/api/weaver/v1/` as a single versioned gateway. B2's UNMAPPED entries (evolution, tasks, devices persistence) are carried forward as documented gaps, not invented implementations.
+
+**Final disposition:** PASS (design specification complete; all constraints honored; no source writes; no implementation claimed)
+
+## Consolidation — re-attestation @ dcbf122f
+Drift risk: none. All 17 /api/weaver/v1 routes delegate to B1-authoritative services; 41/41 delegation targets verified PRESENT at dcbf122f. The only delegation target touched by the 8-path delta is capabilityManifest.ts (additive only — no capability-id, status, or catalog change). No route delegates to a removed or changed path without annotation; Muse/Muse-mobile surface is not advertised (manifest stays web|trigger-worker). UNMAPPED entries (/evolution, /tasks, persistent /devices) carried forward as documented gaps.
