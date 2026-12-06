@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""WVR-PAR-01.4 / WP-4 — deterministic traceability validation utility.
+"""WVR-PAR-01.5 / WP-2 — deterministic fail-closed traceability validator.
 
-Reads docs/architecture/weaver-experience/traceability_manifest.json as the
-source of record and derives every validation result from it (no manually
-populated PASS totals). Exits 0 when all checks pass, nonzero otherwise.
-Stdlib only; docs-only, zero production source writes.
+Reads TWO machine-readable sources of record and derives every result from them:
+  docs/architecture/weaver-experience/canonical_registry.json  (R1-R17 canonical registry)
+  docs/architecture/weaver-experience/traceability_manifest.json (47 component entries)
+
+No PASS totals are hardcoded; every count is computed from the files. The validator
+loads the registry rather than validating a hardcoded dictionary against itself.
+Exits 0 when all checks pass, nonzero otherwise. Stdlib only; docs-only, zero
+production source writes.
 
 Usage:
-    python3 validate_traceability.py [manifest_path]
-    (defaults to traceability_manifest.json next to this script)
+    python3 validate_traceability.py [manifest_path] [registry_path]
+    (defaults to the two files next to this script)
 """
 
 import json
@@ -16,72 +20,20 @@ import re
 import sys
 from pathlib import Path
 
-# Canonical contract registry R1-R17 (canonical routes, per the traceability
-# spec the manifest's source_of_record references). This is the validation
-# *rule* universe, not a computed PASS total.
-CANONICAL = {
-    "R1": "/bootstrap",
-    "R2": "/capabilities",
-    "R3": "/expression",
-    "R4": "/interaction-events",
-    "R5": "/realtime",
-    "R6": "/journal",
-    "R7": "/evolution",
-    "R8": "/chat",
-    "R9": "/devices",
-    "R10": "/world-model",
-    "R11": "/tools",
-    "R12": "/compute",
-    "R13": "/tasks",
-    "R14": "/workflows",
-    "R15": "/entitlements",
-    "R16": "/usage",
-    "R17": "/approvals",
-}
-ROUTE_TO_ID = {v: k for k, v in CANONICAL.items()}
+HERE = Path(__file__).resolve().parent
+REGISTRY_DEFAULT = HERE / "canonical_registry.json"
+MANIFEST_DEFAULT = HERE / "traceability_manifest.json"
 
-# Documented sub-surfaces of canonical contracts (no separate route of their
-# own; mapped via the canonical contract's delegation target).
-SUBROUTES = {
-    "/pulse": "R3",
-    "/reframe": "R3",
-    "/capabilities/verified": "R2",
-    "/sense": "R5",
-    "/signal/status": "R5",
-    "/pulse/environmental": "R5",
-    "/conversation": "R8",
-    "/conversation/pro": "R8",
-    "/devices/nearby": "R9",
-    "/tools/authorized": "R11",
-    "/tools/code": "R11",
-    "/tools/data": "R11",
-    "/compute/status": "R12",
-    "/runtime": "R12",
-    "/runtime/allocate": "R12",
-    "/plan/check": "R15",
-    "/plan/usage": "R16",
-    "/actions": "R17",
-    "/delta": "R10",
-}
+VALID_LINK_CLASSIFICATIONS = {"MAPPED", "UNMAPPED", "CLIENT_ONLY", "SUPERSEDED"}
+AUTHORITY_GATES = {f"G{i}" for i in range(1, 8)}
 
-# Surfaces covered by existing delegation targets with no separate route
-# (manifest source_of_record: API_CONTRACTS.md §3).
-DELEGATION_COVERED = {"/memory", "/memory/inspect", "/memory/workspace"}
-
-# Stale / superseded paths that must never be classified MAPPED.
-SUPERSEDED_PATHS = {"/api/weaver/v1/tasks/adapter"}
-
-NON_ROUTE_CLASSIFICATIONS = {"UNMAPPED", "CLIENT_ONLY", "SUPERSEDED"}
-
-# Expected component ID universe (rule 1): GP-01-10, WE-01-11, AP-01-18, LO-01-08.
+# Expected component ID universe (rule 2): GP-01-10, WE-01-11, AP-01-18, LO-01-08.
 EXPECTED_CIDS = (
     {f"GP-{i:02d}" for i in range(1, 11)}
     | {f"WE-{i:02d}" for i in range(1, 12)}
     | {f"AP-{i:02d}" for i in range(1, 19)}
     | {f"LO-{i:02d}" for i in range(1, 9)}
 )
-
-MANIFEST_DEFAULT = Path(__file__).resolve().parent / "traceability_manifest.json"
 
 errors = []
 checks = 0
@@ -96,158 +48,266 @@ def check(name, condition, detail=""):
         errors.append(name)
 
 
-def classify_link(value):
-    """'MAPPED' or a non-route classification per link_classification."""
-    v = (value or "").strip().upper()
-    return v if v in NON_ROUTE_CLASSIFICATIONS or v == "MAPPED" else "MAPPED"
+def load_json(path, label):
+    try:
+        raw = path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"[FATAL] cannot load {label} {path}: {exc}")
+        sys.exit(2)
+    return raw, data
 
 
-def extract_path(value):
-    m = re.search(r"/api/weaver/v1/[A-Za-z0-9_/{}.-]+", value or "")
-    return m.group(0) if m else None
-
-
-def resolve_route(path):
-    """Return canonical R-ID or None for a weaver-v1 path."""
-    if not path or not path.startswith("/api/weaver/v1/"):
-        return None
-    rest = path[len("/api/weaver/v1"):]  # keep leading slash: '/pulse'
-    if not rest:
-        return None
-    if rest in ROUTE_TO_ID:
-        return ROUTE_TO_ID[rest]
-    if rest in SUBROUTES:
-        return SUBROUTES[rest]
-    if rest in DELEGATION_COVERED:
-        return "DELEGATED"
-    return None
+def canonical_contracts(component):
+    """Return the list of canonical contract IDs claimed by a component."""
+    contracts = component.get("canonical_contracts")
+    if contracts:
+        return [str(c) for c in contracts]
+    single = component.get("canonical_contract")
+    return [single] if single else []
 
 
 def main(argv):
     manifest_path = Path(argv[1]) if len(argv) > 1 else MANIFEST_DEFAULT
+    registry_path = Path(argv[2]) if len(argv) > 2 else REGISTRY_DEFAULT
 
-    try:
-        raw = manifest_path.read_text(encoding="utf-8")
-        manifest = json.loads(raw)
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"[FATAL] cannot load manifest {manifest_path}: {exc}")
-        return 2
+    manifest_raw, manifest = load_json(manifest_path, "manifest")
+    registry_raw, registry = load_json(registry_path, "registry")
 
+    contracts = registry.get("contracts", [])
+    composed_ops = registry.get("composed_operations", [])
+    superseded_paths = set(registry.get("superseded_paths", []))
+
+    # ── Rule 1: registry integrity ────────────────────────────────────────
+    contract_ids = [c.get("contract_id") for c in contracts]
+    dupes = sorted({cid for cid in contract_ids if contract_ids.count(cid) > 1})
+    check("registry: no duplicate contract IDs", not dupes,
+          ", ".join(dupes) if dupes else "")
+    expected_rids = {f"R{i}" for i in range(1, 18)}
+    check("registry: exactly 17 contracts R1-R17",
+          set(contract_ids) == expected_rids,
+          f"got {sorted(contract_ids)}")
+    paths = [c.get("canonical_path") for c in contracts]
+    path_dupes = sorted({p for p in paths if paths.count(p) > 1})
+    check("registry: unique canonical paths", not path_dupes,
+          ", ".join(path_dupes) if path_dupes else "")
+    for c in contracts:
+        cid = c.get("contract_id")
+        path = c.get("canonical_path", "")
+        check(f"registry: {cid} path under /api/weaver/v1",
+              isinstance(path, str) and path.startswith("/api/weaver/v1/"),
+              f"path={path}")
+        check(f"registry: {cid} has HTTP methods", bool(c.get("methods")),
+              f"cid={cid}")
+        check(f"registry: {cid} classification valid",
+              c.get("classification") in {"CANONICAL", "UNMAPPED", "COMPOSED", "CLIENT_ONLY", "SUPERSEDED"},
+              f"cid={cid} class={c.get('classification')}")
+        check(f"registry: {cid} has delegation targets (or documented UNMAPPED gap)",
+              bool(c.get("delegation_targets")) or
+              (c.get("classification") == "UNMAPPED" and bool(c.get("unresolved_dependencies"))),
+              f"cid={cid} targets={c.get('delegation_targets')} deps={c.get('unresolved_dependencies')}")
+        check(f"registry: {cid} has authority gates", bool(c.get("authority_gates")),
+              f"cid={cid}")
+        check(f"registry: {cid} gates subset of G1-G7",
+              set(c.get("authority_gates", [])) <= AUTHORITY_GATES,
+              f"cid={cid} gates={c.get('authority_gates')}")
+        check(f"registry: {cid} has unresolved dependencies list",
+              isinstance(c.get("unresolved_dependencies"), list), f"cid={cid}")
+    by_rid = {c.get("contract_id"): c for c in contracts}
+    rid_to_path = {c.get("contract_id"): c.get("canonical_path") for c in contracts}
+
+    # Composed operation index: composed path -> {via contract, op id}
+    composed_index = {}
+    for op in composed_ops:
+        composed_index[op.get("canonical_path")] = {
+            "via": op.get("composed_via"),
+            "op": op.get("operation_id"),
+        }
+
+    # ── Rule 2: manifest loads; exactly 47 unique component IDs ───────────
     components = manifest.get("components", [])
-    reverse_mapping_by_contract = manifest.get("reverse_mapping_by_contract", {})
-    orphan_contracts = manifest.get("orphan_contracts", {})
-
-    # ── Rule 2: exactly 17 canonical contract IDs R1-R17 ──────────────────
-    check("exactly 17 canonical contracts (R1-R17)", len(CANONICAL) == 17)
-    manifest_rids = set(re.findall(r"\bR\d+\b", raw))
-    unknown_rids = sorted(m for m in manifest_rids if m not in CANONICAL)
-    check("all R-IDs referenced in manifest are canonical (R1-R17)",
-          not unknown_rids, ", ".join(unknown_rids) if unknown_rids else "")
-
-    # ── Rule 1: exactly 47 unique component IDs ───────────────────────────
     cids = [c.get("cid") for c in components]
     dupes = sorted({cid for cid in cids if cids.count(cid) > 1})
-    check("no duplicate component IDs", not dupes, ", ".join(dupes) if dupes else "")
+    check("manifest: no duplicate component IDs", not dupes,
+          ", ".join(dupes) if dupes else "")
     cid_set = set(cids)
     missing = sorted(EXPECTED_CIDS - cid_set)
     extra = sorted(cid_set - EXPECTED_CIDS)
-    check("component ID universe is GP-01-10, WE-01-11, AP-01-18, LO-01-08",
+    check("manifest: component ID universe is GP-01-10, WE-01-11, AP-01-18, LO-01-08",
           not missing and not extra,
           f"missing={missing} extra={extra}" if (missing or extra) else "")
-    check(f"exactly {len(EXPECTED_CIDS)} unique component IDs", len(cid_set) == len(EXPECTED_CIDS),
-          f"got {len(cid_set)}")
+    check(f"manifest: exactly {len(EXPECTED_CIDS)} unique component IDs",
+          len(cid_set) == len(EXPECTED_CIDS), f"got {len(cid_set)}")
 
     by_cid = {c.get("cid"): c for c in components}
-    mapped_cids = [cid for cid, c in by_cid.items() if c.get("link_classification") == "MAPPED"]
-    unmapped_count = len(components) - len(mapped_cids)
-    superseded_cids = [cid for cid, c in by_cid.items() if c.get("link_classification") == "SUPERSEDED"]
+    link_classes = {c.get("cid"): c.get("link_classification") for c in components}
+    mapped_cids = [cid for cid, cls in link_classes.items() if cls == "MAPPED"]
+    unmapped_cids = [cid for cid, cls in link_classes.items() if cls == "UNMAPPED"]
+    superseded_cids = [cid for cid, cls in link_classes.items() if cls == "SUPERSEDED"]
+    client_only_cids = [cid for cid, cls in link_classes.items() if cls == "CLIENT_ONLY"]
 
-    # ── Rule 3: every MAPPED component carries a canonical contract ID R1-R17;
-    #      non-route classifications are exempt ─────────────────────────────
+    # ── Rule 9 (computed totals, mutually exclusive, sum to 47) ───────────
+    totals = {"MAPPED": len(mapped_cids), "UNMAPPED": len(unmapped_cids),
+              "SUPERSEDED": len(superseded_cids), "CLIENT_ONLY": len(client_only_cids)}
+    check("manifest: classification totals sum to 47",
+          sum(totals.values()) == len(EXPECTED_CIDS),
+          f"sum={sum(totals.values())} totals={totals}")
+    print(f"    classification totals: MAPPED={totals['MAPPED']} UNMAPPED={totals['UNMAPPED']} "
+          f"SUPERSEDED={totals['SUPERSEDED']} CLIENT_ONLY={totals['CLIENT_ONLY']}")
+
+    # ── Rule 3: references resolve or carry explicit non-route
+    #      classification; unknown classifications fail ────────────────────
+    for cid in sorted(by_cid):
+        cls = link_classes[cid]
+        check(f"manifest: {cid} link_classification valid ({'/'.join(sorted(VALID_LINK_CLASSIFICATIONS))})",
+              cls in VALID_LINK_CLASSIFICATIONS,
+              f"classification={cls}")
+    unknown_classes = {cls for cls in link_classes.values() if cls not in VALID_LINK_CLASSIFICATIONS}
+    check("manifest: no unknown link classifications (e.g. GARBAGE)",
+          not unknown_classes, f"unknown={sorted(unknown_classes)}")
+
+    # classification/contract consistency: MAPPED requires canonical contract(s);
+    # non-MAPPED classifications may legitimately reference a contract for
+    # composition (e.g. AP-10 → R13 adapter over existing services while
+    # Weaver-authoritative task state remains UNMAPPED), so they are exempt.
     for cid in sorted(by_cid):
         c = by_cid[cid]
-        if classify_link(c.get("link_classification")) != "MAPPED":
-            continue  # explicit non-route classification (UNMAPPED/CLIENT_ONLY/SUPERSEDED)
-        canon = c.get("canonical_contract")
-        check(f"MAPPED component {cid} references canonical contract ID R1-R17",
-              canon in CANONICAL,
-              f"canonical_contract={canon}")
+        if link_classes[cid] != "MAPPED":
+            continue  # non-route classifications may reference contracts for composition
+        canon_list = canonical_contracts(c)
+        check(f"manifest: MAPPED component {cid} references canonical contract ID(s) R1-R17",
+              all(rid in by_rid for rid in canon_list) and len(canon_list) >= 1,
+              f"canonical_contracts={canon_list}")
+
+    # ── Rule 10: registry/document divergence + path-to-contract mismatch ──
+    for cid in mapped_cids:
+        c = by_cid[cid]
+        canon_list = canonical_contracts(c)
+        path_match = re.search(r"/api/weaver/v1/[A-Za-z0-9_/{}.-]+", c.get("api_contract", "") or "")
+        path = path_match.group(0) if path_match else None
+        ok = False
+        detail_parts = []
+        for rid in canon_list:
+            reg_path = rid_to_path.get(rid)
+            detail_parts.append(f"{rid}={reg_path}")
+            if path == reg_path:
+                ok = True
+            elif path in composed_index and composed_index[path]["via"] == rid:
+                ok = True  # documented composed sub-surface of this contract
+        check(f"manifest: MAPPED component {cid} path matches registry contract path(s)",
+              ok,
+              f"path={path} -> {' | '.join(detail_parts)}")
 
     # ── Rule 4: forward and reverse mappings agree (keyed by R-ID) ────────
+    reverse_mapping_by_contract = manifest.get("reverse_mapping_by_contract", {})
     by_contract = {rid: set(refs) for rid, refs in reverse_mapping_by_contract.items()}
-    for cid in mapped_cids:
-        canon = by_cid[cid].get("canonical_contract")
-        listed = by_contract.get(canon, set())
-        check(f"MAPPED component {cid} listed under canonical contract {canon}",
-              cid in listed, f"canon={canon} listed={sorted(listed)}")
 
-    # Reverse: every reverse_mapping_by_contract entry references a known component.
+    claim_by_contract = {rid: set() for rid in by_rid}
+    for cid in mapped_cids:
+        for rid in canonical_contracts(by_cid[cid]):
+            if rid in claim_by_contract:
+                claim_by_contract[rid].add(cid)
+
+    for cid in mapped_cids:
+        for rid in canonical_contracts(by_cid[cid]):
+            listed = by_contract.get(rid, set())
+            check(f"manifest: MAPPED component {cid} listed under contract {rid} in reverse mapping",
+                  cid in listed,
+                  f"contract={rid} listed={sorted(listed)}")
+
     for rid, ref_cids in reverse_mapping_by_contract.items():
-        check(f"reverse_mapping contract key {rid} is canonical (R1-R17)",
-              rid in CANONICAL, f"unknown key {rid}")
+        check(f"manifest: reverse_mapping contract key {rid} is canonical (R1-R17)",
+              rid in by_rid, f"unknown key {rid}")
         for ref_cid in ref_cids:
-            check(f"reverse_mapping {rid} references known component {ref_cid}",
+            check(f"manifest: reverse_mapping {rid} references known component {ref_cid}",
                   ref_cid in by_cid,
                   f"unknown component {ref_cid}" if ref_cid not in by_cid else "")
+            if ref_cid in by_cid:
+                ref_claims = canonical_contracts(by_cid[ref_cid])
+                check(f"manifest: reverse_mapping {rid} -> {ref_cid} is claimed by {ref_cid}",
+                      rid in ref_claims,
+                      f"ref_cid={ref_cid} claims={ref_claims}")
 
-    # No consumer listed under a contract that the component does not claim:
-    # every MAPPED component appears under exactly one contract (its own).
     for cid in mapped_cids:
-        canon = by_cid[cid].get("canonical_contract")
-        owning = [rid for rid, refs in by_contract.items() if cid in refs]
-        check(f"MAPPED component {cid} appears under exactly one contract",
-              owning == [canon],
-              f"owns={owning} canon={canon}")
+        canon_list = canonical_contracts(by_cid[cid])
+        owning = sorted([rid for rid, refs in by_contract.items() if cid in refs])
+        check(f"manifest: MAPPED component {cid} appears under exactly its canonical contract(s)",
+              owning == sorted(canon_list),
+              f"owns={owning} claims={sorted(canon_list)}")
 
-    # ── Rule 5: every canonical contract has consumers or orphan disposition ──
-    mapped_consumers = {rid: 0 for rid in CANONICAL}
+    # ── Rule 6: every canonical contract has consumers or orphan disposition ──
+    mapped_consumers = {rid: 0 for rid in by_rid}
     for cid in mapped_cids:
-        canon = by_cid[cid].get("canonical_contract")
-        if canon in CANONICAL:
-            mapped_consumers[canon] += 1
+        for rid in canonical_contracts(by_cid[cid]):
+            if rid in mapped_consumers:
+                mapped_consumers[rid] += 1
 
     orphaned_rids = set()
-    for key in orphan_contracts:
+    for key in manifest.get("orphan_contracts", {}):
         m = re.match(r"(R\d+)\b", key)
         if m:
             orphaned_rids.add(m.group(1))
-    check("orphan_contracts R-IDs are canonical (R1-R17)",
-          orphaned_rids <= set(CANONICAL),
-          f"orphaned={sorted(orphaned_rids)}")
+    check("manifest: orphan_contracts R-IDs are canonical (R1-R17)",
+          orphaned_rids <= set(by_rid), f"orphaned={sorted(orphaned_rids)}")
 
     for rid in sorted(orphaned_rids):
-        check(f"orphaned contract {rid} has no MAPPED consumers",
+        check(f"manifest: orphaned contract {rid} has no MAPPED consumers",
               mapped_consumers.get(rid, 0) == 0,
-              f"MAPPED consumers={mapped_consumers.get(rid, 0)}")
+              f"contract={rid} MAPPED consumers={mapped_consumers.get(rid, 0)}")
+
+    referenced_rids = set()
+    for cid in mapped_cids:
+        referenced_rids.update(canonical_contracts(by_cid[cid]))
+    unclaimed = sorted(referenced_rids - {rid for rid in referenced_rids if mapped_consumers.get(rid, 0) > 0} - orphaned_rids)
+    check("manifest: every referenced contract has consumers or an orphan disposition",
+          not unclaimed, f"unclaimed={unclaimed}")
+
+    # Every canonical contract (whether referenced or not) has consumers or an
+    # explicit orphan/reserved disposition.
+    contracts_with_consumers = {rid for rid in by_rid if mapped_consumers.get(rid, 0) > 0}
+    unclaimed_all = sorted(rid for rid in by_rid
+                           if rid not in contracts_with_consumers and rid not in orphaned_rids)
+    check("manifest: every canonical contract R1-R17 has consumers or an orphan disposition",
+          not unclaimed_all, f"consumerless non-orphan contracts={unclaimed_all}")
 
     print(f"    MAPPED consumers per contract: " +
-          ", ".join(f"{rid}={mapped_consumers[rid]}" for rid in sorted(CANONICAL)))
-    print(f"    superseded components: {sorted(superseded_cids)}")
-    print(f"    unmapped count: {unmapped_count}")
+          ", ".join(f"{rid}={mapped_consumers[rid]}" for rid in sorted(by_rid)))
 
-    # ── Rule 6: every MAPPED component has acceptance test identifiers ────
+    # ── Rule 7: MAPPED components have complete mandatory relationships ──
     for cid in mapped_cids:
-        at = by_cid[cid].get("acceptance_test", "") or ""
-        check(f"MAPPED component {cid} has non-empty acceptance_test",
+        c = by_cid[cid]
+        backend = c.get("backend_service", "") or ""
+        check(f"manifest: MAPPED component {cid} has non-empty backend_service",
+              bool(backend.strip()), f"cid={cid}")
+        gates = c.get("authority_gates", [])
+        check(f"manifest: MAPPED component {cid} has non-empty authority_gates subset of G1-G7",
+              bool(gates) and set(gates) <= AUTHORITY_GATES,
+              f"cid={cid} gates={gates}")
+        pstate = c.get("persistent_state", "") or ""
+        check(f"manifest: MAPPED component {cid} has non-empty persistent_state",
+              bool(pstate.strip()), f"cid={cid}")
+        at = c.get("acceptance_test", "") or ""
+        check(f"manifest: MAPPED component {cid} has non-empty acceptance_test",
               bool(at.strip()), f"cid={cid}")
 
-    # ── Rule 7: superseded endpoints never classified MAPPED ──────────────
+    # ── Rule 8: superseded endpoints never active ─────────────────────────
     for cid in sorted(by_cid):
         c = by_cid[cid]
-        path = extract_path(c.get("api_contract", ""))
-        is_superseded = path in SUPERSEDED_PATHS or "superseded" in (c.get("api_contract") or "").lower()
-        if is_superseded:
-            check(f"superseded path not MAPPED for component {cid}",
+        path_match = re.search(r"/api/weaver/v1/[A-Za-z0-9_/{}.-]+", c.get("api_contract", "") or "")
+        path = path_match.group(0) if path_match else None
+        if path in superseded_paths:
+            check(f"manifest: superseded path not MAPPED for component {cid}",
                   c.get("link_classification") != "MAPPED",
-                  f"classification={c.get('link_classification')} path={path}")
-
-    # ── Rule 8: any missing / contradictory relationship fails ────────────
-    # (every check above accumulates into the exit code)
+                  f"cid={cid} classification={c.get('link_classification')} path={path}")
+            check(f"manifest: component {cid} using superseded path is classified SUPERSEDED",
+                  c.get("link_classification") == "SUPERSEDED",
+                  f"cid={cid} classification={c.get('link_classification')}")
 
     passed = checks - len(errors)
     print(f"\nTRACEABILITY VALIDATION: {'PASSED' if not errors else 'FAILED'} "
           f"({passed}/{checks} checks passed, {len(components)} components, "
-          f"{len(mapped_cids)} MAPPED / {unmapped_count} UNMAPPED / {len(superseded_cids)} SUPERSEDED)")
+          f"{len(mapped_cids)} MAPPED / {len(unmapped_cids)} UNMAPPED / "
+          f"{len(superseded_cids)} SUPERSEDED / {len(client_only_cids)} CLIENT_ONLY)")
     if errors:
         print(f"Failed checks: {errors}")
         return 1

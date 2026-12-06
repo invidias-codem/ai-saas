@@ -4,10 +4,10 @@
 **Status:** DESIGN PROPOSAL ONLY. No routes implemented. No source writes. No commits. No runtime changes.  
 **Repository:** /Users/jjem/Projects/ai-saas  
 **Branch:** documentation/wvr-par-01-reconciliation  
-**Checkout HEAD:** a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf
-**Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor
-**Evidence consumed:** BACKEND_SOURCE_INVENTORY.md (B1, commit-pinned @ d3538784), COMPONENT_BACKEND_MAP.md (B2), AUTHORITY_MATRIX.md (B4)
-**Submission status:** Committed a2bf5458 on documentation/wvr-par-01-reconciliation, pushed to origin; PR #582 head = a2bf5458, OPEN/draft vs main, current candidate under independent review.
+**Checkout HEAD:** abc4b2d768c4acb70381876f28edb2ef9c907d25 (parent commit of this revision)
+**Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor; observed main cd6faa66333e8d6387079c822927142d7dc8816f (includes merged PR #576) is not present locally; baseline reconciliation against Weaver backend contracts performed read-only against dcbf122f (branch base) — no Weaver backend contract (`app/api/weaver/v1/*`) exists at dcbf122f or 80c49ad6, so baseline changes do not affect Weaver backend contracts.
+**Evidence consumed:** BACKEND_SOURCE_INVENTORY.md (B1, commit-pinned @ d3538784), COMPONENT_BACKEND_MAP.md (B2), AUTHORITY_MATRIX.md (B4), canonical_registry.json (WP-1 machine-readable registry)
+**Submission status:** committed abc4b2d7 on documentation/wvr-par-01-reconciliation, pushed to origin; PR #582 head = abc4b2d7, OPEN/draft vs main, current candidate under independent review.
 **Artifact location:** docs/architecture/weaver-experience/API_CONTRACTS.md (docs-only edit; read-only on production source — no source file created, modified, or deleted)
 
 ---
@@ -260,6 +260,16 @@ The structured registry below is the canonical record of contract IDs and classi
 - **UNMAPPED** — no server state identified; carried as gap, no backend state invented: R7 `/evolution` store, R13 Weaver-authoritative task state, R9 `muse_devices` registry / `deviceSync` persistence (G2).
 - **SUPERSEDED** — endpoints outside the canonical registry that must not be claimed active: B2's `/api/v1/*` proposed paths superseded by `/api/weaver/v1/`; `/actions` subsumed by R5 (`POST /realtime`) + R17 (`/approvals`).
 
+**Machine-readable registry.** The structured registry above is reproduced in machine-readable form at
+`docs/architecture/weaver-experience/canonical_registry.json` (R1–R17: methods, canonical paths,
+classifications, delegation targets, authority gates, unresolved dependencies; composed operations with
+explicit contract references and operation identifiers; multi-contract relationships, e.g. AP-13 action
+submission via R5 `POST /realtime` and approval gating via R17 `/approvals`). The fail-closed validator
+`docs/architecture/weaver-experience/validate_traceability.py` loads this registry rather than a
+hardcoded dictionary, and `traceability_manifest.json` references canonical contract IDs R1–R17 (not
+independent proposed endpoint strings). Prose alias declarations do not register endpoints — only the
+§2 table, this §2.1 block, and `canonical_registry.json` constitute registration.
+
 **Composed behaviors (COMPOSED — no dedicated route).**
 
 | Behavior | Composed via | Notes |
@@ -375,7 +385,27 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
   - (e) client `approval_decision=approve` → ignored; approvals only via R17 server-side.
   - (f) replay / stale idempotency key → 409 (WP-IR3 consistency).
   - (g) attempt to bypass R3 expression revision checking through R4 interaction events → rejected; R4 events do not mutate expression state; R3 PUT requires `If-Match` on `/expression` independently.
-- **Acceptance criteria:** duplicate idempotency key returns existing event without side effect; events immutable after write; **R4 interaction events do not mutate R3 expression state** (no bypass of R3 `If-Match` / 409); expression state updates only via R3 PUT (`/expression` with `If-Match: revision`); every R3 PUT appends a `WeaverInteractionEventRecordV1` record (R4) and expression state remains a server-computed projection of that event log (never a client-asserted record).
+
+### R4 event-type authority matrix
+
+| Event type | Origin | Authority | Client may originate? |
+|---|---|---|---|
+| `message_sent` | client intent | client-intent event; `trust_classification = UNVERIFIED` on ingest | Yes — via `WeaverInteractionEventInputV1` |
+| `action_queued` | client intent | client-intent event; queues via R5; requires R17 server approval before execution | Yes — via `WeaverInteractionEventInputV1` |
+| `action_completed` | trusted server execution only | set by R17 approval path / Relay execution; never client-asserted | **No** — rejected → 400 |
+| `message_received` | trusted server execution only | set by `conversationEngine` on message delivery; never client-asserted | **No** — rejected → 400 |
+| `delta_applied` | trusted server execution only | set by DeltaEngine / World Model promotion path (R10); never client-asserted | **No** — rejected → 400 |
+
+**Nested payload allowlists (validated server-side on POST):**
+- `message_sent`: `{ text, reply_to, message_type }` — additional keys ignored.
+- `action_queued`: `{ action_type, payload_ref, device_id }` — additional keys ignored; `action_type` must appear in `SAFE_WITHOUT_APPROVAL_ACTIONS` or route to R17 approvals.
+- `action_completed`, `message_received`, `delta_applied`: no client payload allowlist — these event types are not client-originable; any POST asserting them is rejected → 400.
+
+**Aggregate identity binding:** `user_id` is server-derived from the authenticated Clerk session (never client-supplied); `workspace_id` is derived via workspace RBAC; organizational aggregates require workspace membership. R4 binds each event to authenticated ownership and workspace authorization before append.
+
+**R3/R4 boundary preserved:** R4 interaction events do not mutate R3 expression state; R3 PUT requires `If-Match: revision` independently (optimistic concurrency, stale → 409); every R3 PUT appends a `WeaverInteractionEventRecordV1` record (R4). Approval authority remains with R17 server-side (R17 independent approval authority); R5 `/realtime` never accepts a client `requires_approval`.
+
+**Acceptance criteria:** duplicate idempotency key returns existing event without side effect; events immutable after write; **R4 interaction events do not mutate R3 expression state** (no bypass of R3 `If-Match` / 409); expression state updates only via R3 PUT (`/expression` with `If-Match: revision`); every R3 PUT appends a `WeaverInteractionEventRecordV1` record (R4) and expression state remains a server-computed projection of that event log (never a client-asserted record).
 
 #### R5 GET/POST /realtime
 - **Request schema:** GET SSE stream `Accept: text/event-stream`, query `{ cursor, aggregate_types }`; POST body `{ action_type, payload, device_id }` — `requires_approval` is not a client field and is never accepted from client input

@@ -8,7 +8,7 @@
     "baseline_sha": "dcbf122f18292775c343064d1ac90d4dcee014db",
     "report": "docs/architecture/weaver-experience/B_RECONCILE_REPORT.md"
   },
-  "submission_status": "checkout HEAD 7936f7e410c05d408e6428876e5068fd6ef79729 (parent commit of this revision); PR #582 head advances with this revision; final candidate SHA captured by the commit that lands this section — not embedded self-referentially.",
+  "submission_status": "checkout HEAD abc4b2d768c4acb70381876f28edb2ef9c907d25 (parent commit of this revision); PR #582 head advances with this revision; final candidate SHA captured by the commit that lands this section — not embedded self-referentially.",
   "note": "link_classification = MAPPED only when every forward chain link (UI component -> API contract -> backend service -> authority gate -> persistent state -> acceptance test) exists per the source of record AND the component's api_contract resolves to a canonical contract ID (R1-R17) either directly or as a documented sub-surface. COMPOSED = route behavior composed over an existing canonical contract without a dedicated route row (e.g. /pulse -> R3). CLIENT_ONLY = no API contract, client-side surface only. UNMAPPED = no authoritative server state; no backend state invented. SUPERSEDED = path outside the canonical registry or outside registered sub-surfaces; must never be classified MAPPED. api_contract reflects B2's Proposed API column; canonical_contract is the resolved R1-R17 identifier (null for UNMAPPED/SUPERSEDED).",
   "components": [
     {"cid":"GP-01","component":"Pulse expression","api_contract":"POST /api/weaver/v1/pulse","canonical_contract":"R3","backend_service":"app/api/memory/events/route.ts + memory_bank","authority_gates":["G3","G4","G5"],"persistent_state":"memory_bank / wm_events","acceptance_test":"pulse stored + retrievable","link_classification":"MAPPED"},
@@ -44,7 +44,7 @@
     {"cid":"AP-10","component":"Tasks","api_contract":"R13 /tasks","canonical_contract":"R13","backend_service":"UNMAPPED (no Weaver task store)","authority_gates":["G3","G4","G5"],"persistent_state":"UNMAPPED","acceptance_test":"task CRUD via adapter over existing agent_tasks","link_classification":"UNMAPPED"},
     {"cid":"AP-11","component":"Memory","api_contract":"GET /api/weaver/v1/memory/workspace","canonical_contract":"R6","backend_service":"lib/memory/*","authority_gates":["G3","G4","G5"],"persistent_state":"memory_bank + graph","acceptance_test":"memory queryable","link_classification":"MAPPED"},
     {"cid":"AP-12","component":"Devices","api_contract":"GET /api/weaver/v1/devices","canonical_contract":null,"backend_service":"lib/deviceSync.ts (in-memory — G2); app/api/sync/devices/","authority_gates":["G2","G3","G4","G5"],"persistent_state":"UNMAPPED (not authoritative — G2)","acceptance_test":"devices listed","link_classification":"UNMAPPED"},
-    {"cid":"AP-13","component":"Actions","api_contract":"POST /api/weaver/v1/actions","canonical_contract":"R17","backend_service":"lib/relay/gateway.ts; app/api/relay/{trigger,result}/","authority_gates":["G3","G4","G5"],"persistent_state":"relay_commands","acceptance_test":"action executed","link_classification":"MAPPED"},
+    {"cid":"AP-13","component":"Actions","api_contract":"POST /api/weaver/v1/actions","canonical_contract":"R17","canonical_contracts":["R5","R17"],"backend_service":"lib/relay/gateway.ts; app/api/relay/{trigger,result}/","authority_gates":["G3","G4","G5"],"persistent_state":"relay_commands","acceptance_test":"action executed","link_classification":"MAPPED"},
     {"cid":"AP-14","component":"Conversation","api_contract":"POST /api/weaver/v1/conversation/pro","canonical_contract":"R8","backend_service":"app/api/conversations/route.ts; conversationEngine.ts","authority_gates":["G3","G4","G5"],"persistent_state":"conversation messages","acceptance_test":"message sent","link_classification":"MAPPED"},
     {"cid":"AP-15","component":"Plan and usage","api_contract":"GET /api/weaver/v1/plan/usage","canonical_contract":"R16","backend_service":"lib/credits.ts; app/api/plan/check/","authority_gates":["G3","G5"],"persistent_state":"supporter_credits","acceptance_test":"usage accurate","link_classification":"MAPPED"},
     {"cid":"AP-16","component":"Teams","api_contract":"GET/POST /api/weaver/v1/teams","canonical_contract":null,"backend_service":"lib/security/workspaceAccess.ts; app/api/workspaces/","authority_gates":["G3","G4","G5"],"persistent_state":"workspaces + organization_members","acceptance_test":"membership accurate","link_classification":"SUPERSEDED"},
@@ -64,7 +64,7 @@
     "R2": ["WE-03","WE-11"],
     "R3": ["GP-01","GP-06"],
     "R4": [],
-    "R5": ["GP-04","WE-02","WE-05"],
+    "R5": ["GP-04","WE-02","WE-05","AP-13"],
     "R6": ["WE-04","WE-07","AP-11","LO-04"],
     "R7": [],
     "R8": ["WE-08","AP-14"],

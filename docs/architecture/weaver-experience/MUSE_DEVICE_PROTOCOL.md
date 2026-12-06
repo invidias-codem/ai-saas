@@ -3,12 +3,12 @@
 **Work package:** B5 — WVR-PAR-01.2 Track B correction (WEX-R05: persistent Weaver identity vs session/device credentials; WEX-R02: server-authoritative expression state, device side)
 **Status:** PROPOSED design only. Not implemented. No firmware, no hardware, no source writes, no live sensor collection, no production changes. Docs-only edit.
 **Repository:** /Users/jjem/Projects/ai-saas
-**Branch inspected:** documentation/wvr-par-01-reconciliation (checkout HEAD 7936f7e410c05d408e6428876e5068fd6ef79729 (parent commit); PR #582 head advances with this revision)
+**Branch inspected:** documentation/wvr-par-01-reconciliation (checkout HEAD abc4b2d768c4acb70381876f28edb2ef9c907d25 (parent commit); PR #582 head advances with this revision)
 **Baseline (origin/main):** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor; Muse protocol re-attested against dcbf122f Relay endpoints (all six present), drift risk: none
 **Consumed inputs:** BACKEND_SOURCE_INVENTORY.md (B1), AUTHORITY_MATRIX.md + THREAT_MODEL.md (B4), API_CONTRACTS.md (B3 WeaverIdentityV1)
 **Relay baseline inspected (read-only):** /api/relay/exchange, observe, poll, result, intent, trigger
 **Evidence artifact location:** /Users/jjem/.hermes/cache/scratch/MUSE_DEVICE_PROTOCOL.md (scratch; deliberately NOT written into /Users/jjem/Projects/ai-saas source tree)
-**Submission status:** WP-IR5 (WVR-PAR-01.3) — committed 7936f7e410c05d408e6428876e5068fd6ef79729, pushed; PR #582 head 7936f7e4 (parent of this revision) — OPEN/draft, awaiting independent re-review.
+**Submission status:** committed abc4b2d7 on documentation/wvr-par-01-reconciliation, pushed to origin; PR #582 head = abc4b2d7, OPEN/draft vs main, awaiting independent re-review.
 
 ---
 

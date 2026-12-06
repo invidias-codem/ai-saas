@@ -4,9 +4,9 @@
 **Work package:** B4  
 **Status:** Read-only design artifact (Lattice OS read-only design plane). No source writes, no production changes, no approved billing changes.  
 **Repository:** /Users/jjem/Projects/ai-saas  
-**Branch:** documentation/wvr-par-01-reconciliation @ a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf  
+**Branch:** documentation/wvr-par-01-reconciliation @ abc4b2d768c4acb70381876f28edb2ef9c907d25 (parent commit of this revision; PR #582 head advances with this revision)  
 **Baseline SHA:** dcbf122f18292775c343064d1ac90d4dcee014db — remote main HEAD verified; local main 80c49ad6c6c01f6f665b839695b6f26135041a54 is an ancestor; gates G1–G7 re-attested against dcbf122f sources (all enforcement points present), drift risk: none  
-**Submission status:** checkout HEAD a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf (verified = PR #582 head via `gh pr view 582`); PR #582 head = a2bf5458, OPEN/draft vs main, awaiting independent re-review. WP-5 edits (this header) uncommitted, pending WVR-PAR-01.4 commit.
+**Submission status:** committed abc4b2d7 on documentation/wvr-par-01-reconciliation, pushed to origin; PR #582 head = abc4b2d7, OPEN/draft vs main, awaiting independent re-review.
 **Ecosystem term:** "Weaver" = the user-facing intelligence inside Lattice OS (see app/api/guest-chat/route.ts).
 
 ---
