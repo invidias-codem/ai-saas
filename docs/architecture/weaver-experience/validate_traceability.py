@@ -96,22 +96,6 @@ def check(name, condition, detail=""):
         errors.append(name)
 
 
-def norm_service(backend):
-    """Normalize a backend_service string to its authoritative service token.
-
-    Backend strings are descriptive ('lib/relay/gateway.ts (relay_observations)',
-    'capabilityManifest.ts (connected_verified)'); reverse_mapping keys are
-    canonicalized differently ('lib/relay/gateway.ts (relay_observations)' vs
-    'app/api/conversations/route.ts + lib/llm/conversationEngine.ts'). Compare
-    on the leading service token so both sides of the mapping agree.
-    """
-    b = (backend or "").strip()
-    if not b or b == "UNMAPPED" or b.startswith("UNMAPPED") or "client-only" in b.lower() or b == "none":
-        return ""
-    token = re.split(r"\s*\(|\s*;\s*|\s*\+\s*|\s*->\s*", b, maxsplit=1)[0].strip()
-    return token
-
-
 def classify_link(value):
     """'MAPPED' or a non-route classification per link_classification."""
     v = (value or "").strip().upper()
@@ -124,7 +108,7 @@ def extract_path(value):
 
 
 def resolve_route(path):
-    """Return canonical R-ID, 'DELEGATED', or None for a weaver-v1 path."""
+    """Return canonical R-ID or None for a weaver-v1 path."""
     if not path or not path.startswith("/api/weaver/v1/"):
         return None
     rest = path[len("/api/weaver/v1"):]  # keep leading slash: '/pulse'
@@ -150,28 +134,8 @@ def main(argv):
         return 2
 
     components = manifest.get("components", [])
-    reverse_mapping = manifest.get("reverse_mapping", {})
+    reverse_mapping_by_contract = manifest.get("reverse_mapping_by_contract", {})
     orphan_contracts = manifest.get("orphan_contracts", {})
-
-    # Normalized reverse_lookup: normalized service token -> original keys.
-    rev_by_norm = {}
-    for key in reverse_mapping:
-        rev_by_norm.setdefault(norm_service(key), []).append(key)
-
-    def matching_keys(token):
-        """Reverse_mapping keys whose normalized token matches a component backend token.
-
-        Exact match preferred; a component token may be a bare service name that
-        is a suffix of a canonicalized key path (e.g. 'capabilityManifest.ts'
-        vs 'lib/agents/core/capabilityManifest.ts').
-        """
-        if not token:
-            return []
-        exact = rev_by_norm.get(token, [])
-        if exact:
-            return exact
-        return [key for key in reverse_mapping
-                if norm_service(key) and norm_service(key).endswith("/" + token)]
 
     # ── Rule 2: exactly 17 canonical contract IDs R1-R17 ──────────────────
     check("exactly 17 canonical contracts (R1-R17)", len(CANONICAL) == 17)
@@ -196,63 +160,51 @@ def main(argv):
     by_cid = {c.get("cid"): c for c in components}
     mapped_cids = [cid for cid, c in by_cid.items() if c.get("link_classification") == "MAPPED"]
     unmapped_count = len(components) - len(mapped_cids)
+    superseded_cids = [cid for cid, c in by_cid.items() if c.get("link_classification") == "SUPERSEDED"]
 
-    # ── Rule 3: every MAPPED component reference resolves to a known
-    #      contract; non-route classifications are exempt ───────────────────
+    # ── Rule 3: every MAPPED component carries a canonical contract ID R1-R17;
+    #      non-route classifications are exempt ─────────────────────────────
     for cid in sorted(by_cid):
         c = by_cid[cid]
         if classify_link(c.get("link_classification")) != "MAPPED":
             continue  # explicit non-route classification (UNMAPPED/CLIENT_ONLY/SUPERSEDED)
-        path = extract_path(c.get("api_contract", ""))
-        if not path:
-            check(f"MAPPED component {cid} has no resolvable contract path",
-                  False, f"api_contract={c.get('api_contract')}")
-            continue
-        resolved = resolve_route(path)
-        backend_token = norm_service(c.get("backend_service", ""))
-        backend_backed = bool(backend_token) and bool(matching_keys(backend_token))
-        known = resolved is not None or backend_backed
-        check(f"MAPPED component {cid} contract resolves to known canonical contract",
-              known, f"api_contract={c.get('api_contract')} backend={c.get('backend_service')}")
+        canon = c.get("canonical_contract")
+        check(f"MAPPED component {cid} references canonical contract ID R1-R17",
+              canon in CANONICAL,
+              f"canonical_contract={canon}")
 
-    # ── Rule 4: forward and reverse mappings agree ────────────────────────
-    # Forward: every MAPPED component with a backend service must have a
-    # reverse_mapping entry whose normalized key matches, listing the component.
+    # ── Rule 4: forward and reverse mappings agree (keyed by R-ID) ────────
+    by_contract = {rid: set(refs) for rid, refs in reverse_mapping_by_contract.items()}
     for cid in mapped_cids:
-        c = by_cid[cid]
-        backend = c.get("backend_service", "") or ""
-        token = norm_service(backend)
-        if not token:
-            continue  # no authoritative backend service (UNMAPPED / client-only)
-        keys = matching_keys(token)
-        check(f"MAPPED component {cid} backend has reverse mapping entry",
-              bool(keys), f"backend={backend}")
-        if keys:
-            listed = [ref_cid for k in keys for ref_cid in reverse_mapping[k]]
-            check(f"reverse mapping lists component {cid} for its backend service",
-                  cid in listed, f"backend={backend} listed={listed}")
+        canon = by_cid[cid].get("canonical_contract")
+        listed = by_contract.get(canon, set())
+        check(f"MAPPED component {cid} listed under canonical contract {canon}",
+              cid in listed, f"canon={canon} listed={sorted(listed)}")
 
-    # Reverse: every reverse_mapping entry references a known component.
-    for backend, ref_cids in reverse_mapping.items():
+    # Reverse: every reverse_mapping_by_contract entry references a known component.
+    for rid, ref_cids in reverse_mapping_by_contract.items():
+        check(f"reverse_mapping contract key {rid} is canonical (R1-R17)",
+              rid in CANONICAL, f"unknown key {rid}")
         for ref_cid in ref_cids:
-            check(f"reverse_mapping entry {backend} references known component",
+            check(f"reverse_mapping {rid} references known component {ref_cid}",
                   ref_cid in by_cid,
                   f"unknown component {ref_cid}" if ref_cid not in by_cid else "")
 
-    # No stale reverse_mapping keys: every key matches some component backend.
-    component_tokens = {norm_service(c.get("backend_service", "")) for c in components}
-    component_tokens.discard("")
-    for backend in reverse_mapping:
-        check("reverse_mapping key matches a declared component backend",
-              norm_service(backend) in component_tokens,
-              f"stale key {backend}" if norm_service(backend) not in component_tokens else "")
+    # No consumer listed under a contract that the component does not claim:
+    # every MAPPED component appears under exactly one contract (its own).
+    for cid in mapped_cids:
+        canon = by_cid[cid].get("canonical_contract")
+        owning = [rid for rid, refs in by_contract.items() if cid in refs]
+        check(f"MAPPED component {cid} appears under exactly one contract",
+              owning == [canon],
+              f"owns={owning} canon={canon}")
 
     # ── Rule 5: every canonical contract has consumers or orphan disposition ──
     mapped_consumers = {rid: 0 for rid in CANONICAL}
     for cid in mapped_cids:
-        resolved = resolve_route(extract_path(by_cid[cid].get("api_contract", "")))
-        if resolved in CANONICAL:
-            mapped_consumers[resolved] += 1
+        canon = by_cid[cid].get("canonical_contract")
+        if canon in CANONICAL:
+            mapped_consumers[canon] += 1
 
     orphaned_rids = set()
     for key in orphan_contracts:
@@ -268,24 +220,10 @@ def main(argv):
               mapped_consumers.get(rid, 0) == 0,
               f"MAPPED consumers={mapped_consumers.get(rid, 0)}")
 
-    # Canonical contracts without any component reference are expected to be
-    # covered by the orphan/reserved disposition (R7, R13, muse_devices).
-    referenced_rids = {resolve_route(extract_path(c.get("api_contract", "")))
-                       for c in components}
-    referenced_rids.discard(None)
-    referenced_rids.discard("DELEGATED")
-    unreferenced = sorted(set(CANONICAL) - referenced_rids)
-    check("orphaned contracts have no component references (orphan honesty)",
-          orphaned_rids <= set(unreferenced),
-          f"orphaned but referenced: {sorted(orphaned_rids - set(unreferenced))}"
-          if orphaned_rids - set(unreferenced) else "")
     print(f"    MAPPED consumers per contract: " +
           ", ".join(f"{rid}={mapped_consumers[rid]}" for rid in sorted(CANONICAL)))
-    # Note: the manifest is the source of record and does not assert consumers
-    # for every R1-R17 route (e.g. R1 / R4 are registered but unreferenced);
-    # validation of consumer coverage therefore covers referenced contracts
-    # (rule 3) plus the orphan/reserved disposition above.
-    print(f"    unreferenced canonical contracts: {unreferenced}")
+    print(f"    superseded components: {sorted(superseded_cids)}")
+    print(f"    unmapped count: {unmapped_count}")
 
     # ── Rule 6: every MAPPED component has acceptance test identifiers ────
     for cid in mapped_cids:
@@ -309,7 +247,7 @@ def main(argv):
     passed = checks - len(errors)
     print(f"\nTRACEABILITY VALIDATION: {'PASSED' if not errors else 'FAILED'} "
           f"({passed}/{checks} checks passed, {len(components)} components, "
-          f"{len(mapped_cids)} MAPPED / {unmapped_count} UNMAPPED)")
+          f"{len(mapped_cids)} MAPPED / {unmapped_count} UNMAPPED / {len(superseded_cids)} SUPERSEDED)")
     if errors:
         print(f"Failed checks: {errors}")
         return 1

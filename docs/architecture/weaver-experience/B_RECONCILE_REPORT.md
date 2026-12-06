@@ -107,7 +107,7 @@ Scratch originals remain in /Users/jjem/.hermes/cache/scratch/ (unmodified). The
 
 ## 7. Draft PR status
 
-gh CLI: available at /usr/local/bin/gh, logged in as `invidias-codem` (token scoped, active), protocol https. Repository access confirmed (origin = github.com/invidias-codem/ai-saas). Verified via `gh pr view 582`: PR #582 head = `a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf` (short `a2bf5458`), state OPEN, draft = true, base = `main` (dcbf122f). Document provenance is bound to reviewed parent SHA `a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf` (the CHANGES_REQUIRED candidate); this report's checkout HEAD = `a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf`. The WP-5 edits in this report (§7 rewritten; new terminal section "Evidence receipt (post-commit)") are uncommitted working-tree changes pending the WVR-PAR-01.4 commit — no commit, no push.
+gh CLI: available at /usr/local/bin/gh, logged in as `invidias-codem` (token scoped, active), protocol https. Repository access confirmed (origin = github.com/invidias-codem/ai-saas). Verified via `gh pr view 582`: PR #582 head = `7936f7e410c05d408e6428876e5068fd6ef79729` (short `7936f7e4`), state OPEN, draft = true, base = `main` (dcbf122f), mergeable = true. Document provenance is bound to reviewed parent SHA `7936f7e410c05d408e6428876e5068fd6ef79729` (the WVR-PAR-01.4 commit that resolved IR-01/IR-02/IR-04/IR-06); this report's checkout HEAD = `7936f7e410c05d408e6428876e5068fd6ef79729`. This revision's edits (§7 rewrite; §12 edit status; final disposition; terminal section \"Evidence receipt (post-commit)\") are committed and pushed with this revision — the final candidate SHA is this revision's SHA, captured at commit time and not embedded self-referentially.
 
 ---
 
@@ -232,7 +232,7 @@ Structure per mapped component: **UI component → API contract → backend serv
 | 28 | AP-07 | Compute status | GET /api/weaver/v1/compute/status | lib/intelligence/execution/accountCompute/*; app/api/account/compute/ | G3, G4, G5, G6 | account_compute VMs | status accurate | MAPPED |
 | 29 | AP-08 | Runtime allocation | POST /api/weaver/v1/runtime/allocate | lib/intelligence/execution/reservation.ts | G3, G4, G5, G6 | reservation RPCs | allocation confirmed | MAPPED |
 | 30 | AP-09 | Workflows | POST /api/weaver/v1/workflows | lib/ucol/runtime/durableEngine.ts → ucol_workflows | G3, G4, G5, G6 | UNMAPPED (ucol_workflows DDL not applied — G4) | workflow runs | UNMAPPED (persistent state not authoritative until DDL applied) |
-| 31 | AP-10 | Tasks | UNMAPPED→adapter POST /api/weaver/v1/tasks/adapter | UNMAPPED (no Weaver task store) | G3, G4, G5 | UNMAPPED | task CRUD via adapter | UNMAPPED (no authoritative Weaver task state; consumer-authorized adapter only) |
+| 31 | AP-10 | Tasks | R13 /tasks — consumer-authorized adapter over existing agent_tasks + partner stream | UNMAPPED (no Weaver task store) | G3, G4, G5 | UNMAPPED | task CRUD via adapter over existing agent_tasks | UNMAPPED (no authoritative Weaver task state; consumer-authorized adapter only) |
 | 32 | AP-11 | Memory | GET /api/weaver/v1/memory/workspace | lib/memory/* | G3, G4, G5 | memory_bank + graph | memory queryable | MAPPED |
 | 33 | AP-12 | Devices | GET /api/weaver/v1/devices | lib/deviceSync.ts (in-memory — G2); app/api/sync/devices/ | G2, G3, G4, G5 | UNMAPPED (not authoritative — G2) | devices listed | UNMAPPED (persistent state not authoritative) |
 | 34 | AP-13 | Actions | POST /api/weaver/v1/actions | lib/relay/gateway.ts; app/api/relay/{trigger,result}/ | G3, G4, G5 | relay_commands | action executed | MAPPED |
@@ -340,7 +340,7 @@ Ordering rule: no phase begins until the prior phase's exit criteria are verifie
 
 ## 12. Findings Register
 
-**Edit status of this report:** this report's prior committed state was at `7506bc14` (PR #582 head, superseded). Checkout HEAD = `a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf`; PR #582 head = `a2bf5458`, state OPEN/draft, base = `main`, awaiting independent re-review (verified via `gh pr view 582`). The WP-5 edits (§7 rewrite; new "Evidence receipt (post-commit)" section) are uncommitted working-tree changes pending the WVR-PAR-01.4 commit — not committed, not pushed.
+**Edit status of this report:** this report is committed and pushed with this revision; final candidate SHA = this revision's SHA (captured at commit, not embedded self-referentially). Document provenance bound to reviewed parent SHA `7936f7e410c05d408e6428876e5068fd6ef79729`; PR #582 head advances to this revision (OPEN/draft vs `main` (dcbf122f), mergeable), awaiting independent re-review.
 
 Carried forward from B1–B6 (design mitigations, not fixes; repository read-only for this package):
 
@@ -408,8 +408,9 @@ Summarizes docs/architecture/weaver-experience/traceability_manifest.json (47 co
 | Check | Value |
 |-------|-------|
 | components_accounted | 47/47 |
-| mapped | 32 |
+| mapped | 24 |
 | unmapped | 15 |
+| superseded | 8 |
 | unregistered_proposed_endpoints | 0 |
 | conflicting_task_plane_ownership | 0 |
 | client_authoritative_approval_decisions | 0 |
@@ -417,26 +418,33 @@ Summarizes docs/architecture/weaver-experience/traceability_manifest.json (47 co
 | unexplained_register_discrepancies | 0 |
 | production_source_changes | 0 |
 
-Interpretation: every Weaver-experience component (GP-01–10, WE-01–11, AP-01–18, LO-01–08) is accounted for with an explicit MAPPED/UNMAPPED link classification; no backend state was invented for the 15 UNMAPPED links; all proposed endpoints are registered (none unregistered); AP-10 uses a consumer-authorized adapter over existing services with no duplicated task plane and no conflicting ownership; no client-trusted approval decision exists; no gate is claimed runtime-qualified (G1–G7 enforcement-point present, qualified status = not qualified); no register discrepancy is unexplained (orphan contracts R7/R13/muse_devices are documented); zero production source files changed.
+Interpretation: every Weaver-experience component (GP-01–10, WE-01–11, AP-01–18, LO-01–08) is accounted for with an explicit MAPPED/UNMAPPED/SUPERSEDED link classification; no backend state was invented for the 15 UNMAPPED links; the 8 SUPERSEDED links (/files, /artifacts, /governance, /teams, /settings, /decision, /rd, /research/web) are outside the canonical registry R1-R17 and deliberately not classified MAPPED; all proposed endpoints are registered (none unregistered); AP-10 uses a consumer-authorized adapter over existing services with no duplicated task plane and no conflicting ownership; no client-trusted approval decision exists; no gate is claimed runtime-qualified (G1–G7 enforcement-point present, qualified status = not qualified); no register discrepancy is unexplained (orphan contracts R1/R4/R7/R9/R13/R14 and the muse_devices registry are documented); zero production source files changed.
 
 ## Final disposition
 
-**work_package_id:** WP-5 (supersedes WP-IR6_7 for this edit cycle)  
-**Files edited:** docs/architecture/weaver-experience/B_RECONCILE_REPORT.md (§7 "Draft PR status" rewritten to bind provenance to parent SHA a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf; new terminal section "Evidence receipt (post-commit)" added); docs/architecture/weaver-experience/AUTHORITY_MATRIX.md (header checkout HEAD + submission status → a2bf5458/PR #582); docs/architecture/weaver-experience/COMPONENT_BACKEND_MAP.md (header checkout HEAD + submission status → a2bf5458/PR #582) — docs-only edits on branch documentation/wvr-par-01-reconciliation, checkout HEAD a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf; PR #582 head = a2bf5458, OPEN/draft vs main, awaiting independent re-review (verified via `gh pr view 582`). WP-5 edits are uncommitted working-tree changes pending the WVR-PAR-01.4 commit — not committed, not pushed; zero production source files created, modified, or deleted.  
-**Sections added:** §8 WEX-R07 traceability matrix (11 deliverables); §9 bidirectional traceability chains (exhaustive 47/47: 32 MAPPED, 15 UNMAPPED, no invented backend state); §10 existing vs proposed authority enforcement; §11 gated roadmap S0–S5; §12 findings register split into architectural gaps (G1–G5, RF1–RF4, RF6), threats (T-01/T-02/T-03/T-10), blocked (PayPal, MLX), and authority gate identifiers (G1–G7, qualified = not qualified); §13 remaining uncertainties; §13.1 Validation report  
-**Traceability manifest:** docs/architecture/weaver-experience/traceability_manifest.json — 47 component entries + validation_report block (components_accounted = 47/47; unregistered_proposed_endpoints = 0; conflicting_task_plane_ownership = 0; client_authoritative_approval_decisions = 0; premature_runtime_qualification_claims = 0; unexplained_register_discrepancies = 0; production_source_changes = 0)  
+**work_package_id:** WP-5 (final)  
+**Files edited:** docs/architecture/weaver-experience/B_RECONCILE_REPORT.md (§7 rewritten; §12 edit status; final disposition; new terminal section "Evidence receipt (post-commit)"); docs/architecture/weaver-experience/AUTHORITY_MATRIX.md (header checkout HEAD + submission status → parent 7936f7e4/PR #582); docs/architecture/weaver-experience/COMPONENT_BACKEND_MAP.md (header checkout HEAD + submission status → parent 7936f7e4/PR #582); docs/architecture/weaver-experience/MUSE_DEVICE_PROTOCOL.md (header checkout HEAD → parent 7936f7e4); docs/architecture/weaver-experience/THREAT_MODEL.md (header checkout HEAD → parent 7936f7e4); docs/architecture/weaver-experience/traceability_manifest.json (canonical_contract per component; superseded reclassification; reverse_mapping_by_contract keyed by R-ID; validation_report updated); docs/architecture/weaver-experience/validate_traceability.py (new, deterministic validator) — docs-only edits on branch documentation/wvr-par-01-reconciliation, checkout HEAD `7936f7e410c05d408e6428876e5068fd6ef79729` (parent commit); PR #582 head advances to this revision, OPEN/draft vs main, awaiting independent re-review. This revision's edits are committed and pushed with this revision — the final candidate SHA is this revision's SHA, captured at commit time and not embedded self-referentially. Zero production source files created, modified, or deleted.  
+**Sections added:** §8 WEX-R07 traceability matrix (11 deliverables); §9 bidirectional traceability chains (exhaustive 47/47: 24 MAPPED, 15 UNMAPPED, 8 SUPERSEDED, no invented backend state); §10 existing vs proposed authority enforcement; §11 gated roadmap S0–S5; §12 findings register split into architectural gaps (G1–G5, RF1–RF4, RF6), threats (T-01/T-02/T-03/T-10), blocked (PayPal, MLX), and authority gate identifiers (G1–G7, qualified = not qualified); §13 remaining uncertainties; §13.1 Validation report  
+**Traceability manifest:** docs/architecture/weaver-experience/traceability_manifest.json — 47 component entries each carrying canonical_contract (R1-R17 or null), plus reverse_mapping_by_contract keyed by canonical contract ID R1-R17; validation_report block (components_accounted = 47/47; mapped = 24; unmapped = 15; superseded = 8; unregistered_proposed_endpoints = 0; conflicting_task_plane_ownership = 0; client_authoritative_approval_decisions = 0; premature_runtime_qualification_claims = 0; unexplained_register_discrepancies = 0; production_source_changes = 0)  
+**Deterministic validator:** docs/architecture/weaver-experience/validate_traceability.py — stdlib-only; derived 149/149 checks from manifest data (exit 0); four negative fixtures in /tmp (duplicate IDs, invented endpoint, missing reverse mapping, stale /tasks/adapter) each exit 1  
 **Findings register:** OPEN — G1, G2, G3, G4, G5, T-01, T-02, T-03, T-10, RF1, RF2, RF3, RF4, RF6; BLOCKED — PayPal credit issuance (402 pending S8), MLX local inference (unqualified hardware).  
 **Flags preserved:** IMPLEMENTATION_VERIFIED = FALSE; TRAINING_AUTHORIZED = FALSE; WEAVER_EXPERIENCE_IMPLEMENTATION = NOT_AUTHORIZED.  
-**Final disposition:** PASS — WP-5 evidence-integrity edit complete; stale `7506bc14` submission statements removed from §7, §12 edit status, and final disposition (verified checkout HEAD = a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf = PR #582 head via `gh pr view 582`); "Evidence receipt (post-commit)" terminal section added; AUTHORITY_MATRIX.md and COMPONENT_BACKEND_MAP.md headers re-attested to checkout HEAD a2bf5458 with PR #582 submission status. Open findings retained unchanged: T-01, T-02, T-03, T-10 (OPEN), G1–G5 (OPEN), RF6 (OPEN), PayPal credit issuance BLOCKED (402 pending S8), MLX BLOCKED; flags IMPLEMENTATION_VERIFIED = FALSE, TRAINING_AUTHORIZED = FALSE, WEAVER_EXPERIENCE_IMPLEMENTATION = NOT_AUTHORIZED; no gate claimed runtime-qualified (design acceptance ≠ runtime qualification). Zero production source writes; edits uncommitted, not pushed, pending WVR-PAR-01.4 commit.
+**Final disposition:** PASS — WP-5 evidence-integrity edit complete; stale `a2bf5458`/`7506bc14` submission statements replaced with provenance bound to reviewed parent SHA `7936f7e410c05d408e6428876e5068fd6ef79729`; "Evidence receipt (post-commit)" terminal section added with final candidate SHA = this revision's SHA (captured at commit, not self-embedded); AUTHORITY_MATRIX.md, COMPONENT_BACKEND_MAP.md, MUSE_DEVICE_PROTOCOL.md and THREAT_MODEL.md headers re-attested to checkout HEAD `7936f7e4` (parent commit) with PR #582 submission status. Open findings retained unchanged: T-01, T-02, T-03, T-10 (OPEN), G1–G5 (OPEN), RF6 (OPEN), PayPal credit issuance BLOCKED (402 pending S8), MLX BLOCKED; flags IMPLEMENTATION_VERIFIED = FALSE, TRAINING_AUTHORIZED = FALSE, WEAVER_EXPERIENCE_IMPLEMENTATION = NOT_AUTHORIZED; no gate claimed runtime-qualified (design acceptance ≠ runtime qualification). Zero production source writes; this revision committed and pushed; PR #582 head advances to this revision.
 
 ## Evidence receipt (post-commit)
 
-Skeleton bound to parent SHA; the final candidate SHA is captured by the commit that lands these edits — not embedded here self-referentially.
+Skeleton bound to parent SHA; the final candidate SHA is this revision's SHA, captured by the commit that lands this section — not embedded self-referentially.
 
 | Field | Value |
 |-------|-------|
-| work_package_id | WP-5 |
-| Parent SHA (reviewed CHANGES_REQUIRED candidate) | a2bf54586e1450dfb9d304b0ec89b0d3fe166ccf |
+| work_package_id | WP-5 (final) |
+| Parent SHA (WVR-PAR-01.4 commit resolving IR-01/02/04/06) | 7936f7e410c05d408e6428876e5068fd6ef79729 |
+| Final candidate SHA | this revision's SHA (captured at commit; not embedded self-referentially) |
+| Repository | https://github.com/invidias-codem/ai-saas |
+| Branch | documentation/wvr-par-01-reconciliation |
+| PR | #582 (OPEN/draft vs main, mergeable, awaiting independent re-review) |
+| Status | committed and pushed with this revision; no production source changes |
+| Track A archives | byte-for-byte unchanged: WEAVER_WM00_STAGE1_FINAL_QUALIFICATION_REBUILT_v2.zip SHA-256 b1d3cca65f08592a6638c5daa61bfecb95f9e3cc8d3b64220647c77b4bb57ace; legacy archive ccd0b7a713716acfd212777b4482c231a25491dc67046692b008971f1cea13c4 preserved |
 | Final candidate SHA | <to be captured at commit — do not self-reference> |
 | Repository | https://github.com/invidias-codem/ai-saas |
 | Branch | documentation/wvr-par-01-reconciliation |
