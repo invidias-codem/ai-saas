@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""WVR-PAR-01.6 / WP-3 — deterministic negative-fixture generator.
+"""WVR-PAR-01.7 / WP-3 — deterministic negative-fixture generator.
 
 Produces isolated invalid fixtures under fixtures/invalid/. Each fixture is a
-subdirectory containing manifest.json (+ registry.json when registry-level,
-+ API_CONTRACTS.md for the registry/Markdown divergence fixture). Every fixture
-fails for its intended predicate; the valid manifest exits zero.
+subdirectory containing manifest.json (+ registry.json, API_CONTRACTS.md and/or
+COMPONENT_BACKEND_MAP.md as needed) plus an expected.json sidecar recording the
+expected failed predicate ID and expected exit code. Every fixture fails for its
+INTENDED predicate; the valid manifest exits zero.
 
 Run from the repository root:
     python3 docs/architecture/weaver-experience/fixtures/generate_fixtures.py
@@ -17,6 +18,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 VALID_MANIFEST = HERE.parent / "traceability_manifest.json"
 VALID_REGISTRY = HERE.parent / "canonical_registry.json"
+VALID_MARKDOWN = HERE.parent / "API_CONTRACTS.md"
+VALID_COMPONENT_MAP = HERE.parent / "COMPONENT_BACKEND_MAP.md"
 OUT = HERE / "invalid"
 
 base_m = json.loads(VALID_MANIFEST.read_text(encoding="utf-8"))
@@ -24,15 +27,15 @@ base_r = json.loads(VALID_REGISTRY.read_text(encoding="utf-8"))
 by_cid = {c["cid"]: c for c in base_m["components"]}
 
 
-def write(name, manifest=None, registry=None, markdown=None):
+def write(name, manifest=None, registry=None, **extra_files):
     d = OUT / name
     d.mkdir(parents=True, exist_ok=True)
     if manifest is not None:
         (d / "manifest.json").write_text(json.dumps(manifest, indent=2))
     if registry is not None:
         (d / "registry.json").write_text(json.dumps(registry, indent=2))
-    if markdown is not None:
-        (d / "API_CONTRACTS.md").write_text(markdown, encoding="utf-8")
+    for fname, content in extra_files.items():
+        (d / fname).write_text(content, encoding="utf-8")
     print(f"wrote {d}")
 
 
@@ -54,140 +57,300 @@ def component(cid, **overrides):
     return c
 
 
+def components_list():
+    return [component(c["cid"]) for c in base_m["components"]]
+
+
+# Fixture spec: (name, mutate_fn, expected_predicate, expected_exit, extra_files)
+# mutate_fn receives (manifest_dict, registry_dict) and mutates in place.
+# extra_files: dict of filename -> content generator fn.
+fixtures = []
+
+
 # ── Original fixtures (preserved, mutations corrected) ────────────────────
 
-# (a) duplicate component IDs
-m = manifest(components=base_m["components"] + [copy.deepcopy(by_cid["GP-01"])])
-write("fixture_a_duplicate_ids", manifest=m, registry=base_r)
+def a_duplicate(m, r):
+    m["components"].append(copy.deepcopy(by_cid["GP-01"]))
 
-# (b) invented endpoint: MAPPED component references an invented path
-m = manifest(components=[component(c["cid"]) for c in base_m["components"]])
-for c in m["components"]:
-    if c["cid"] == "GP-02":
-        c["link_classification"] = "MAPPED"
-        c["api_contract"] = "POST /api/weaver/v1/invented-endpoint"
-        c["canonical_contracts"] = ["R9"]
-        c["canonical_contract"] = "R9"
-write("fixture_b_invented_endpoint", manifest=m, registry=base_r)
 
-# (c) missing reverse mapping: WE-08 removed from R8 consumers
-m = manifest(reverse_mapping_by_contract={**base_m["reverse_mapping_by_contract"],
-                                          "R8": ["AP-14"]})
-write("fixture_c_missing_reverse_mapping", manifest=m, registry=base_r)
+fixtures.append(("fixture_a_duplicate_ids", a_duplicate, "R2.01", 1, {}))
 
-# (d) obsolete /tasks/adapter restored, AP-10 MAPPED
-m = manifest(components=[component(c["cid"]) for c in base_m["components"]])
-for c in m["components"]:
-    if c["cid"] == "AP-10":
-        c["link_classification"] = "MAPPED"
-        c["api_contract"] = "POST /api/weaver/v1/tasks/adapter"
-        c["canonical_contracts"] = ["R13"]
-        c["canonical_contract"] = "R13"
-write("fixture_d_stale_tasks_adapter", manifest=m, registry=base_r)
 
-# (e) invented endpoint retaining a valid canonical R-ID
-m = manifest(components=[component(c["cid"]) for c in base_m["components"]])
-for c in m["components"]:
-    if c["cid"] == "GP-02":
-        c["link_classification"] = "MAPPED"
-        c["api_contract"] = "POST /api/weaver/v1/invented-endpoint"
-        c["canonical_contracts"] = ["R3"]
-        c["canonical_contract"] = "R3"
-write("fixture_e_invented_endpoint_valid_rid", manifest=m, registry=base_r)
+def b_invented_endpoint(m, r):
+    for c in m["components"]:
+        if c["cid"] == "GP-02":
+            c["link_classification"] = "MAPPED"
+            c["api_contract"] = "POST /api/weaver/v1/invented-endpoint"
+            c["canonical_contracts"] = ["R9"]
+            c["canonical_contract"] = "R9"
 
-# (f) missing R1 orphan declaration and reverse mapping
-m = manifest(
-    reverse_mapping_by_contract={k: v for k, v in
-                                 base_m["reverse_mapping_by_contract"].items()
-                                 if k != "R1"},
-    orphan_contracts={k: v for k, v in base_m["orphan_contracts"].items()
-                      if not k.startswith("R1 ")},
-)
-write("fixture_f_missing_r1_orphan", manifest=m, registry=base_r)
 
-# (g) UNMAPPED component inserted into an unrelated reverse mapping,
-#     classification left UNMAPPED (fixture G corrected)
-m = manifest(reverse_mapping_by_contract={
-    k: (list(v) + ["GP-02"] if k == "R5" else list(v))
-    for k, v in base_m["reverse_mapping_by_contract"].items()})
-write("fixture_g_unmapped_in_reverse_mapping", manifest=m, registry=base_r)
+fixtures.append(("fixture_b_invented_endpoint", b_invented_endpoint, "V-03.01", 1, {}))
 
-# (h) unknown classification GARBAGE
-m = manifest(components=[component(c["cid"]) for c in base_m["components"]])
-for c in m["components"]:
-    if c["cid"] == "GP-02":
-        c["link_classification"] = "GARBAGE"
-write("fixture_h_garbage_classification", manifest=m, registry=base_r)
 
-# (i) superseded /files endpoint relabelled MAPPED
-m = manifest(components=[component(c["cid"]) for c in base_m["components"]])
-for c in m["components"]:
-    if c["cid"] == "AP-05":
-        c["link_classification"] = "MAPPED"
-write("fixture_i_files_relabelled_mapped", manifest=m, registry=base_r)
+def c_missing_reverse(m, r):
+    m["reverse_mapping_by_contract"] = {**base_m["reverse_mapping_by_contract"],
+                                        "R8": ["AP-14"]}
 
-# (j) obsolete /tasks/adapter restored while AP-10 remains UNMAPPED
-m = manifest(components=[component(c["cid"]) for c in base_m["components"]])
-for c in m["components"]:
-    if c["cid"] == "AP-10":
-        c["api_contract"] = "POST /api/weaver/v1/tasks/adapter"
-write("fixture_j_tasks_adapter_restored", manifest=m, registry=base_r)
 
-# (k) MAPPED component with nonempty UNMAPPED backend/persistence values
-m = manifest(components=[component(c["cid"]) for c in base_m["components"]])
-for c in m["components"]:
-    if c["cid"] == "GP-04":
-        c["backend_service"] = "UNMAPPED"
-        c["persistent_state"] = "UNMAPPED"
-write("fixture_k_mapped_unmapped_marker_values", manifest=m, registry=base_r)
+fixtures.append(("fixture_c_missing_reverse_mapping", c_missing_reverse, "R6.01", 1, {}))
 
-# ── New isolated fixtures ─────────────────────────────────────────────────
 
-# (l) duplicate composed operation ID
-r = registry(composed_operations=base_r["composed_operations"]
-             + [copy.deepcopy(base_r["composed_operations"][0])])
-write("fixture_l_duplicate_composed_op_id", manifest=base_m, registry=r)
+def d_stale_adapter(m, r):
+    for c in m["components"]:
+        if c["cid"] == "AP-10":
+            c["link_classification"] = "MAPPED"
+            c["api_contract"] = "POST /api/weaver/v1/tasks/adapter"
+            c["canonical_contracts"] = ["R13"]
+            c["canonical_contract"] = "R13"
 
-# (m) duplicate composed operation path
-dup = copy.deepcopy(base_r["composed_operations"][0])
-dup["operation_id"] = "OP-pulse-dup"
-r = registry(composed_operations=base_r["composed_operations"] + [dup])
-write("fixture_m_duplicate_composed_op_path", manifest=base_m, registry=r)
 
-# (n) invalid HTTP method
-m = manifest(components=[component(c["cid"]) for c in base_m["components"]])
-for c in m["components"]:
-    if c["cid"] == "GP-04":
-        c["api_contract"] = "FROBNICATE /api/weaver/v1/sense"
-write("fixture_n_invalid_http_method", manifest=m, registry=base_r)
+fixtures.append(("fixture_d_stale_tasks_adapter", d_stale_adapter, "R9.01", 1, {}))
 
-# (o) valid method incompatible with referenced operation
-m = manifest(components=[component(c["cid"]) for c in base_m["components"]])
-for c in m["components"]:
-    if c["cid"] == "GP-04":
-        c["api_contract"] = "DELETE /api/weaver/v1/sense"
-write("fixture_o_valid_method_incompatible", manifest=m, registry=base_r)
 
-# (p) invented endpoint on an UNMAPPED component
-m = manifest(components=[component(c["cid"]) for c in base_m["components"]])
-for c in m["components"]:
-    if c["cid"] == "GP-02":
-        c["api_contract"] = "POST /api/weaver/v1/invented-endpoint"
-write("fixture_p_invented_endpoint_unmapped", manifest=m, registry=base_r)
+def e_invented_with_rid(m, r):
+    for c in m["components"]:
+        if c["cid"] == "GP-02":
+            c["link_classification"] = "MAPPED"
+            c["api_contract"] = "POST /api/weaver/v1/invented-endpoint"
+            c["canonical_contracts"] = ["R3"]
+            c["canonical_contract"] = "R3"
 
-# (s) missing contract-required authority gate (GP-01 → R3 requires G3,G4,G5)
-m = manifest(components=[component(c["cid"]) for c in base_m["components"]])
-for c in m["components"]:
-    if c["cid"] == "GP-01":
-        c["authority_gates"] = []
-write("fixture_s_missing_authority_gate", manifest=m, registry=base_r)
 
-# (t) registry/Markdown divergence: R1 path changed in registry only
-r = registry(contracts=[{**c, "canonical_path": "/api/weaver/v1/boot"}
-                        if c["contract_id"] == "R1" else c
-                        for c in base_r["contracts"]])
-write("fixture_t_registry_markdown_divergence",
-      manifest=base_m, registry=r,
-      markdown=Path(HERE.parent / "API_CONTRACTS.md").read_text(encoding="utf-8"))
+fixtures.append(("fixture_e_invented_endpoint_valid_rid", e_invented_with_rid,
+                 "V-03.01", 1, {}))
+
+
+def f_missing_r1_orphan(m, r):
+    m["reverse_mapping_by_contract"] = {k: v for k, v in
+                                        base_m["reverse_mapping_by_contract"].items()
+                                        if k != "R1"}
+    m["orphan_contracts"] = {k: v for k, v in base_m["orphan_contracts"].items()
+                             if not k.startswith("R1 ")}
+
+
+fixtures.append(("fixture_f_missing_r1_orphan", f_missing_r1_orphan, "R7.03", 1, {}))
+
+
+def g_unmapped_in_reverse(m, r):
+    m["reverse_mapping_by_contract"] = {
+        k: (list(v) + ["GP-02"] if k == "R5" else list(v))
+        for k, v in base_m["reverse_mapping_by_contract"].items()}
+
+
+fixtures.append(("fixture_g_unmapped_in_reverse_mapping", g_unmapped_in_reverse,
+                 "R6.04", 1, {}))
+
+
+def h_garbage_classification(m, r):
+    for c in m["components"]:
+        if c["cid"] == "GP-02":
+            c["link_classification"] = "GARBAGE"
+
+
+fixtures.append(("fixture_h_garbage_classification", h_garbage_classification,
+                 "R3.02", 1, {}))
+
+
+def i_files_mapped(m, r):
+    for c in m["components"]:
+        if c["cid"] == "AP-05":
+            c["link_classification"] = "MAPPED"
+
+
+fixtures.append(("fixture_i_files_relabelled_mapped", i_files_mapped,
+                 "R4.01", 1, {}))
+
+
+def j_adapter_restored(m, r):
+    for c in m["components"]:
+        if c["cid"] == "AP-10":
+            c["api_contract"] = "POST /api/weaver/v1/tasks/adapter"
+
+
+fixtures.append(("fixture_j_tasks_adapter_restored", j_adapter_restored,
+                 "R9.01", 1, {}))
+
+
+def k_mapped_unmapped_marker(m, r):
+    for c in m["components"]:
+        if c["cid"] == "GP-04":
+            c["backend_service"] = "UNMAPPED"
+            c["persistent_state"] = "UNMAPPED"
+
+
+fixtures.append(("fixture_k_mapped_unmapped_marker_values", k_mapped_unmapped_marker,
+                 "V-04.01", 1, {}))
+
+
+def l_duplicate_op_id(m, r):
+    r["composed_operations"] = r["composed_operations"] + \
+        [copy.deepcopy(r["composed_operations"][0])]
+
+
+fixtures.append(("fixture_l_duplicate_composed_op_id", l_duplicate_op_id,
+                 "V-02.01", 1, {}))
+
+
+def m_duplicate_op_path(m, r):
+    dup = copy.deepcopy(r["composed_operations"][0])
+    dup["operation_id"] = "OP-pulse-dup"
+    r["composed_operations"] = r["composed_operations"] + [dup]
+
+
+fixtures.append(("fixture_m_duplicate_composed_op_path", m_duplicate_op_path,
+                 "V-02.02", 1, {}))
+
+
+def n_invalid_http_method(m, r):
+    for c in m["components"]:
+        if c["cid"] == "GP-04":
+            c["api_contract"] = "FROBNICATE /api/weaver/v1/sense"
+
+
+fixtures.append(("fixture_n_invalid_http_method", n_invalid_http_method,
+                 "V-08.01", 1, {}))
+
+
+def o_valid_method_incompatible(m, r):
+    for c in m["components"]:
+        if c["cid"] == "GP-04":
+            c["api_contract"] = "DELETE /api/weaver/v1/sense"
+
+
+fixtures.append(("fixture_o_valid_method_incompatible", o_valid_method_incompatible,
+                 "V-01.02", 1, {}))
+
+
+def p_invented_endpoint_unmapped(m, r):
+    for c in m["components"]:
+        if c["cid"] == "GP-02":
+            c["api_contract"] = "POST /api/weaver/v1/invented-endpoint"
+
+
+fixtures.append(("fixture_p_invented_endpoint_unmapped", p_invented_endpoint_unmapped,
+                 "V-03.01", 1, {}))
+
+
+def s_missing_authority_gate(m, r):
+    for c in m["components"]:
+        if c["cid"] == "GP-01":
+            c["authority_gates"] = []
+
+
+fixtures.append(("fixture_s_missing_authority_gate", s_missing_authority_gate,
+                 "V-06.01", 1, {}))
+
+
+def t_registry_markdown_divergence(m, r):
+    r["contracts"] = [{**c, "canonical_path": "/api/weaver/v1/boot"}
+                      if c["contract_id"] == "R1" else c
+                      for c in r["contracts"]]
+
+
+fixtures.append(("fixture_t_registry_markdown_divergence", t_registry_markdown_divergence,
+                 "V-05.01", 1, {
+                     "API_CONTRACTS.md": lambda: VALID_MARKDOWN.read_text(
+                         encoding="utf-8")}))
+
+
+# ── New targeted fixtures ─────────────────────────────────────────────────
+
+
+def u_missing_markdown(m, r):
+    pass  # no markdown file → fatal exit 2
+
+
+fixtures.append(("fixture_u_missing_markdown", u_missing_markdown, None, 2, {}))
+
+
+def v_empty_markdown(m, r):
+    pass  # empty markdown → fatal exit 2
+
+
+fixtures.append(("fixture_v_empty_markdown", v_empty_markdown, None, 2, {
+    "API_CONTRACTS.md": lambda: ""}))
+
+
+def w_missing_registry_row(m, r):
+    r["contracts"] = [c for c in r["contracts"] if c["contract_id"] != "R1"]
+
+
+fixtures.append(("fixture_w_missing_registry_row", w_missing_registry_row,
+                 "R1.02", 1, {}))
+
+
+def x_duplicate_markdown_row(m, r):
+    pass  # markdown generated in extra_files
+
+
+fixtures.append(("fixture_x_duplicate_markdown_row", x_duplicate_markdown_row,
+                 "V-07.02", 1, {
+                     "API_CONTRACTS.md": lambda: VALID_MARKDOWN.read_text(
+                         encoding="utf-8").replace(
+                         "| R1 | `/bootstrap` | GET | CANONICAL |",
+                         "| R1 | `/bootstrap` | GET | CANONICAL |\n"
+                         "| R1 | `/bootstrap` | GET | CANONICAL |", 1)}))
+
+
+def y_invalid_multi_method(m, r):
+    for c in m["components"]:
+        if c["cid"] == "GP-04":
+            c["api_contract"] = "FROBNICATE/BAD /api/weaver/v1/sense"
+
+
+fixtures.append(("fixture_y_invalid_multi_method", y_invalid_multi_method,
+                 "V-08.01", 1, {}))
+
+
+def z_incompatible_secondary_method(m, r):
+    for c in m["components"]:
+        if c["cid"] == "GP-04":
+            c["api_contract"] = "GET/DELETE /api/weaver/v1/sense"
+
+
+fixtures.append(("fixture_z_incompatible_secondary_method", z_incompatible_secondary_method,
+                 "V-01.02", 1, {}))
+
+
+def aa_component_map_divergence(m, r):
+    pass  # component map generated in extra_files
+
+
+fixtures.append(("fixture_aa_component_map_divergence", aa_component_map_divergence,
+                 "V-10.03", 1, {
+                     "API_CONTRACTS.md": lambda: VALID_MARKDOWN.read_text(
+                         encoding="utf-8"),
+                     "COMPONENT_BACKEND_MAP.md": lambda: VALID_COMPONENT_MAP.read_text(
+                         encoding="utf-8").replace(
+                         "components/explore/explore-config.tsx | UNMAPPED | UNMAPPED |",
+                         "components/explore/explore-config.tsx | GET /api/weaver/v1/invented-endpoint | UNMAPPED |", 1)}))
+
+
+def ab_wrong_predicate(m, r):
+    # Invalid method declaration (V-08.01) but expected predicate V-01.01:
+    # the runner must flag this as a wrong-predicate failure.
+    for c in m["components"]:
+        if c["cid"] == "GP-04":
+            c["api_contract"] = "FROBNICATE /api/weaver/v1/sense"
+
+
+fixtures.append(("fixture_ab_wrong_predicate", ab_wrong_predicate,
+                 "V-01.01", 1, {}))
+
+
+for name, mutate, expected_predicate, expected_exit, extra in fixtures:
+    m = manifest()
+    r = registry()
+    mutate(m, r)
+    extra_files = {}
+    for fname, gen in extra.items():
+        extra_files[fname] = gen()
+    write(name, manifest=m, registry=r, **extra_files)
+    # Stash expected predicate/exit in a sidecar for the runner.
+    (OUT / name / "expected.json").write_text(json.dumps({
+        "expected_predicate": expected_predicate,
+        "expected_exit": expected_exit,
+    }, indent=2))
 
 print("all fixtures generated")

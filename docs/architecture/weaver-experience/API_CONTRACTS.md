@@ -383,7 +383,8 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
   - (c) client-supplied `trust_classification=CONFIRMED` → stored as `UNVERIFIED`; never honored (promotion only via DeltaEngine / World Model path).
   - (d) client assertion of `verification_result` → ignored; server computes via DeltaEngine.
   - (e) client `approval_decision=approve` → ignored; approvals only via R17 server-side.
-  - (f) replay / stale idempotency key → 409 (WP-IR3 consistency).
+  - (f-i) exact idempotent retry (same idempotency key, same payload) → returns existing event without side effect; events immutable after write.
+  - (f-ii) conflicting idempotency-key reuse (same key, different payload) → 409; deterministic rejection, not silent dedupe.
   - (g) attempt to bypass R3 expression revision checking through R4 interaction events → rejected; R4 events do not mutate expression state; R3 PUT requires `If-Match` on `/expression` independently.
 
 ### R4 event-type authority matrix
