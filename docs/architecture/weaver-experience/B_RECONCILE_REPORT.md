@@ -438,19 +438,13 @@ Skeleton bound to parent SHA; the final candidate SHA is this revision's SHA, ca
 | Field | Value |
 |-------|-------|
 | work_package_id | WP-5 (final) |
-| Parent SHA (WVR-PAR-01.4 commit resolving IR-01/02/04/06) | abc4b2d768c4acb70381876f28edb2ef9c907d25 |
+| Parent SHA (WVR-PAR-01.4 commit resolving IR-01/02/04/06) | fcfba5561c3b0d30d04d406dd0b225d3cad1ff83 |
 | Final candidate SHA | this revision's SHA (captured at commit; not embedded self-referentially) |
 | Repository | https://github.com/invidias-codem/ai-saas |
 | Branch | documentation/wvr-par-01-reconciliation |
 | PR | #582 (OPEN/draft vs main, mergeable, awaiting independent re-review) |
 | Status | committed and pushed with this revision; no production source changes |
 | Track A archives | byte-for-byte unchanged: WEAVER_WM00_STAGE1_FINAL_QUALIFICATION_REBUILT_v2.zip SHA-256 b1d3cca65f08592a6638c5daa61bfecb95f9e3cc8d3b64220647c77b4bb57ace; legacy archive ccd0b7a713716acfd212777b4482c231a25491dc67046692b008971f1cea13c4 preserved |
-| Final candidate SHA | <to be captured at commit — do not self-reference> |
-| Repository | https://github.com/invidias-codem/ai-saas |
-| Branch | documentation/wvr-par-01-reconciliation |
-| PR | #582 (head = a2bf5458, OPEN/draft vs main; verified via `gh pr view 582`) |
-| Edited files | docs/architecture/weaver-experience/B_RECONCILE_REPORT.md (§7 rewritten; this section added); docs/architecture/weaver-experience/AUTHORITY_MATRIX.md (header); docs/architecture/weaver-experience/COMPONENT_BACKEND_MAP.md (header) |
-| Production source files changed | none (docs-only; zero production source writes) |
-| Commit / push status | not committed, not pushed — pending the WVR-PAR-01.4 commit that will capture the final candidate SHA |
-| Open findings retained | T-01, T-02, T-03, T-10 (OPEN); G1–G5 (OPEN); RF6 (OPEN); PayPal credit issuance BLOCKED (402 pending S8); MLX BLOCKED |
-| Flags preserved | IMPLEMENTATION_VERIFIED = FALSE; TRAINING_AUTHORIZED = FALSE; WEAVER_EXPERIENCE_IMPLEMENTATION = NOT_AUTHORIZED; no gate claimed runtime-qualified (design acceptance ≠ runtime qualification) |
+| Baseline comparison | dcbf122f → cd6faa66 (current main): 28 GitHub Actions workflow files only; no Weaver backend source drift — backend inventory commit-pinned at dcbf122f remains applicable to current main (independently verified) |
+| Open findings retained | T-01, T-02, T-03, T-10 (OPEN); G1–G5 (OPEN); RF6 (OPEN); RF5 absent by design; PayPal credit issuance BLOCKED (402 pending S8); MLX BLOCKED |
+| Flags preserved | IMPLEMENTATION_VERIFIED = FALSE; TRAINING_AUTHORIZED = FALSE; WEAVER_EXPERIENCE_IMPLEMENTATION = NOT_AUTHORIZED; ETHICAL_CORPUS_ADMISSION=CLOSED; no gate claimed runtime-qualified (design acceptance ≠ runtime qualification) |

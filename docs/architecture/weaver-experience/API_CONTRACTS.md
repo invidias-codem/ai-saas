@@ -369,11 +369,11 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 #### R4 GET/POST /interaction-events
 - **Request schema:** GET query `{ aggregate_id, aggregate_type, since_revision }`; POST body `WeaverInteractionEventInputV1` — only `aggregate_id`, `aggregate_type`, `event_type`, `payload`, `idempotency_key`, `occurred_at` (client clock, untrusted; server clock overrides at write).
 - **Response schema:** GET → list of `WeaverInteractionEventRecordV1`; POST → created `WeaverInteractionEventRecordV1` + server-assigned `revision`.
-- **Error codes:** 400 (forged/ignored client fields — client-supplied `revision`, `user_id`, `workspace_id`, trust classification, verification result, or approval decision); 401; 403 (client-supplied `user_id` ≠ authenticated Clerk userId); 409 duplicate/stale idempotency key (WP-IR3 consistency); 429.
+- **Error codes:** 400 (forged/ignored client fields — client-supplied `revision`, `user_id`, `workspace_id`, trust classification, verification result, or approval decision); 401; 403 (client-supplied `user_id` ≠ authenticated Clerk userId); 409 conflicting idempotency-key reuse (same key, different payload); 429.
 - **Authentication:** Clerk required
 - **Scope resolution:** aggregate ownership
 - **Permission checks:** requireAuth; organizational aggregates need workspace RBAC
-- **Idempotency:** POST idempotency key dedupes at the aggregate level (mirrors `spend_credits` idempotency key, B1 §158); replay / stale idempotency key → 409 (WP-IR3 consistency).
+- **Idempotency:** POST idempotency key dedupes at the aggregate level (mirrors `spend_credits` idempotency key, B1 §158); exact retry (same key, same payload) returns the existing event without side effect; conflicting key reuse (same key, different payload) → 409.
 - **Versioning:** v1
 - **Rate limits:** standard
 - **Backend delegation:** relay_commands / conversation messages pattern (B1 §129, §28); event-sourced append-only (B1 §112)
@@ -405,7 +405,7 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 
 **R3/R4 boundary preserved:** R4 interaction events do not mutate R3 expression state; R3 PUT requires `If-Match: revision` independently (optimistic concurrency, stale → 409); every R3 PUT appends a `WeaverInteractionEventRecordV1` record (R4). Approval authority remains with R17 server-side (R17 independent approval authority); R5 `/realtime` never accepts a client `requires_approval`.
 
-**Acceptance criteria:** duplicate idempotency key returns existing event without side effect; events immutable after write; **R4 interaction events do not mutate R3 expression state** (no bypass of R3 `If-Match` / 409); expression state updates only via R3 PUT (`/expression` with `If-Match: revision`); every R3 PUT appends a `WeaverInteractionEventRecordV1` record (R4) and expression state remains a server-computed projection of that event log (never a client-asserted record).
+**Acceptance criteria:** exact idempotent retry (same key, same payload) returns the existing event without side effect; conflicting key reuse (same key, different payload) → 409; events immutable after write; **R4 interaction events do not mutate R3 expression state** (no bypass of R3 `If-Match` / 409); expression state updates only via R3 PUT (`/expression` with `If-Match: revision`); every R3 PUT appends a `WeaverInteractionEventRecordV1` record (R4) and expression state remains a server-computed projection of that event log (never a client-asserted record).
 
 #### R5 GET/POST /realtime
 - **Request schema:** GET SSE stream `Accept: text/event-stream`, query `{ cursor, aggregate_types }`; POST body `{ action_type, payload, device_id }` — `requires_approval` is not a client field and is never accepted from client input

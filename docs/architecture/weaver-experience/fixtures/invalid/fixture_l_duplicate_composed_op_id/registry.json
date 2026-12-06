@@ -1,0 +1,609 @@
+{
+  "registry_id": "weaver-gateway-v1",
+  "base_path": "/api/weaver/v1",
+  "version": "1.0",
+  "work_package": "WP-1 (WVR-PAR-01.5 fail-closed architectural validation); implements IR-01 (structured canonical registry)",
+  "status": "DESIGN PROPOSAL ONLY \u2014 no routes implemented, no source writes, no runtime changes",
+  "source_of_record": {
+    "api_contracts": "docs/architecture/weaver-experience/API_CONTRACTS.md (B3)",
+    "component_map": "docs/architecture/weaver-experience/COMPONENT_BACKEND_MAP.md (B2)",
+    "authority_matrix": "docs/architecture/weaver-experience/AUTHORITY_MATRIX.md (B4, gates G1-G7)",
+    "baseline_sha": "dcbf122f18292775c343064d1ac90d4dcee014db"
+  },
+  "contracts": [
+    {
+      "contract_id": "R1",
+      "canonical_path": "/api/weaver/v1/bootstrap",
+      "methods": [
+        "GET"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "WeaverBootstrapV1",
+      "delegation_targets": [
+        "lib/llm/conversationEngine.ts",
+        "lib/ucol/sessionHandler.ts",
+        "lib/agents/core/capabilityManifest.ts"
+      ],
+      "authority_gates": [
+        "G1",
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R2",
+      "canonical_path": "/api/weaver/v1/capabilities",
+      "methods": [
+        "GET"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "WeaverCapabilityManifestV1",
+      "delegation_targets": [
+        "lib/agents/core/capabilityManifest.ts (buildCapabilityManifest)"
+      ],
+      "authority_gates": [
+        "G1",
+        "G3"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R3",
+      "canonical_path": "/api/weaver/v1/expression",
+      "methods": [
+        "GET",
+        "PUT"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "WeaverExpressionStateV1",
+      "delegation_targets": [
+        "app/api/memory/events/route.ts",
+        "memory_bank"
+      ],
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [
+        "OP-pulse",
+        "OP-reframe"
+      ],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R4",
+      "canonical_path": "/api/weaver/v1/interaction-events",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "WeaverInteractionEventV1 (input: WeaverInteractionEventInputV1; record: WeaverInteractionEventRecordV1)",
+      "delegation_targets": [
+        "relay_commands",
+        "conversation messages (lib/relay/*, app/api/relay/*)"
+      ],
+      "authority_gates": [
+        "G3",
+        "G4"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R5",
+      "canonical_path": "/api/weaver/v1/realtime",
+      "methods": [
+        "GET (SSE)",
+        "POST"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "relay command status / WeaverInteractionEventV1",
+      "delegation_targets": [
+        "lib/relay/gateway.ts",
+        "app/api/relay/{trigger,result,poll}/route.ts"
+      ],
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [
+        "OP-sense",
+        "OP-signal-status",
+        "OP-pulse-environmental"
+      ],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R6",
+      "canonical_path": "/api/weaver/v1/journal",
+      "methods": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "WeaverJournalEntryV1",
+      "delegation_targets": [
+        "app/api/memory/episodic/route.ts",
+        "memory_bank"
+      ],
+      "authority_gates": [
+        "G3",
+        "G4"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R7",
+      "canonical_path": "/api/weaver/v1/evolution",
+      "methods": [
+        "GET"
+      ],
+      "classification": "UNMAPPED",
+      "contract_name": "WeaverEvolutionRecordV1",
+      "delegation_targets": [],
+      "authority_gates": [
+        "G1",
+        "G3"
+      ],
+      "unresolved_dependencies": [
+        "/evolution store \u2014 no B1/B2 server state; additive proposal only"
+      ],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "proposed new"
+    },
+    {
+      "contract_id": "R8",
+      "canonical_path": "/api/weaver/v1/chat",
+      "methods": [
+        "POST"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "(message in WeaverInteractionEventV1)",
+      "delegation_targets": [
+        "app/api/conversations/route.ts",
+        "lib/llm/conversationEngine.ts"
+      ],
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R9",
+      "canonical_path": "/api/weaver/v1/devices",
+      "methods": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE"
+      ],
+      "classification": "UNMAPPED",
+      "contract_name": "MuseDeviceIdentityV1",
+      "delegation_targets": [
+        "app/api/sync/devices/route.ts (surface)",
+        "lib/deviceSync.ts"
+      ],
+      "authority_gates": [
+        "G2",
+        "G3",
+        "G4"
+      ],
+      "unresolved_dependencies": [
+        "deviceSync PARTIALLY_IMPLEMENTED, non-authoritative, in-memory (G2)",
+        "muse_devices registry UNMAPPED \u2014 no persistent device state identified"
+      ],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing route surface / non-authoritative service"
+    },
+    {
+      "contract_id": "R10",
+      "canonical_path": "/api/weaver/v1/world-model",
+      "methods": [
+        "GET"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "WeaverStateDeltaV1",
+      "delegation_targets": [
+        "lib/world-model/*",
+        "DeltaEngine",
+        "graphStore"
+      ],
+      "authority_gates": [
+        "G3",
+        "G4"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R11",
+      "canonical_path": "/api/weaver/v1/tools",
+      "methods": [
+        "GET"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "(authorized tool catalog)",
+      "delegation_targets": [
+        "lib/agents/core/agenticToolSet.ts",
+        "ucol_tool_registry"
+      ],
+      "authority_gates": [
+        "G1",
+        "G3",
+        "G5"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R12",
+      "canonical_path": "/api/weaver/v1/compute",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "(compute status / allocation)",
+      "delegation_targets": [
+        "lib/intelligence/execution/accountCompute/*",
+        "app/api/account/compute/route.ts"
+      ],
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5",
+        "G6"
+      ],
+      "unresolved_dependencies": [
+        "ENABLE_ACCOUNT_COMPUTE_LIFECYCLE env-gated OFF"
+      ],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R13",
+      "canonical_path": "/api/weaver/v1/tasks",
+      "methods": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "(task record)",
+      "delegation_targets": [
+        "app/api/v1/tasks/route.ts",
+        "agent_tasks table (PRESENT at dcbf122f, partner stream)"
+      ],
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "unresolved_dependencies": [
+        "Weaver-authoritative task state UNMAPPED \u2014 no Weaver task store identified; R13 composes via consumer-authorized adapter, claims no Weaver task persistence"
+      ],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing route surface \u2014 Weaver-authoritative task state UNMAPPED"
+    },
+    {
+      "contract_id": "R14",
+      "canonical_path": "/api/weaver/v1/workflows",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "(workflow run)",
+      "delegation_targets": [
+        "lib/ucol/runtime/durableEngine.ts -> ucol_workflows"
+      ],
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5",
+        "G6"
+      ],
+      "unresolved_dependencies": [
+        "ucol_workflows DDL manual/operator-applied (G4)"
+      ],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R15",
+      "canonical_path": "/api/weaver/v1/entitlements",
+      "methods": [
+        "GET"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "WeaverEntitlementV1",
+      "delegation_targets": [
+        "lib/credits.ts",
+        "app/api/plan/check/route.ts"
+      ],
+      "authority_gates": [
+        "G3",
+        "G5"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [
+        "OP-plan-check"
+      ],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R16",
+      "canonical_path": "/api/weaver/v1/usage",
+      "methods": [
+        "GET"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "(usage summary)",
+      "delegation_targets": [
+        "lib/credits.ts",
+        "supporter_credits"
+      ],
+      "authority_gates": [
+        "G3",
+        "G5"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing"
+    },
+    {
+      "contract_id": "R17",
+      "canonical_path": "/api/weaver/v1/approvals",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "classification": "CANONICAL",
+      "contract_name": "(approval record)",
+      "delegation_targets": [
+        "lib/relay/gateway.ts",
+        "approvalStore.ts",
+        "app/api/relay/{trigger,result}/route.ts"
+      ],
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "unresolved_dependencies": [],
+      "composed_ops": [],
+      "multi_contract": false,
+      "surface": "existing"
+    }
+  ],
+  "composed_operations": [
+    {
+      "operation_id": "OP-pulse",
+      "canonical_path": "/api/weaver/v1/pulse",
+      "composed_via": "R3",
+      "http_method": "POST",
+      "note": "expression primitive composed via R3 (/expression) \u2014 not a separate registered route"
+    },
+    {
+      "operation_id": "OP-reframe",
+      "canonical_path": "/api/weaver/v1/reframe",
+      "composed_via": "R3",
+      "http_method": "POST",
+      "note": "expression primitive composed via R3 (/expression) \u2014 not a separate registered route"
+    },
+    {
+      "operation_id": "OP-sense",
+      "canonical_path": "/api/weaver/v1/sense",
+      "composed_via": "R5",
+      "http_method": "GET",
+      "note": "relay observation stream composed via R5 (/realtime) \u2014 not a separate registered route"
+    },
+    {
+      "operation_id": "OP-signal-status",
+      "canonical_path": "/api/weaver/v1/signal/status",
+      "composed_via": "R5",
+      "http_method": "GET",
+      "note": "relay observation stream composed via R5 (/realtime) \u2014 not a separate registered route"
+    },
+    {
+      "operation_id": "OP-pulse-environmental",
+      "canonical_path": "/api/weaver/v1/pulse/environmental",
+      "composed_via": "R5",
+      "http_method": "GET",
+      "note": "relay observation stream composed via R5 (/realtime) \u2014 not a separate registered route"
+    },
+    {
+      "operation_id": "OP-plan-check",
+      "canonical_path": "/api/weaver/v1/plan/check",
+      "composed_via": "R15",
+      "http_method": "GET",
+      "note": "entitlement/plan check composed via R15 (/entitlements) \u2014 not a separate registered route"
+    },
+    {
+      "operation_id": "OP-capabilities-verified",
+      "canonical_path": "/api/weaver/v1/capabilities/verified",
+      "composed_via": "R2",
+      "http_method": "GET",
+      "note": "verified capability milestones composed via R2 (/capabilities)"
+    },
+    {
+      "operation_id": "OP-conversation",
+      "canonical_path": "/api/weaver/v1/conversation",
+      "composed_via": "R8",
+      "http_method": "POST",
+      "note": "conversation composed via R8 (/chat)"
+    },
+    {
+      "operation_id": "OP-conversation-pro",
+      "canonical_path": "/api/weaver/v1/conversation/pro",
+      "composed_via": "R8",
+      "http_method": "POST",
+      "note": "pro conversation composed via R8 (/chat)"
+    },
+    {
+      "operation_id": "OP-devices-nearby",
+      "canonical_path": "/api/weaver/v1/devices/nearby",
+      "composed_via": "R9",
+      "http_method": "GET",
+      "note": "nearby devices composed via R9 (/devices)"
+    },
+    {
+      "operation_id": "OP-tools-authorized",
+      "canonical_path": "/api/weaver/v1/tools/authorized",
+      "composed_via": "R11",
+      "http_method": "GET",
+      "note": "authorized tool catalog composed via R11 (/tools)"
+    },
+    {
+      "operation_id": "OP-tools-code",
+      "canonical_path": "/api/weaver/v1/tools/code",
+      "composed_via": "R11",
+      "http_method": "POST",
+      "note": "code tools composed via R11 (/tools)"
+    },
+    {
+      "operation_id": "OP-tools-data",
+      "canonical_path": "/api/weaver/v1/tools/data",
+      "composed_via": "R11",
+      "http_method": "POST",
+      "note": "data tools composed via R11 (/tools)"
+    },
+    {
+      "operation_id": "OP-compute-status",
+      "canonical_path": "/api/weaver/v1/compute/status",
+      "composed_via": "R12",
+      "http_method": "GET",
+      "note": "compute status composed via R12 (/compute)"
+    },
+    {
+      "operation_id": "OP-runtime",
+      "canonical_path": "/api/weaver/v1/runtime",
+      "composed_via": "R12",
+      "http_method": "POST",
+      "note": "runtime composed via R12 (/compute)"
+    },
+    {
+      "operation_id": "OP-runtime-allocate",
+      "canonical_path": "/api/weaver/v1/runtime/allocate",
+      "composed_via": "R12",
+      "http_method": "POST",
+      "note": "runtime allocation composed via R12 (/compute)"
+    },
+    {
+      "operation_id": "OP-plan-usage",
+      "canonical_path": "/api/weaver/v1/plan/usage",
+      "composed_via": "R16",
+      "http_method": "GET",
+      "note": "plan usage composed via R16 (/usage)"
+    },
+    {
+      "operation_id": "OP-actions",
+      "canonical_path": "/api/weaver/v1/actions",
+      "composed_via": "R17",
+      "http_method": "POST",
+      "note": "action submission composed via R5 POST /realtime + R17 /approvals (multi-contract)"
+    },
+    {
+      "operation_id": "OP-delta",
+      "canonical_path": "/api/weaver/v1/delta",
+      "composed_via": "R10",
+      "http_method": "GET",
+      "note": "delta observations composed via R10 (/world-model)"
+    },
+    {
+      "operation_id": "OP-memory",
+      "canonical_path": "/api/weaver/v1/memory",
+      "composed_via": "R6",
+      "http_method": "GET",
+      "note": "personal memory composed via R6 (/journal)"
+    },
+    {
+      "operation_id": "OP-memory-inspect",
+      "canonical_path": "/api/weaver/v1/memory/inspect",
+      "composed_via": "R6",
+      "http_method": "GET",
+      "note": "memory inspection composed via R6 (/journal)"
+    },
+    {
+      "operation_id": "OP-memory-workspace",
+      "canonical_path": "/api/weaver/v1/memory/workspace",
+      "composed_via": "R6",
+      "http_method": "GET",
+      "note": "workspace memory composed via R6 (/journal)"
+    },
+    {
+      "operation_id": "OP-sensors-capabilities",
+      "canonical_path": "/api/weaver/v1/sensors/capabilities",
+      "composed_via": "R2",
+      "http_method": "GET",
+      "note": "sensor capability status composed via R2 (/capabilities)"
+    },
+    {
+      "operation_id": "OP-pulse",
+      "canonical_path": "/api/weaver/v1/pulse",
+      "composed_via": "R3",
+      "http_method": "POST",
+      "note": "expression primitive composed via R3 (/expression) \u2014 not a separate registered route"
+    }
+  ],
+  "superseded_paths": [
+    "/api/weaver/v1/tasks/adapter",
+    "/api/weaver/v1/files",
+    "/api/weaver/v1/artifacts",
+    "/api/weaver/v1/governance",
+    "/api/weaver/v1/teams",
+    "/api/weaver/v1/settings",
+    "/api/weaver/v1/decision",
+    "/api/weaver/v1/rd",
+    "/api/weaver/v1/research/web"
+  ],
+  "multi_contract_components": [
+    "AP-13"
+  ],
+  "notes": [
+    "Prose alias declarations (e.g. \"/pulse is an alias for R3\") do not register endpoints; only this registry and API_CONTRACTS.md \u00a72 constitute registration.",
+    "R7 (/evolution) and R13 Weaver-authoritative task state are explicitly NOT implemented.",
+    "R9 (/devices) service delegation target deviceSync is PARTIALLY_IMPLEMENTED and not authoritative (G2).",
+    "AP-13 Actions is multi-contract: action submission routes through R5 POST /realtime; approval gating routes through R17 /approvals. No single contract owns AP-13 end-to-end.",
+    "No route claims development qualification (G1), hardware gates (G2), or commercial gates (G5) as implemented merely because related source files exist."
+  ]
+}

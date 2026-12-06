@@ -8,7 +8,7 @@
     "baseline_sha": "dcbf122f18292775c343064d1ac90d4dcee014db",
     "report": "docs/architecture/weaver-experience/B_RECONCILE_REPORT.md"
   },
-  "submission_status": "checkout HEAD 7936f7e410c05d408e6428876e5068fd6ef79729 (parent commit of this revision); PR #582 head advances with this revision; final candidate SHA captured by the commit that lands this section \u2014 not embedded self-referentially.",
+  "submission_status": "checkout HEAD abc4b2d768c4acb70381876f28edb2ef9c907d25 (parent commit of this revision); PR #582 head advances with this revision; final candidate SHA captured by the commit that lands this section \u2014 not embedded self-referentially.",
   "note": "link_classification = MAPPED only when every forward chain link (UI component -> API contract -> backend service -> authority gate -> persistent state -> acceptance test) exists per the source of record AND the component's api_contract resolves to a canonical contract ID (R1-R17) either directly or as a documented sub-surface. COMPOSED = route behavior composed over an existing canonical contract without a dedicated route row (e.g. /pulse -> R3). CLIENT_ONLY = no API contract, client-side surface only. UNMAPPED = no authoritative server state; no backend state invented. SUPERSEDED = path outside the canonical registry or outside registered sub-surfaces; must never be classified MAPPED. api_contract reflects B2's Proposed API column; canonical_contract is the resolved R1-R17 identifier (null for UNMAPPED/SUPERSEDED).",
   "components": [
     {
@@ -43,7 +43,7 @@
     {
       "cid": "GP-03",
       "component": "Explore",
-      "api_contract": "GET /api/weaver/v1/explore/features",
+      "api_contract": "UNMAPPED",
       "canonical_contract": null,
       "backend_service": "components/explore/explore-config.tsx (client config; no authoritative server backend)",
       "authority_gates": [
@@ -62,7 +62,8 @@
       "authority_gates": [
         "G2",
         "G3",
-        "G4"
+        "G4",
+        "G5"
       ],
       "persistent_state": "relay_observations",
       "acceptance_test": "observations returned",
@@ -90,7 +91,8 @@
       "backend_service": "app/api/memory/extend/route.ts",
       "authority_gates": [
         "G3",
-        "G4"
+        "G4",
+        "G5"
       ],
       "persistent_state": "memory_bank",
       "acceptance_test": "reframe stored",
@@ -173,7 +175,8 @@
       "authority_gates": [
         "G2",
         "G3",
-        "G4"
+        "G4",
+        "G5"
       ],
       "persistent_state": "relay_observations",
       "acceptance_test": "status returned",
@@ -215,7 +218,9 @@
       "backend_service": "lib/relay/gateway.ts",
       "authority_gates": [
         "G2",
-        "G3"
+        "G3",
+        "G4",
+        "G5"
       ],
       "persistent_state": "relay_observations",
       "acceptance_test": "pulse returned",
@@ -258,7 +263,8 @@
       "backend_service": "app/api/conversations/route.ts + lib/llm/conversationEngine.ts",
       "authority_gates": [
         "G3",
-        "G4"
+        "G4",
+        "G5"
       ],
       "persistent_state": "conversation messages",
       "acceptance_test": "message sent + received",
@@ -328,6 +334,7 @@
       "canonical_contract": "R11",
       "backend_service": "app/api/code-builder/{build,stream}/",
       "authority_gates": [
+        "G1",
         "G3",
         "G4",
         "G5",
@@ -344,6 +351,7 @@
       "canonical_contract": "R11",
       "backend_service": "lib/ucol/toolRegistry.ts",
       "authority_gates": [
+        "G1",
         "G3",
         "G4",
         "G5"
@@ -380,7 +388,7 @@
       ],
       "persistent_state": "workspace files",
       "acceptance_test": "file listed",
-      "link_classification": "MAPPED"
+      "link_classification": "SUPERSEDED"
     },
     {
       "cid": "AP-06",
@@ -678,6 +686,7 @@
       "authority_gates": [
         "G3",
         "G4",
+        "G5",
         "G6"
       ],
       "persistent_state": "account_compute VMs",

@@ -529,13 +529,6 @@
       "note": "runtime allocation composed via R12 (/compute)"
     },
     {
-      "operation_id": "OP-plan-check",
-      "canonical_path": "/api/weaver/v1/plan/check",
-      "composed_via": "R15",
-      "http_method": "GET",
-      "note": "plan check composed via R15 (/entitlements)"
-    },
-    {
       "operation_id": "OP-plan-usage",
       "canonical_path": "/api/weaver/v1/plan/usage",
       "composed_via": "R16",
