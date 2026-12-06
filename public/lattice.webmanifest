@@ -10,7 +10,13 @@
   "theme_color": "#0D1511",
   "prefer_related_applications": false,
   "icons": [
+    { "src": "/lattice-icon-192.png", "sizes": "144x144", "type": "image/png", "purpose": "any" },
     { "src": "/lattice-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/lattice-logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+    { "src": "/lattice-logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/lattice-logo.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Dashboard", "short_name": "Dashboard", "url": "/dashboard", "icons": [ "/lattice-icon-192.png" ] },
+    { "name": "Downloads", "short_name": "Downloads", "url": "/downloads", "icons": [ "/lattice-icon-192.png" ] }
   ]
 }

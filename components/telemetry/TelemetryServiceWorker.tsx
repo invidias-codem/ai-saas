@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { registerServiceWorker } from "@/lib/install/sw-registration";
 
 /**
  * Registers the Sovereign AI Telemetry Service Worker (public/sw-telemetry.js).
@@ -9,17 +10,7 @@ import { useEffect } from "react";
  */
 export function TelemetryServiceWorker() {
   useEffect(() => {
-    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
-    const register = async () => {
-      try {
-        await navigator.serviceWorker.register("/sw-telemetry.js", { scope: "/" });
-      } catch (err) {
-        if (process.env.NODE_ENV !== "production") {
-          console.debug("[telemetry] SW registration skipped (non-blocking):", err);
-        }
-      }
-    };
-    register();
+    void registerServiceWorker("/sw-telemetry.js", { scope: "/" });
   }, []);
 
   return null;
