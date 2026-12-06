@@ -103,7 +103,7 @@ export function MineralLaunch({ homeExperience = false }: { homeExperience?: boo
           {homeExperience ? <><span className="lm-eyebrow">MEET WEAVER / GENESIS</span>
           <h1 id="hero-title">Intelligence. <em>Uniquely yours.</em></h1>
           <p>Meet your personal expression of Weaver. Discover its pulse, make it your own, and explore the sovereign workspace when you are ready to work.</p>
-          <div className="lm-hero-actions"><a className="lm-button lm-button-primary" href="#weaver-discovery">Discover Weaver <span aria-hidden="true">↓</span></a><Link className="lm-button lm-button-secondary" href={builder}>Explore Code Builder <span aria-hidden="true">↗</span></Link></div>
+          <div className="lm-hero-actions"><a className="lm-button lm-button-primary" href="#weaver-discovery">Discover Weaver <span aria-hidden="true">↓</span></a><Link className="lm-button lm-button-secondary" href={builder}>Explore Code Builder <span aria-hidden="true">↗</span></Link><Link className="lm-button lm-button-secondary" href="/dashboard">Open workspace <span aria-hidden="true">↗</span></Link></div>
           <p className="lm-availability-mini">Free local personalization · No model calls for discovery · Vision and voice not active</p></> : <>
           <span className="lm-eyebrow">AI WORKSPACE FOR BUILDERS / PRODUCT PREVIEW</span>
           <h1 id="hero-title">Make something <em>real</em> from a single idea.</h1>
