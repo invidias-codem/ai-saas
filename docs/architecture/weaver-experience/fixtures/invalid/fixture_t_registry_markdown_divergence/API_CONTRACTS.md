@@ -369,7 +369,7 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 #### R4 GET/POST /interaction-events
 - **Request schema:** GET query `{ aggregate_id, aggregate_type, since_revision }`; POST body `WeaverInteractionEventInputV1` — only `aggregate_id`, `aggregate_type`, `event_type`, `payload`, `idempotency_key`, `occurred_at` (client clock, untrusted; server clock overrides at write).
 - **Response schema:** GET → list of `WeaverInteractionEventRecordV1`; POST → created `WeaverInteractionEventRecordV1` + server-assigned `revision`.
-- **Error codes:** 400 (forged/ignored client fields — client-supplied `revision`, `user_id`, `workspace_id`, trust classification, verification result, or approval decision); 401; 403 (client-supplied `user_id` ≠ authenticated Clerk userId); 409 conflicting idempotency-key reuse (same key, different payload); 429.
+- **Error codes:** 400 (every prohibited authoritative field supplied by the client — `revision`, `trust_classification`, `verification_result`, `approval_decision`, or `workspace_id` — is rejected → 400); 401; 403 (client-supplied `user_id` that does not equal the authenticated Clerk `userId` → 403; `user_id` is server-derived and never accepted from client input); 409 conflicting idempotency-key reuse (same key, different payload); 429.
 - **Authentication:** Clerk required
 - **Scope resolution:** aggregate ownership
 - **Permission checks:** requireAuth; organizational aggregates need workspace RBAC
@@ -377,12 +377,12 @@ Every route: `BasePath = /api/weaver/v1`. AuthN = Clerk `requireAuth()` via `lib
 - **Versioning:** v1
 - **Rate limits:** standard
 - **Backend delegation:** relay_commands / conversation messages pattern (B1 §129, §28); event-sourced append-only (B1 §112)
-- **Negative tests (specified, not run):**
+- **Negative tests (deterministic policy):**
   - (a) forged `revision` in client POST → 400; server ignores/overrides client `revision` and assigns its own monotonic revision per aggregate.
-  - (b) client-supplied `user_id` ≠ authenticated Clerk `userId` → 403 denied; `user_id` is server-derived from the Clerk session.
-  - (c) client-supplied `trust_classification=CONFIRMED` → stored as `UNVERIFIED`; never honored (promotion only via DeltaEngine / World Model path).
-  - (d) client assertion of `verification_result` → ignored; server computes via DeltaEngine.
-  - (e) client `approval_decision=approve` → ignored; approvals only via R17 server-side.
+  - (b) client-supplied `trust_classification=CONFIRMED` → 400; never honored (promotion only via DeltaEngine / World Model path).
+  - (c) client assertion of `verification_result` → 400; server computes via DeltaEngine.
+  - (d) client `approval_decision=approve` → 400; approvals only via R17 server-side.
+  - (e) client-supplied `user_id` ≠ authenticated Clerk `userId` → 403; `user_id` is server-derived from the Clerk session.
   - (f-i) exact idempotent retry (same idempotency key, same payload) → returns existing event without side effect; events immutable after write.
   - (f-ii) conflicting idempotency-key reuse (same key, different payload) → 409; deterministic rejection, not silent dedupe.
   - (g) attempt to bypass R3 expression revision checking through R4 interaction events → rejected; R4 events do not mutate expression state; R3 PUT requires `If-Match` on `/expression` independently.

@@ -318,13 +318,13 @@ def aa_component_map_divergence(m, r):
 
 
 fixtures.append(("fixture_aa_component_map_divergence", aa_component_map_divergence,
-                 "V-10.03", 1, {
+                 "V-10.05", 1, {
                      "API_CONTRACTS.md": lambda: VALID_MARKDOWN.read_text(
                          encoding="utf-8"),
                      "COMPONENT_BACKEND_MAP.md": lambda: VALID_COMPONENT_MAP.read_text(
                          encoding="utf-8").replace(
                          "components/explore/explore-config.tsx | UNMAPPED | UNMAPPED |",
-                         "components/explore/explore-config.tsx | GET /api/weaver/v1/invented-endpoint | UNMAPPED |", 1)}))
+                         "components/explore/explore-config.tsx | GET /api/weaver/v1/sense | UNMAPPED |", 1)}))
 
 
 def ab_wrong_predicate(m, r):
@@ -336,7 +336,74 @@ def ab_wrong_predicate(m, r):
 
 
 fixtures.append(("fixture_ab_wrong_predicate", ab_wrong_predicate,
-                 "V-01.01", 1, {}))
+                 "V-08.01", 1, {}))
+
+
+def ac_missing_component_map(m, r):
+    pass  # no COMPONENT_BACKEND_MAP.md → fatal exit 2
+
+
+fixtures.append(("fixture_ac_missing_component_map", ac_missing_component_map,
+                 None, 2, {
+                     "API_CONTRACTS.md": lambda: VALID_MARKDOWN.read_text(
+                         encoding="utf-8")}))
+
+
+def ad_empty_component_map(m, r):
+    pass  # empty COMPONENT_BACKEND_MAP.md → fatal exit 2
+
+
+fixtures.append(("fixture_ad_empty_component_map", ad_empty_component_map,
+                 None, 2, {
+                     "API_CONTRACTS.md": lambda: VALID_MARKDOWN.read_text(
+                         encoding="utf-8"),
+                     "COMPONENT_BACKEND_MAP.md": lambda: ""}))
+
+
+def ae_missing_component_row(m, r):
+    pass  # GP-01 row removed → V-10.02
+
+
+fixtures.append(("fixture_ae_missing_component_row", ae_missing_component_row,
+                 "V-10.02", 1, {
+                     "API_CONTRACTS.md": lambda: VALID_MARKDOWN.read_text(
+                         encoding="utf-8"),
+                     "COMPONENT_BACKEND_MAP.md": lambda: VALID_COMPONENT_MAP.read_text(
+                         encoding="utf-8").replace(
+                         "| GP-01 | Pulse expression |", "", 1)}))
+
+
+def af_duplicate_component_row(m, r):
+    pass  # GP-01 row duplicated → V-10.03
+
+
+fixtures.append(("fixture_af_duplicate_component_row", af_duplicate_component_row,
+                 "V-10.03", 1, {
+                     "API_CONTRACTS.md": lambda: VALID_MARKDOWN.read_text(
+                         encoding="utf-8"),
+                     "COMPONENT_BACKEND_MAP.md": lambda: VALID_COMPONENT_MAP.read_text(
+                         encoding="utf-8").replace(
+                         "| GP-01 | Pulse expression | Express current pulse/mood/state | Pulse input state (local) | Pulse record (user-scoped) | app/api/memory/events/route.ts | POST /api/weaver/v1/pulse | memory_bank / wm_events |",
+                         "| GP-01 | Pulse expression | Express current pulse/mood/state | Pulse input state (local) | Pulse record (user-scoped) | app/api/memory/events/route.ts | POST /api/weaver/v1/pulse | memory_bank / wm_events |\n| GP-01 | Pulse expression | Express current pulse/mood/state | Pulse input state (local) | Pulse record (user-scoped) | app/api/memory/events/route.ts | POST /api/weaver/v1/pulse | memory_bank / wm_events |",
+                         1)}))
+
+
+def ag_wrong_component_endpoint(m, r):
+    # GP-02 (manifest UNMAPPED) assigned POST /pulse (GP-01's route) → V-10.05
+    for c in m["components"]:
+        if c["cid"] == "GP-02":
+            c["api_contract"] = "POST /api/weaver/v1/pulse"
+
+
+fixtures.append(("fixture_ag_wrong_component_endpoint", ag_wrong_component_endpoint,
+                 "V-10.05", 1, {
+                     "API_CONTRACTS.md": lambda: VALID_MARKDOWN.read_text(
+                         encoding="utf-8"),
+                     "COMPONENT_BACKEND_MAP.md": lambda: VALID_COMPONENT_MAP.read_text(
+                         encoding="utf-8").replace(
+                         "| GP-02 | Discover mode | Browse recommended discoveries | Discover feed state | Discovery items | UNMAPPED | UNMAPPED |",
+                         "| GP-02 | Discover mode | Browse recommended discoveries | Discover feed state | Discovery items | POST /api/weaver/v1/pulse | UNMAPPED |",
+                         1)}))
 
 
 for name, mutate, expected_predicate, expected_exit, extra in fixtures:

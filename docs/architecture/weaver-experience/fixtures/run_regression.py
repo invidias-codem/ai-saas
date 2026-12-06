@@ -52,6 +52,12 @@ EXPECTED_FIXTURES = [
     "fixture_y_invalid_multi_method",
     "fixture_z_incompatible_secondary_method",
     "fixture_aa_component_map_divergence",
+    "fixture_ab_wrong_predicate",
+    "fixture_ac_missing_component_map",
+    "fixture_ad_empty_component_map",
+    "fixture_ae_missing_component_row",
+    "fixture_af_duplicate_component_row",
+    "fixture_ag_wrong_component_endpoint",
 ]
 
 
@@ -84,8 +90,7 @@ valid_output = cp.stdout
 # ── Reject missing expected fixtures (V-09) ─────────────────────────────
 existing = {d.name for d in INVALID.iterdir() if d.is_dir()}
 missing = sorted(set(EXPECTED_FIXTURES) - existing)
-extra = sorted(existing - set(EXPECTED_FIXTURES) - {"__pycache__",
-                                                     "fixture_ab_wrong_predicate"})
+extra = sorted(existing - set(EXPECTED_FIXTURES) - {"__pycache__"})
 record("No missing expected fixtures", not missing,
        f"missing={missing}" if missing else "")
 record("No unexpected fixtures", not extra, f"extra={extra}" if extra else "")
@@ -109,8 +114,14 @@ for name in sorted(EXPECTED_FIXTURES):
     # it only when the file exists (validator then defaults to the real file).
     if markdown.exists() or expected_exit == 2:
         args.append(str(markdown))
+    # Pass the component map when the fixture provides one (empty file included).
+    # For the missing-component-map fixture, pass a non-existent path so the
+    # validator fails closed with exit 2 instead of falling back to the real
+    # component map.
     if component_map.exists():
         args.append(str(component_map))
+    elif name == "fixture_ac_missing_component_map":
+        args.append(str(INVALID / name / "COMPONENT_BACKEND_MAP.md"))
 
     cp = run(args)
     preds = failed_predicates(cp.stdout)

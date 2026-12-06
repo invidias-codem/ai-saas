@@ -196,7 +196,11 @@ def main(argv):
     try:
         component_map_raw = component_map_path.read_text(encoding="utf-8")
     except OSError:
-        component_map_raw = ""
+        print(f"[FATAL] component map file not found: {component_map_path}")
+        sys.exit(2)
+    if not component_map_raw.strip():
+        print(f"[FATAL] component map file is empty: {component_map_path}")
+        sys.exit(2)
 
     contracts = registry.get("contracts", [])
     composed_ops = registry.get("composed_operations", [])
@@ -580,32 +584,134 @@ def main(argv):
                   f"(no malformed tokens)",
                   False, f"methods={row['methods']}")
 
-    # ── V-10: component-map relationships reconcile against manifest ──────
-    # COMPONENT_BACKEND_MAP.md rows carrying an /api/weaver/v1 path must
-    # reference a canonical contract path, composed operation, or superseded
-    # path consistent with the manifest classification.
+    # ── V-10: component-map reconciliation against manifest ─────────────
+    # V-10.00: component map required and nonempty (fatal exit handled above).
     cm_rows = re.findall(
-        r"\|\s*([A-Z]{2}-\d{2})\s*\|([^|]*)\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|"
-        r"([^|]*)\|", component_map_raw)
-    for cm_cid, _, cm_api_cell in cm_rows:
+        r"\|\s*([A-Z]{2}-\d{2})\s*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|"
+        r"([^|]*)\|([^|]*)\|", component_map_raw)
+    cm_cids = [cm_cid for cm_cid, _, _ in cm_rows]
+    cm_dupes = sorted({cid for cid in cm_cids if cm_cids.count(cid) > 1})
+    check("V-10.01", "component-map: exactly 47 unique expected component rows",
+          set(cm_cids) == EXPECTED_CIDS and len(cm_cids) == len(EXPECTED_CIDS),
+          f"rows={len(cm_cids)} unique={len(set(cm_cids))}")
+    missing_cm = sorted(EXPECTED_CIDS - set(cm_cids))
+    check("V-10.02", "component-map: no missing component rows", not missing_cm,
+          f"missing={missing_cm}")
+    check("V-10.03", "component-map: no duplicate component rows", not cm_dupes,
+          f"duplicate={cm_dupes}")
+    unknown_cm = sorted(set(cm_cids) - EXPECTED_CIDS)
+    check("V-10.04", "component-map: no unknown component rows", not unknown_cm,
+          f"unknown={unknown_cm}")
+
+    # Manifest relationship lookup by CID.
+    manifest_rel = {}
+    for c in components:
+        cid = c.get("cid")
+        m_methods, m_path = extract_endpoint(c.get("api_contract", "") or "")
+        manifest_rel[cid] = {
+            "canonical_contracts": canonical_contracts(c),
+            "link_classification": link_classes[cid],
+            "path": m_path,
+            "methods": m_methods,
+        }
+
+    for cm_cid, cm_api_cell, cm_ds_cell in cm_rows:
         if cm_cid not in by_cid:
-            continue
+            continue  # unknown row already flagged by V-10.04
+        expected = manifest_rel[cm_cid]
         cm_methods, cm_path = extract_endpoint(cm_api_cell)
+        ds_lower = (cm_ds_cell or "").lower()
+
+        # Component-map classification derived from Proposed API cell:
+        # superseded path → SUPERSEDED; real path → MAPPED; "UNMAPPED"/"none"/
+        # no path → UNMAPPED. (Persistent DS "UNMAPPED" annotations describe
+        # authority, not route presence, and must not override a documented
+        # proposed route.)
+        if cm_path in superseded_paths:
+            cm_class = "SUPERSEDED"
+        elif cm_path:
+            cm_class = "MAPPED"
+        elif "unmapped" in ds_lower:
+            cm_class = "UNMAPPED"
+        else:
+            cm_class = "UNMAPPED"
+
+        manifest_lc = expected["link_classification"]
+        m_path = expected["path"]
+        # Resolve component-map path to a contract (canonical or composed).
+        resolved_contract = None
         if cm_path:
-            if cm_path in superseded_paths:
-                check("V-10.01", f"component-map: {cm_cid} superseded path "
-                      f"{cm_path} classified SUPERSEDED",
-                      link_classes[cm_cid] == "SUPERSEDED",
-                      f"path={cm_path} classification={link_classes[cm_cid]}")
-            elif cm_path in registry_paths:
-                check("V-10.02", f"component-map: {cm_cid} path {cm_path} "
-                      f"resolves to registry contract or composed operation",
-                      True, f"path={cm_path}")
+            for rid, reg_path in rid_to_path.items():
+                if cm_path == reg_path:
+                    resolved_contract = rid
+                    break
+            if resolved_contract is None:
+                for path, info in composed_index.items():
+                    if cm_path == path:
+                        resolved_contract = info["via"]
+                        break
+        # Route-name fallback for manifest api_contracts such as
+        # "R13 /tasks" (adapter-documented routes without a clean
+        # /api/weaver/v1/ path).
+        m_path_eff = m_path
+        if m_path_eff is None and cm_path:
+            last_seg = cm_path.rsplit("/", 1)[-1]
+            if last_seg in (by_cid[cm_cid].get("api_contract", "") or ""):
+                m_path_eff = cm_path
+
+        if manifest_lc == "MAPPED":
+            # Strict: component-map must classify MAPPED and agree on path,
+            # resolved contract, and methods.
+            check(f"V-10.05", f"component-map: {cm_cid} classification MAPPED "
+                  f"matches manifest MAPPED",
+                  cm_class == "MAPPED",
+                  f"component-map={cm_class} manifest={manifest_lc}")
+            if cm_class == "MAPPED":
+                check(f"V-10.05", f"component-map: {cm_cid} path resolves to a "
+                      f"manifest contract",
+                      resolved_contract in expected["canonical_contracts"],
+                      f"path={cm_path} resolved={resolved_contract} "
+                      f"manifest_contracts={expected['canonical_contracts']}")
+                check(f"V-10.05", f"component-map: {cm_cid} API path equals "
+                      f"manifest api_contract path",
+                      cm_path == m_path_eff,
+                      f"component-map={cm_path} manifest={m_path_eff}")
+                check(f"V-10.05", f"component-map: {cm_cid} HTTP method(s) match "
+                      f"manifest contract(s)",
+                      bool(cm_methods) and all(
+                          m in rid_to_methods.get(resolved_contract, set()) or
+                          (cm_path in composed_index
+                           and m == composed_index[cm_path]["method"])
+                          for m in cm_methods),
+                      f"path={cm_path} methods={sorted(cm_methods)}")
+        elif manifest_lc == "SUPERSEDED":
+            check(f"V-10.05", f"component-map: {cm_cid} classification "
+                  f"SUPERSEDED matches manifest SUPERSEDED",
+                  cm_class == "SUPERSEDED",
+                  f"component-map={cm_class} manifest={manifest_lc}")
+        else:  # manifest UNMAPPED
+            if cm_class == "MAPPED":
+                # Documented proposed path for an UNMAPPED-manifest component
+                # (adapter / not-yet-authoritative). Path must agree; route
+                # must resolve to a registered contract.
+                check(f"V-10.05", f"component-map: {cm_cid} proposed path "
+                      f"resolves to a registered contract",
+                      resolved_contract is not None,
+                      f"path={cm_path} resolved={resolved_contract}")
+                check(f"V-10.05", f"component-map: {cm_cid} proposed path "
+                      f"agrees with manifest api_contract path",
+                      cm_path == m_path_eff,
+                      f"component-map={cm_path} manifest={m_path_eff}")
             else:
-                check("V-10.03", f"component-map: {cm_cid} path {cm_path} "
-                      f"resolves to registry contract, composed operation, or "
-                      f"superseded path",
-                      False, f"path={cm_path}")
+                # Both UNMAPPED: no path on either side.
+                check(f"V-10.05", f"component-map: {cm_cid} classification "
+                      f"UNMAPPED matches manifest UNMAPPED",
+                      cm_class == "UNMAPPED",
+                      f"component-map={cm_class} manifest={manifest_lc}")
+                check(f"V-10.05", f"component-map: {cm_cid} has no API path "
+                      f"when manifest is UNMAPPED",
+                      cm_path is None and m_path is None,
+                      f"component-map={cm_path} manifest={m_path}")
 
     passed = checks - len(errors)
     print(f"\nTRACEABILITY VALIDATION: {'PASSED' if not errors else 'FAILED'} "
