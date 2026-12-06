@@ -621,6 +621,15 @@ importers:
         specifier: ^5.0.0
         version: 5.9.3
 
+  packages/weaver-core:
+    devDependencies:
+      '@types/node':
+        specifier: ^20
+        version: 20.19.43
+      typescript:
+        specifier: ^5
+        version: 5.9.3
+
 packages:
 
   '@adraffy/ens-normalize@1.11.1':
