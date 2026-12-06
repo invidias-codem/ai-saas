@@ -55,9 +55,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: blacksmith-4vcpu-ubuntu-2404
+          - os: ubuntu-22.04
             sidecar: lattice-harness-x86_64-unknown-linux-gnu
-          - os: blacksmith-4vcpu-windows-2025
+          - os: windows-latest
             sidecar: lattice-harness-x86_64-pc-windows-msvc.exe
     runs-on: ${{ matrix.os }}
     steps:
@@ -135,7 +135,7 @@ jobs:
 
   webview-smoke-test:
     name: WebView smoke test (Linux)
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-22.04
     needs: build-tauri
     timeout-minutes: 15
     steps:

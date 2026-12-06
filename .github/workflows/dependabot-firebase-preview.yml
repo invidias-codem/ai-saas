@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   dependabot-preview:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     if: github.actor == 'dependabot[bot]'
 
     steps:

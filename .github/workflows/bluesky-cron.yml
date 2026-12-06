@@ -30,7 +30,7 @@ on:
 jobs:
   engage:
     if: github.event_name == 'schedule' || github.event.inputs.mode == 'both' || github.event.inputs.mode == 'engage'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     steps:
       - name: Validate required secrets
         env:
@@ -51,7 +51,7 @@ jobs:
 
   proactive-post:
     if: github.event_name == 'schedule' || github.event.inputs.mode == 'both' || github.event.inputs.mode == 'post'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     steps:
       - name: Validate required secrets
         env:
