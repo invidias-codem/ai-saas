@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { registerServiceWorker } from '@/lib/install/sw-registration';
 import { Activity, Server, Wifi, WifiOff, RefreshCcw } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { MemoryFlowGraph } from '@/components/memory/MemoryFlowGraph';
@@ -77,9 +76,11 @@ export default function MemoryCenterPage() {
   }, []);
 
   useEffect(() => {
-    void registerServiceWorker('/sw-memory-center.js', { scope: '/' }).then(
-      ({ registration }) => setSwReady(Boolean(registration))
-    );
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    navigator.serviceWorker
+      .register('/sw-memory-center.js', { scope: '/' })
+      .then(() => setSwReady(true))
+      .catch((error) => console.debug('[MemoryCenter] SW skip:', error));
   }, []);
 
   // Mount-only: read browser APIs (navigator.onLine, serviceWorker)

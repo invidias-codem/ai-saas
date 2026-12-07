@@ -34,8 +34,8 @@
 | S2 | No unauthorized protected API execution | PASS | No new endpoints; existing routes unchanged |
 | S3 | No new credentials exposed to the browser | PASS | Personalization store/export exclude all credentials |
 | S4 | No private account data in exported personalizations | PASS | `WeaverPersonalizationExportV1` allowlist excludes account data |
-| S5 | No unsafe service worker caching | PASS | No credential/token caching; no second SW; OFFLINE_CACHE_POLICY |
-| S6 | No cross-account leakage | PASS | Store keyed by local cosmetic `personalization_id` |
+| S5 | No unsafe service worker caching | UNVERIFIED | WEX origin-wide cache deletion removed; legacy root-scope collision and queue safety remain open; see WEX_PWA_01_3_SW_CONTAINMENT.md |
+| S6 | No cross-account leakage | UNVERIFIED | Local cosmetic store isolation does not establish memory worker replay/account-switch safety; see WEX_PWA_01_3_SW_CONTAINMENT.md |
 | S7 | No unapproved sensor collection | PASS | No microphone/camera; vision/speech unavailable |
 | S8 | No new inference calls from free interactions | PASS | Zero inference calls in new components |
 | S9 | No production billing mutations | PASS | No auth/billing logic touched; no new ledger |
