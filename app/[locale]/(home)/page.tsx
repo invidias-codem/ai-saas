@@ -1,6 +1,13 @@
-import { MineralLaunch } from "@/components/marketing/product-hunt/MineralLaunch";
+import { WeaverHome } from "@/components/marketing/weaver-home/WeaverHome";
+import { InstallEntry } from "@/components/install/install-provider";
 import "./home.css";
+import "./weaver-home.css";
 
 export default function HomePage() {
-  return <MineralLaunch />;
+  return (
+    <>
+      <WeaverHome />
+      <InstallEntry />
+    </>
+  );
 }

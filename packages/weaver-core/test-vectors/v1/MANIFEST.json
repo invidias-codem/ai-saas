@@ -1,0 +1,48 @@
+{
+  "package": "@lattice-os/weaver-core",
+  "schema": "weaver-test-vector/v1",
+  "description": "Versioned test vectors for Weaver Core signature determinism. A future native application must reproduce these expressions from the same signature.",
+  "vector_version": 1,
+  "core_version": "0.1.0",
+  "status": "implemented",
+  "vectors": [
+    {
+      "id": "wex-pwa-01-calm-001",
+      "intent": "calm",
+      "file": "wex-pwa-01-calm-001.json",
+      "test_vector_version": 1
+    },
+    {
+      "id": "wex-pwa-01-focus-002",
+      "intent": "focus",
+      "file": "wex-pwa-01-focus-002.json",
+      "test_vector_version": 1
+    },
+    {
+      "id": "wex-pwa-01-alert-003",
+      "intent": "alert",
+      "file": "wex-pwa-01-alert-003.json",
+      "test_vector_version": 1
+    },
+    {
+      "id": "wex-pwa-01-playful-004",
+      "intent": "playful",
+      "file": "wex-pwa-01-playful-004.json",
+      "test_vector_version": 1
+    },
+    {
+      "id": "wex-pwa-01-neutral-005",
+      "intent": "neutral",
+      "file": "wex-pwa-01-neutral-005.json",
+      "test_vector_version": 1
+    },
+    {
+      "id": "wex-pwa-01-domain-separation",
+      "intent": "calm",
+      "file": "wex-pwa-01-domain-separation.json",
+      "test_vector_version": 1
+    }
+  ],
+  "compatibility_rule": "same signature + same versioned parameters => identical derived expression (pulse/sound/theme/motion/feedback) on every platform",
+  "note": "Vectors populated in Wave 2 (B2). Generated with Node crypto 128-bit entropy; reproduced by the pure-TS engine for cross-platform parity."
+}
