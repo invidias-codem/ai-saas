@@ -66,13 +66,18 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const body = await req.json();
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON request' }, { status: 400, headers: { 'Cache-Control': 'no-store' } });
+  }
   const { resShim } = buildResShim();
 
   try {
     await handleRequest(req as any, resShim, body);
-  } catch (e: any) {
-    return NextResponse.json({ error: 'MCP transport error', detail: e?.message }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: 'MCP transport error' }, { status: 500, headers: { 'Cache-Control': 'no-store' } });
   }
 
   const nextRes = new NextResponse(resShim.responseBody, { status: resShim.statusCode });
@@ -106,8 +111,8 @@ export async function GET(req: NextRequest) {
 
   try {
     await handleRequest(req as any, resShim, undefined);
-  } catch (e: any) {
-    return NextResponse.json({ error: 'MCP transport error', detail: e?.message }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: 'MCP transport error' }, { status: 500, headers: { 'Cache-Control': 'no-store' } });
   }
 
   const nextRes = new NextResponse(resShim.responseBody, { status: resShim.statusCode });
