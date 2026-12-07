@@ -41,7 +41,16 @@ function buildResShim() {
     },
   };
 
-  return { resShim, statusCode, headers, responseBody, finished };
+  return {
+    resShim,
+    toResponse() {
+      if (!finished) throw new Error('MCP response incomplete');
+      const responseHeaders = new Headers(headers);
+      responseHeaders.set('Cache-Control', 'no-store');
+      const noBody = statusCode === 204 || statusCode === 205 || statusCode === 304;
+      return new NextResponse(noBody ? null : responseBody, { status: statusCode, headers: responseHeaders });
+    },
+  };
 }
 
 export async function POST(req: NextRequest) {
@@ -72,17 +81,15 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: 'Invalid JSON request' }, { status: 400, headers: { 'Cache-Control': 'no-store' } });
   }
-  const { resShim } = buildResShim();
+  const { resShim, toResponse } = buildResShim();
 
   try {
     await handleRequest(req as any, resShim, body);
+    return toResponse();
   } catch {
     return NextResponse.json({ error: 'MCP transport error' }, { status: 500, headers: { 'Cache-Control': 'no-store' } });
   }
 
-  const nextRes = new NextResponse(resShim.responseBody, { status: resShim.statusCode });
-  (Object.entries(resShim.headers) as [string, string][]).forEach(([k, v]) => nextRes.headers.set(k, v));
-  return nextRes;
 }
 
 export async function GET(req: NextRequest) {
@@ -107,15 +114,13 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const { resShim } = buildResShim();
+  const { resShim, toResponse } = buildResShim();
 
   try {
     await handleRequest(req as any, resShim, undefined);
+    return toResponse();
   } catch {
     return NextResponse.json({ error: 'MCP transport error' }, { status: 500, headers: { 'Cache-Control': 'no-store' } });
   }
 
-  const nextRes = new NextResponse(resShim.responseBody, { status: resShim.statusCode });
-  (Object.entries(resShim.headers) as [string, string][]).forEach(([k, v]) => nextRes.headers.set(k, v));
-  return nextRes;
 }
