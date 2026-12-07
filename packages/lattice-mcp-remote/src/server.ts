@@ -40,7 +40,7 @@ export function createServer() {
   const TOOLS = [
     {
       name: 'preflight.run',
-      description: 'Run Lattice OS host preflight checks (Docker, Compose, resources, ports, disk, auth).',
+      description: 'Remote host preflight is unavailable; use the qualified local adapter.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -98,15 +98,15 @@ export function createServer() {
     const { name, arguments: args } = request.params;
     switch (name) {
       case 'preflight.run': {
-        const result = { tool: 'preflight.run', status: 'ok', note: 'Delegated to local adapter or future implementation' };
-        return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        const result = { tool: 'preflight.run', status: 'unavailable', note: 'Remote host preflight has not been implemented. No checks were executed.' };
+        return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], isError: true };
       }
       case 'license.validate_key': {
         const key = String((args as any).key ?? '');
         const schemas = await loadSchemas();
         const parseResult = schemas.licenseKeySchema.safeParse(key);
         if (!parseResult.success) return { content: [{ type: 'text', text: JSON.stringify({ valid: false, error: 'Invalid Lattice V3 license key format' }, null, 2) }], isError: true };
-        return { content: [{ type: 'text', text: JSON.stringify({ valid: true, key: parseResult.data }, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify({ valid: true }, null, 2) }] };
       }
       case 'license.validate_payload': {
         const payload = (args as any).payload;
