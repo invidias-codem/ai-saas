@@ -1,7 +1,7 @@
 // lib/context/handoff/__tests__/handoff.test.ts
 // SHS-0: Deterministic tests for session handoff mechanism.
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import { promises as fs } from 'fs';
 import { join } from 'path';
 import {
@@ -38,7 +38,7 @@ async function cleanupSession(sessionId: string): Promise<void> {
   try { await fs.rm(join(process.cwd(), '.hermes', 'handoffs', sessionId), { recursive: true }); } catch { /* ignore */ }
 }
 
-describe('SHS-0 Session Handoff', { sequential: true }, () => {
+describe('SHS-0 Session Handoff', () => {
   let sessionId: string;
 
   beforeEach(async () => {
@@ -165,6 +165,7 @@ describe('SHS-0 Session Handoff', { sequential: true }, () => {
 
     const handoff = await onSessionCompletion('All tasks completed successfully');
     expect(handoff).not.toBeNull();
+    if (!handoff) throw new Error('Expected session completion handoff');
     expect(handoff.trigger).toBe('SESSION_COMPLETION');
     expect(handoff.markdown).toContain('All tasks completed successfully');
   }, TEST_TIMEOUT);
