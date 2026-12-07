@@ -1,0 +1,41 @@
+{
+  "id": "wex-pwa-01-calm-001",
+  "intent": "calm",
+  "seed": "ae5d2650ba4d0ba615979caa08e79a96",
+  "personalization_version": 1,
+  "algorithm": "weaver-sig/v1",
+  "test_vector_version": 1,
+  "expected": {
+    "digest": "ee70609c8cbf1c62fb7a1e3ef72bbb270a757e7915fc5e69cab7597bdf4beefe",
+    "derived": {
+      "pulse": {
+        "rate": 0.4780956740672923,
+        "intensity": 0.3595941100175479,
+        "color_hex": "#28f0f1"
+      },
+      "sound": {
+        "oscillator": "sawtooth",
+        "frequency_hz": 710.7621881437399,
+        "duration_ms": 981.2176699473564,
+        "attack_ms": 181.93331807431144,
+        "decay_ms": 332.5566491187915,
+        "gain": 0.9862211032272832
+      },
+      "theme": {
+        "accent_hex": "#bba46e",
+        "surface_hex": "#089ba0"
+      },
+      "motion": {
+        "rhythm": 0.7167925535973144,
+        "easing": "ease-in-out",
+        "loop": true
+      },
+      "feedback": {
+        "haptics": false,
+        "auditory_character": "crisp"
+      }
+    }
+  },
+  "created_at": "2026-12-06T00:00:00Z",
+  "updated_at": "2026-12-06T00:00:00Z"
+}
