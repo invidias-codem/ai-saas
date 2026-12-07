@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { PulseSignature } from './pulse-signature';
 import { usePointerDedup } from './use-wex-mobile';
 
@@ -12,12 +13,7 @@ import { usePointerDedup } from './use-wex-mobile';
  * Vision and speech remain explicitly unavailable until independently qualified.
  * No inference calls are made; no microphone/camera permissions are requested.
  */
-export interface GenesisDiscoverProps {
-  reducedMotion: boolean;
-  standalone: boolean;
-  online: boolean;
-  onOpenStudio?: () => void;
-}
+export interface GenesisDiscoverProps {}
 
 const LONG_PRESS_MS = 500;
 const SWIPE_THRESHOLD_PX = 40;
@@ -54,12 +50,8 @@ const MODES: {
   },
 ];
 
-export function GenesisDiscover({
-  reducedMotion,
-  standalone,
-  online,
-  onOpenStudio,
-}: GenesisDiscoverProps) {
+export function GenesisDiscover() {
+  const router = useRouter();
   const [expression, setExpression] = useState('');
   const [status, setStatus] = useState<'idle' | 'active' | 'peak' | 'off'>(
     'idle'
@@ -85,10 +77,9 @@ export function GenesisDiscover({
   }, []);
 
   const handleTap = useCallback(() => {
-    if (reducedMotion) return;
     clearGesture();
     setPulseState('active');
-  }, [reducedMotion, clearGesture, setPulseState]);
+  }, [clearGesture, setPulseState]);
 
   const handleLongPress = useCallback(() => {
     clearGesture();
@@ -182,6 +173,10 @@ export function GenesisDiscover({
     off: 'Off (reduced motion)',
   }[status];
 
+  const openStudio = useCallback(() => {
+    router.push('/weaver/studio');
+  }, [router]);
+
   return (
     <section className="wex-discover" aria-label="Genesis Discover">
       {/* Local interaction status */}
@@ -191,8 +186,6 @@ export function GenesisDiscover({
           aria-hidden="true"
         ></span>
         <span>Interaction: {statusText}</span>
-        {reducedMotion && <span>· reduced motion</span>}
-        {!online && <span>· offline — local only</span>}
       </div>
 
       {/* Pulse expression composer */}
@@ -221,7 +214,6 @@ export function GenesisDiscover({
               size="sm"
               intent="neutral"
               state={status}
-              reducedMotion={reducedMotion}
               aria-label={pulseAria}
             />
           </div>
@@ -306,7 +298,7 @@ export function GenesisDiscover({
           <button
             type="button"
             className="wex-btn wex-focus-visible"
-            onClick={() => onOpenStudio?.()}
+            onClick={openStudio}
           >
             Open personalization (free)
           </button>
@@ -345,12 +337,6 @@ export function GenesisDiscover({
         independently qualified. No microphone or camera permissions are
         requested. This surface uses touch, pointer, and keyboard input only.
       </div>
-
-      {standalone && (
-        <div className="wex-status" role="status" aria-live="polite">
-          Installed standalone mode
-        </div>
-      )}
     </section>
   );
 }

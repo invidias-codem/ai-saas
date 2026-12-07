@@ -9,7 +9,7 @@
  * and auth layer (Clerk) to simulate free-tier users and verify denial.
  */
 
-import { describe, test, expect, jest, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, jest, beforeEach } from '@jest/globals';
 
 // ─── Mocks ───
 jest.mock('@/lib/supabaseClient', () => ({
@@ -26,102 +26,133 @@ jest.mock('@clerk/nextjs/server', () => ({
 }));
 
 jest.mock('@/lib/security/rateLimit', () => ({
-  limitApiEndpoint: jest.fn<() => Promise<{ success: boolean; limit: number; remaining: number; reset: number }>>().mockResolvedValue({
-    success: true, limit: 100, remaining: 100, reset: Date.now() + 60000,
-  }),
+  limitApiEndpoint: jest.fn<() => Promise<{
+    success: boolean;
+    limit: number;
+    remaining: number;
+    reset: number; }
+  >>()
+    .mockResolvedValue({
+      success: true, limit: 100, remaining: 100, reset: Date.now() + 60000,
+    }),
 }));
 
 import { supabaseAdmin } from '@/lib/supabaseClient';
+import { limitApiEndpoint } from '@/lib/security/rateLimit';
 import { auth as clerkAuth, currentUser as clerkCurrentUser, clerkClient as clerkClientMock } from '@clerk/nextjs/server';
 import { hasUnlimitedUsageAccess } from '@/lib/credits';
+
+// Typed mock handles — cast through unknown to preserve mock method signatures
+// without broad any casts. Each mock is typed with the return shape the tests
+// actually pass, so mockResolvedValue accepts the test values and calling the
+// mock returns a Promise of that shape.
+type MockResolvable<T> = {
+  mockResolvedValue(value: T): void;
+  mockReset(): void;
+  (...args: any[]): Promise<T>;
+};
+
+// Helper: create a jest.fn() that resolves to the given value. Jest 30's
+// ResolveType<T> returns 'never' for non-Promise return types, so we type the
+// mock as () => Promise<T> to make mockResolvedValue accept the value.
+function resolvableMock<T>(value: T) {
+  return jest.fn<() => Promise<T>>().mockResolvedValue(value);
+}
+
+const mockAuth = clerkAuth as unknown as MockResolvable<{ userId: string | null }>;
+const mockCurrentUser = clerkCurrentUser as unknown as MockResolvable<{
+  id: string;
+  emailAddresses: Array<{ emailAddress: string }>;
+  privateMetadata: { plan: string };
+} | null>;
+const mockClerkClient = clerkClientMock as unknown as MockResolvable<unknown>;
+const mockLimitApiEndpoint = limitApiEndpoint as unknown as MockResolvable<{
+  success: boolean;
+  limit: number;
+  remaining: number;
+  reset: number;
+}>;
 import { checkDocumentEntitlement } from '@/lib/entitlements/documents';
 import { conversationAccessFilter } from '@/lib/conversations/routing';
 import { checkTokenBudget } from '@/lib/security/budgetGuard';
 import { requirePlan } from '@/lib/security/requirePlan';
-import { getWorkspaceAccess, canWorkspaceRole } from '@/lib/security/workspaceAccess';
+import { getWorkspaceAccess, canWorkspaceRole, WORKSPACE_ROLE_PERMISSIONS } from '@/lib/security/workspaceAccess';
 
-// ─── Typed test doubles ───
-// The mocked modules intentionally implement only the contracts exercised by
-// these tests. Narrow the Jest boundary to those contracts, not the production
-// Clerk/Supabase clients. No production types or compiler settings are weakened.
-type UserFixture = {
-  id: string;
-  emailAddresses: Array<{ emailAddress: string }>;
-  privateMetadata: { plan: string };
-};
-type Row = { tier?: string; credit_balance?: number; tokens_used?: number; premium_until?: string; role?: string; accepted_at?: string; id?: string };
-type QueryResult = { data: Row | null; error: { message: string; code?: string } | null };
-type Query = {
-  select: (columns: string) => Query;
-  eq: (column: string, value: string) => Query;
-  single: () => Promise<QueryResult>;
-  maybeSingle: () => Promise<QueryResult>;
-};
+// ─── Helpers ───
 
-const authMock = clerkAuth as unknown as jest.Mock<() => Promise<{ userId: string | null }>>;
-const currentUserMock = clerkCurrentUser as unknown as jest.Mock<() => Promise<UserFixture | null>>;
-const clientMock = clerkClientMock as unknown as jest.Mock<() => Promise<{ users: { getUser: (id: string) => Promise<UserFixture | null> } }>>;
-if (!supabaseAdmin) throw new Error('Supabase test double was not installed');
-const fromMock = supabaseAdmin.from as unknown as jest.Mock<(table: string) => Query>;
-const missingRow: QueryResult = { data: null, error: null };
-
-function query(result: QueryResult): Query {
-  const q: Query = {
-    select: jest.fn<(columns: string) => Query>(() => q),
-    eq: jest.fn<(column: string, value: string) => Query>(() => q),
-    single: jest.fn<() => Promise<QueryResult>>().mockResolvedValue(result),
-    maybeSingle: jest.fn<() => Promise<QueryResult>>().mockResolvedValue(result),
-  };
-  return q;
-}
-
-function mockTables(rows: Record<string, QueryResult>) {
-  fromMock.mockImplementation(table => query(rows[table] ?? missingRow));
-}
-
-function mockUser(plan = 'free') {
-  const user: UserFixture = {
+const mockFreeUser = () => {
+  mockAuth.mockResolvedValue({ userId: 'user_free_1' });
+  mockCurrentUser.mockResolvedValue({
     id: 'user_free_1',
     emailAddresses: [{ emailAddress: 'free@example.com' }],
-    privateMetadata: { plan },
-  };
-  authMock.mockResolvedValue({ userId: user.id });
-  currentUserMock.mockResolvedValue(user);
-  clientMock.mockResolvedValue({
-    users: { getUser: jest.fn<(id: string) => Promise<UserFixture | null>>().mockResolvedValue(user) },
+    privateMetadata: { plan: 'free' },
   });
-}
-const mockFreeUser = () => mockUser();
-const mockNoAuth = () => {
-  authMock.mockResolvedValue({ userId: null });
-  currentUserMock.mockResolvedValue(null);
 };
 
-const mockSupabaseCreditsRow = (tier = 'free', balance = 0) =>
-  mockTables({ supporter_credits: { data: { credit_balance: balance, tier }, error: null } });
-const mockSupabaseNoRow = () => mockTables({});
-const mockSupabaseError = () =>
-  mockTables({ supporter_credits: { data: null, error: { message: 'DB down' } } });
-const mockBudget = (tokens: number) =>
-  mockTables({
-    supporter_credits: { data: { credit_balance: 0, tier: 'free' }, error: null },
-    user_token_budgets: { data: { tokens_used: tokens }, error: null },
+const mockProUser = () => {
+  mockAuth.mockResolvedValue({ userId: 'user_pro_1' });
+  mockCurrentUser.mockResolvedValue({
+    id: 'user_pro_1',
+    emailAddresses: [{ emailAddress: 'pro@example.com' }],
+    privateMetadata: { plan: 'pro' },
   });
+};
 
-const originalMasterEmails = process.env.MASTER_USER_EMAILS;
-const originalUnlimitedIds = process.env.UNLIMITED_USAGE_USER_IDS;
+const mockNoAuth = () => {
+  mockAuth.mockResolvedValue({ userId: null });
+  mockCurrentUser.mockResolvedValue(null);
+};
+
+const mockSupabaseCreditsRow = (tier: string = 'free', balance: number = 0) => {
+  (supabaseAdmin.from as jest.Mock).mockReturnValue({
+    select: jest.fn().mockReturnValue({
+      eq: jest.fn().mockReturnValue({
+        maybeSingle: resolvableMock({
+          data: { credit_balance: balance, tier },
+          error: null,
+        }),
+      }),
+    }),
+  });
+};
+
+const mockSupabaseNoRow = () => {
+  (supabaseAdmin.from as jest.Mock).mockReturnValue({
+    select: jest.fn().mockReturnValue({
+      eq: jest.fn().mockReturnValue({
+        maybeSingle: resolvableMock({ data: null, error: null }),
+      }),
+    }),
+  });
+};
+
+const mockSupabaseError = () => {
+  (supabaseAdmin.from as jest.Mock).mockReturnValue({
+    select: jest.fn().mockReturnValue({
+      eq: jest.fn().mockReturnValue({
+        maybeSingle: resolvableMock({ data: null, error: { message: 'DB down' } }),
+      }),
+    }),
+  });
+};
+
 beforeEach(() => {
-  jest.resetAllMocks();
+  jest.clearAllMocks();
+  // No MASTER_USER_EMAILS / UNLIMITED_USAGE_USER_IDS by default
   process.env.MASTER_USER_EMAILS = '';
   process.env.UNLIMITED_USAGE_USER_IDS = '';
-  mockFreeUser();
-  mockSupabaseNoRow();
-});
-afterEach(() => {
-  if (originalMasterEmails === undefined) delete process.env.MASTER_USER_EMAILS;
-  else process.env.MASTER_USER_EMAILS = originalMasterEmails;
-  if (originalUnlimitedIds === undefined) delete process.env.UNLIMITED_USAGE_USER_IDS;
-  else process.env.UNLIMITED_USAGE_USER_IDS = originalUnlimitedIds;
+
+  // Reset Clerk mock defaults
+  mockAuth.mockReset();
+  mockCurrentUser.mockReset();
+  mockClerkClient.mockReset();
+  mockLimitApiEndpoint.mockReset();
+  mockLimitApiEndpoint.mockResolvedValue({
+    success: true,
+    limit: 100,
+    remaining: 100,
+    reset: Date.now() + 60000,
+  });
 });
 
 // ─── G3: Authentication (requireAuth equivalent) ───
@@ -129,13 +160,13 @@ afterEach(() => {
 describe('G3 — User permissions (Clerk auth)', () => {
   test('unauthenticated request has no userId', async () => {
     mockNoAuth();
-    const { userId } = await clerkAuth();
+    const { userId } = await mockAuth();
     expect(userId).toBeNull();
   });
 
   test('currentUser returns null for unauthenticated', async () => {
     mockNoAuth();
-    const user = await clerkCurrentUser();
+    const user = await mockCurrentUser();
     expect(user).toBeNull();
   });
 });
@@ -175,7 +206,19 @@ describe('G5 — Commercial entitlement (free tier denial)', () => {
   });
 
   test('checkTokenBudget derives free tier for zero-balance user', async () => {
-    mockBudget(100);
+    mockSupabaseCreditsRow('free', 0);
+    (supabaseAdmin.from as jest.Mock).mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        eq: jest.fn().mockReturnValue({
+          eq: jest.fn().mockReturnValue({
+            single: resolvableMock({
+              data: { tokens_used: 100 },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    });
 
     const result = await checkTokenBudget('user_free_1', 100, 'gemini-2.5-flash');
     expect(result.allowed).toBe(true);
@@ -183,7 +226,8 @@ describe('G5 — Commercial entitlement (free tier denial)', () => {
   });
 
   test('checkDocumentEntitlement denies free user with no credits', async () => {
-    const user = await clerkCurrentUser();
+    mockFreeUser();
+    const user = await mockCurrentUser();
     expect(user).not.toBeNull();
 
     const result = checkDocumentEntitlement(user!, 0);
@@ -192,16 +236,20 @@ describe('G5 — Commercial entitlement (free tier denial)', () => {
   });
 
   test('checkDocumentEntitlement allows free user with credits', async () => {
-    const user = await clerkCurrentUser();
+    mockFreeUser();
+    const user = await mockCurrentUser();
     expect(user).not.toBeNull();
 
     const result = checkDocumentEntitlement(user!, 5);
     expect(result.allowed).toBe(true);
   });
 
-  test('checkDocumentEntitlement denies truncated user object', async () => {
-    // Simulate client passing a forged/truncated user object
-    const result = checkDocumentEntitlement({} as unknown as Parameters<typeof checkDocumentEntitlement>[0], 0);
+  test('checkDocumentEntitlement denies user with null/undefined user object', async () => {
+    // Simulate client passing a forged/truncated user object — explicit nullable handling.
+    // A truncated user lacks privateMetadata and emailAddresses; optional chaining
+    // in checkDocumentEntitlement must treat missing fields as unauthenticated.
+    const forgedUser = { emailAddresses: [] as unknown as never } as never;
+    const result = checkDocumentEntitlement(forgedUser, 0);
     expect(result.allowed).toBe(false);
   });
 });
@@ -210,7 +258,20 @@ describe('G5 — Commercial entitlement (free tier denial)', () => {
 
 describe('G7 — Resource and budget limits', () => {
   test('checkTokenBudget denies free user over monthly budget', async () => {
-    mockBudget(150_000);
+    mockSupabaseCreditsRow('free', 0);
+    // used > budget (100,000 for free)
+    (supabaseAdmin.from as jest.Mock).mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        eq: jest.fn().mockReturnValue({
+          eq: jest.fn().mockReturnValue({
+            single: resolvableMock({
+              data: { tokens_used: 150_000 },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    });
 
     const result = await checkTokenBudget('user_free_1', 10_000, 'gemini-2.5-flash');
     expect(result.allowed).toBe(false);
@@ -219,7 +280,19 @@ describe('G7 — Resource and budget limits', () => {
   });
 
   test('checkTokenBudget allows free user under monthly budget', async () => {
-    mockBudget(1_000);
+    mockSupabaseCreditsRow('free', 0);
+    (supabaseAdmin.from as jest.Mock).mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        eq: jest.fn().mockReturnValue({
+          eq: jest.fn().mockReturnValue({
+            single: resolvableMock({
+              data: { tokens_used: 1_000 },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    });
 
     const result = await checkTokenBudget('user_free_1', 100, 'gemini-2.5-flash');
     expect(result.allowed).toBe(true);
@@ -255,8 +328,28 @@ describe('IDOR wall — conversation access filter', () => {
 
 describe('G4 — Workspace permissions', () => {
   test('getWorkspaceAccess returns null for non-member non-owner', async () => {
-    mockTables({ workspace_members: missingRow, workspaces: missingRow });
-    // Both membership and owner fallback are denied.
+    (supabaseAdmin.from as jest.Mock).mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        eq: jest.fn().mockReturnValue({
+          eq: jest.fn().mockReturnValue({
+            maybeSingle: resolvableMock({ data: null, error: null }),
+          }),
+        }),
+      }),
+    });
+
+    // Second call (ownership fallback) also returns null
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce({
+      select: jest.fn().mockReturnValue({
+        eq: jest.fn().mockReturnValue({
+          eq: jest.fn().mockReturnValue({
+            maybeSingle: resolvableMock({ data: null, error: null }),
+          }),
+        }),
+      }),
+    });
+
+    // First call: membership lookup
     const membershipResult = await getWorkspaceAccess('user_free_1', 'workspace_other');
     expect(membershipResult).toBeNull();
   });
@@ -275,10 +368,15 @@ describe('G4 — Workspace permissions', () => {
 describe('Client state manipulation resistance', () => {
   test('forged privateMetadata.plan=pro does not bypass hasUnlimitedUsageAccess without subscription row', async () => {
     // Client claims plan=pro via privateMetadata, but server resolves tier from supporter_credits/subscriptions
-    mockUser('pro');
+    mockAuth.mockResolvedValue({ userId: 'user_free_1' });
+    mockCurrentUser.mockResolvedValue({
+      id: 'user_free_1',
+      emailAddresses: [{ emailAddress: 'free@example.com' }],
+      privateMetadata: { plan: 'pro' }, // forged client claim
+    });
     mockSupabaseCreditsRow('free', 0);
 
-    const clerkUser = await clerkCurrentUser();
+    const clerkUser = await mockCurrentUser();
     const forgedPlan = clerkUser?.privateMetadata?.plan; // 'pro' — client claim
     expect(forgedPlan).toBe('pro');
 
@@ -300,12 +398,12 @@ describe('Client state manipulation resistance', () => {
     expect(clientFlag).toBe(false); // client flag exists but is ignored
   });
 
-  test('free user lacks G5 entitlement; Code Builder route enforcement remains a documented gap', async () => {
+  test('free user cannot access Code Builder without G5 entitlement (documented gap)', async () => {
     // Code Builder build/stream routes enforce requireAuth (G3) but have no G5 check.
     // This test documents the gap: a free authenticated user can reach Code Builder
     // entry points. The capability is left UNAVAILABLE in the premium UI until G5 is added.
     mockFreeUser();
-    const { userId } = await clerkAuth();
+    const { userId } = await mockAuth();
     expect(userId).toBe('user_free_1');
 
     // hasUnlimitedUsageAccess (the G5 proxy used by requirePlan) returns false

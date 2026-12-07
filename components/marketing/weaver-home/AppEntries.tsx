@@ -23,6 +23,11 @@ const APP_ENTRIES = [
     href: '/en/workspaces',
     desc: 'Personal + shared workspaces — sign in required',
   },
+  {
+    label: 'Weaver Studio',
+    href: '/weaver/studio',
+    desc: 'Free companion personalization — pulse, expression, sound. No sign in required.',
+  },
 ] as const;
 
 export function AppEntries() {

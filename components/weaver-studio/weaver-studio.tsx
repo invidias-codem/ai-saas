@@ -9,12 +9,15 @@ import {
   PRESETS,
   applyPreset,
   newSeed,
-  signStudioConfig,
   type StudioConfig,
   type StudioIntent,
   type StudioTheme,
-  type WeaverSignatureV1,
 } from './types';
+import { personalizationStore, type StoredRecordV1 } from '@/lib/weaver-persistence';
+import {
+  signPersonalization as weaverSignPersonalization,
+  type WeaverSignatureV1,
+} from '@lattice-os/weaver-core';
 
 const INTENT_LABELS: Record<StudioIntent, string> = {
   calm: 'Calm',
@@ -54,19 +57,112 @@ function clamp(value: number, min: number, max: number): number {
 export function WeaverStudio() {
   const [seed, setSeed] = useState(newSeed);
   const [config, setConfig] = useState<StudioConfig>({ ...SAFE_DEFAULTS });
-  const [signature, setSignature] = useState<WeaverSignatureV1 | null>(null);
+  const signature = useMemo<WeaverSignatureV1 | null>(() => weaverSignPersonalization({
+    intent: config.intent,
+    seed,
+    companion_name: config.companionName,
+    pulse: config.pulse,
+    sound: config.sound,
+    theme: config.theme,
+  }), [config.intent, seed, config.companionName, config.pulse, config.sound, config.theme]);
   const [status, setStatus] = useState('');
+  const [storedRecord, setStoredRecord] = useState<StoredRecordV1 | null>(null);
   const statusRef = useRef<HTMLDivElement | null>(null);
 
   const osReduced = useMediaQuery(OS_REDUCED_QUERY);
   const reducedMotion = config.reducedMotion || osReduced;
 
-  // Signature data is re-derived on every change: same intent + seed +
-  // parameters => identical digest on every platform (B2 signature engine
-  // contract; placeholder digest until Wave 2 test vectors exist).
+  // Load existing personalization from the shared store on mount.
+  // Seed remains stable across reload: the stored seed is reused, so the
+  // cosmetic signature and derived pulse/sound parameters are identical
+  // after reload.
   useEffect(() => {
-    signStudioConfig(config, seed).then(setSignature);
-  }, [config, seed]);
+    let cancelled = false;
+    (async () => {
+      const existing = await personalizationStore.all();
+      if (cancelled) return;
+      if (existing.length > 0) {
+        const record = existing[0];
+        setStoredRecord(record);
+        setSeed(record.personalization.seed ?? newSeed());
+        setConfig({
+          companionName: record.display_name,
+          intent: record.personalization.intent,
+          theme: record.personalization.theme,
+          pulse: record.personalization.pulse,
+          sound: record.personalization.sound,
+          motionSpeed: 1,
+          soundEnabled: record.feedback.modes.includes('sound'),
+          vibrationEnabled: record.feedback.modes.includes('haptic'),
+          reducedMotion: false,
+        });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Persist configuration changes to the shared store so the seed, pulse,
+  // sound, theme and feedback preferences survive reload and are visible to
+  // the homepage and mobile discovery surfaces that read from the same store.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const record: Parameters<typeof personalizationStore.put>[0] = {
+        record_version: 1,
+        personalization: {
+          schema_version: 1,
+          personalization_id: storedRecord?.personalization.personalization_id ?? crypto.randomUUID(),
+          intent: config.intent,
+          theme: config.theme,
+          pulse: config.pulse,
+          sound: config.sound,
+          signature: (signature ?? {
+            algorithm: 'weaver-sig/v1',
+            params: { intent: config.intent, seed, personalization_version: 1 },
+            digest: '',
+            derived: {
+              pulse: {
+                rate: config.pulse.rate,
+                intensity: config.pulse.intensity,
+                color_hex: config.pulse.color,
+              },
+              sound: {
+                oscillator: config.sound.oscillator,
+                frequency_hz: config.sound.frequency_hz,
+                duration_ms: config.sound.duration_ms,
+                attack_ms: config.sound.attack_ms,
+                decay_ms: config.sound.decay_ms,
+                gain: config.sound.gain,
+              },
+              theme: {
+                accent_hex: config.theme.accent,
+                surface_hex: config.theme.surface,
+              },
+              motion: { rhythm: 0.5, easing: 'linear' as const, loop: true },
+              feedback: {
+                haptics: config.vibrationEnabled,
+                auditory_character: 'neutral' as const,
+              },
+            },
+            test_vector_version: 0,
+          }) as unknown as StoredRecordV1['personalization']['signature'],
+          created_at: storedRecord?.personalization.created_at ?? new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        display_name: config.companionName,
+        feedback: {
+          enabled: config.soundEnabled || config.vibrationEnabled,
+          modes: [
+            ...(config.soundEnabled ? ['sound'] : []),
+            ...(config.vibrationEnabled ? ['vibration'] : []),
+          ],
+        },
+        updated_at: new Date().toISOString(),
+      };
+      await personalizationStore.put(record);
+    })();
+    return () => { cancelled = true; };
+  }, [config, seed, signature, storedRecord]);
 
   // Announce status changes to screen readers once the DOM has committed.
   useEffect(() => {
@@ -524,7 +620,7 @@ export function WeaverStudio() {
               <div className="mb-2">
                 <span className="font-medium text-foreground">Derived</span>
                 <div className="mt-1">
-                  pulse {signature?.derived.pulse.color ?? '…'} ·
+                  pulse {signature?.derived.pulse.color_hex ?? '…'} ·
                   {signature?.derived.sound.oscillator ?? '…'} @{' '}
                   {signature?.derived.sound.frequency_hz ?? '…'}Hz ·
                   gain {(signature?.derived.sound.gain ?? 0).toFixed(2)}

@@ -36,7 +36,7 @@ export function WeaverHome() {
                   An interactive companion for Lattice OS, a professional
                   sovereign intelligence environment. Weaver&rsquo;s initial
                   identity is a pulse — no face, no speech, no perception.
-                  Discover it directly, then personalize it in Settings. No
+                  Discover it directly, then personalize it in Studio. No
                   inference calls on this page.
                 </p>
                 <div className="wex-hero-actions">
@@ -48,10 +48,10 @@ export function WeaverHome() {
                     Discover the pulse
                   </button>
                   <Link
-                    href="/en/settings"
+                    href="/weaver/studio"
                     className="wex-button wex-button--ghost wex-focus"
                   >
-                    Personalize Weaver &rarr; Settings
+                    Personalize Weaver &rarr; Studio
                   </Link>
                   <Link
                     href="/en/auth/sign-in"

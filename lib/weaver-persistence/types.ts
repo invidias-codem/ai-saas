@@ -49,6 +49,7 @@ export interface PersonalizationV1 {
   signature: WeaverSignatureV1;
   created_at: string; // RFC3339 UTC
   updated_at: string; // RFC3339 UTC
+  seed?: string; // cosmetic signature seed (128-bit, separate from principal)
 }
 
 export interface FeedbackConfiguration {

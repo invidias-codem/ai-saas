@@ -86,6 +86,7 @@
     "@lattice-os/ai-skills": "workspace:*",
     "@lattice-os/core": "workspace:*",
     "@lattice-os/mcp-remote": "workspace:*",
+    "@lattice-os/weaver-core": "workspace:*",
     "@libp2p/autonat": "^3.0.27",
     "@libp2p/circuit-relay-v2": "^4.2.12",
     "@libp2p/identify": "^4.1.13",

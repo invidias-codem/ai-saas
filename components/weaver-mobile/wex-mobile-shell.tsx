@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useState } from 'react';
+import { useRouter } from 'next/navigation';
 
 import '@/components/weaver-mobile/wex-mobile.css';
 import { useReducedMotion, useStandalone, useOnline, useViewportHeight } from './use-wex-mobile';
@@ -13,6 +14,9 @@ import { WexMobileNav } from './wex-mobile-nav';
  * Primary navigation: Discover, Studio, Workspace, Profile.
  * Handles iPhone safe-area insets (CSS env()), dynamic viewport height
  * (--wex-dvh via JS), installed standalone mode, reduced motion, online/offline.
+ *
+ * Studio is a canonical route (/weaver/studio) rather than a client-side
+ * placeholder, so selecting it navigates to the implemented Studio surface.
  */
 export interface WexMobileShellProps {}
 
@@ -21,20 +25,23 @@ export function WexMobileShell() {
   const standalone = useStandalone();
   const reducedMotion = useReducedMotion();
   const online = useOnline();
+  const router = useRouter();
 
-  const [view, setView] = useState<'discover' | 'studio' | 'workspace' | 'profile'>(
+  const [view, setView] = useState<'discover' | 'workspace' | 'profile'>(
     'discover'
   );
 
   const onSelect = useCallback((key: string) => {
+    if (key === 'studio') {
+      router.push('/weaver/studio');
+      return;
+    }
     setView((v) =>
-      ['discover', 'studio', 'workspace', 'profile'].includes(key)
-        ? (key as 'discover' | 'studio' | 'workspace' | 'profile')
+      ['discover', 'workspace', 'profile'].includes(key)
+        ? (key as 'discover' | 'workspace' | 'profile')
         : v
     );
   }, []);
-
-  const onOpenStudio = useCallback(() => setView('studio'), []);
 
   return (
     <div
@@ -48,15 +55,7 @@ export function WexMobileShell() {
       )}
       <WexMobileNav active={view} onSelect={onSelect} />
       <main className="wex-main" id="wex-main-content">
-        {view === 'discover' && (
-          <GenesisDiscover
-            reducedMotion={reducedMotion}
-            standalone={standalone}
-            online={online}
-            onOpenStudio={onOpenStudio}
-          />
-        )}
-        {view === 'studio' && <WexView name="Studio" />}
+        {view === 'discover' && <GenesisDiscover />}
         {view === 'workspace' && <WexView name="Workspace" />}
         {view === 'profile' && <WexView name="Profile" />}
       </main>
