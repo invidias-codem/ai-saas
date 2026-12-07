@@ -26,6 +26,7 @@ jest.mock('@/lib/supabaseClient', () => {
 // ─── Imports (after mocks) ────────────────────────────────────────────────
 
 import { supabaseAdmin } from '@/lib/supabaseClient';
+import * as ingressPolicy from '@/lib/code-builder/previewIngressPolicy';
 
 const mockFrom = (supabaseAdmin as any).from as jest.Mock;
 
@@ -88,8 +89,28 @@ function setSingleResults(results: { data: unknown; error: unknown }[]) {
 
 // ─── Tests ─────────────────────────────────────────────────────────────────
 
-describe('code builder share links (Phase 8D)', () => {
+describe('share service fail-closed ingress boundary', () => {
+  it('denies creation, resolution and lookup before database access even with the environment flag enabled', async () => {
+    const saved = process.env.ENABLE_PREVIEW_SHARING;
+    try {
+      process.env.ENABLE_PREVIEW_SHARING = 'true';
+      mockFrom.mockClear();
+      await expect(createShareLink(previewId, userId)).rejects.toThrow('sharing is disabled');
+      await expect(resolveShareLink(shareToken, userId)).resolves.toBeNull();
+      await expect(getShareLinkForPreview(previewId, userId)).resolves.toBeNull();
+      expect(mockFrom).not.toHaveBeenCalled();
+    } finally {
+      if (saved === undefined) delete process.env.ENABLE_PREVIEW_SHARING;
+      else process.env.ENABLE_PREVIEW_SHARING = saved;
+    }
+  });
+});
+
+// Exercise downstream ownership logic under a hypothetical qualified ingress.
+// This test-only spy never changes the production fail-closed policy.
+describe('code builder share links (Phase 8D; hypothetical qualified ingress)', () => {
   beforeEach(() => {
+    jest.spyOn(ingressPolicy, 'isPreviewSharingSafe').mockReturnValue(true);
     initMockQB();
     mockQB.select.mockReturnThis();
     mockQB.eq.mockReturnThis();
@@ -98,6 +119,8 @@ describe('code builder share links (Phase 8D)', () => {
     setMaybeSingleResults([]);
     setSingleResults([]);
   });
+
+  afterEach(() => { jest.restoreAllMocks(); });
 
   it('creates a share link for a ready preview owned by the user', async () => {
     setMaybeSingleResults([
@@ -170,7 +193,8 @@ describe('code builder share links (Phase 8D)', () => {
 
   it('returns null when share token belongs to another user', async () => {
     setMaybeSingleResults([
-      { data: { id: 'share_1', preview_id: previewId, user_id: 'other_user', share_token: shareToken }, error: null }, // share lookup
+      { data: { id: 'share_1', preview_id: previewId, user_id: 'other_user', share_token: shareToken }, error: null }, // mismatched share owner
+      { data: mockReadyPreview, error: null }, // even if preview owner matches
     ]);
 
     const resolved = await resolveShareLink(shareToken, userId);
@@ -206,6 +230,14 @@ describe('code builder share links (Phase 8D)', () => {
 
     const share = await getShareLinkForPreview(previewId, userId);
     expect(share).toBeNull();
+  });
+
+  it('getShareLinkForPreview denies a share row owned by another user', async () => {
+    setMaybeSingleResults([
+      { data: mockReadyPreview, error: null },
+      { data: { id: 'share_1', preview_id: previewId, user_id: 'other_user', share_token: shareToken }, error: null },
+    ]);
+    await expect(getShareLinkForPreview(previewId, userId)).resolves.toBeNull();
   });
 
   it('getShareLinkForPreview returns null when no share exists', async () => {
