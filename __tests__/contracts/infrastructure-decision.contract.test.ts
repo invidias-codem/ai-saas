@@ -9,16 +9,16 @@ const planBytes = '{"format_version":"1.2","resource_changes":[]}' as const;
 const digest = digestInfrastructurePlan(planBytes);
 const base = {
   request: {
-    schemaVersion: 1,
+    schemaVersion: 1 as const,
     requestId: 'request-1',
-    provider: 'oci',
-    environment: 'sandbox',
+    provider: 'oci' as const,
+    environment: 'sandbox' as const,
     backendWorkspace: 'lattice-qualification',
     requestedBy: 'requester',
     objective: 'Create one approved sandbox resource',
   },
   plan: {
-    schemaVersion: 1,
+    schemaVersion: 1 as const,
     planId: 'plan-1',
     requestId: 'request-1',
     planDigest: digest,
@@ -26,20 +26,20 @@ const base = {
     backendWorkspace: 'lattice-qualification',
     stateSerial: 4,
     expiresAt: '2026-12-01T00:00:00.000Z',
-    actions: [{ address: 'oci_objectstorage_bucket.example', action: 'create', resourceType: 'oci_objectstorage_bucket', ownerService: 'terraform' }],
+    actions: [{ address: 'oci_objectstorage_bucket.example', action: 'create' as const, resourceType: 'oci_objectstorage_bucket', ownerService: 'terraform' }],
   },
   approval: {
-    schemaVersion: 1,
+    schemaVersion: 1 as const,
     approvalId: 'approval-1',
     planId: 'plan-1',
     planDigest: digest,
-    decision: 'APPROVE',
+    decision: 'APPROVE' as const,
     approvedBy: 'approver',
     approvedAt: '2026-11-29T00:00:00.000Z',
     expiresAt: '2026-12-01T00:00:00.000Z',
   },
   execution: {
-    schemaVersion: 1,
+    schemaVersion: 1 as const,
     executionId: 'execution-1',
     requestId: 'request-1',
     planId: 'plan-1',
@@ -84,23 +84,23 @@ describe('infrastructure Decision Plane contracts', () => {
 
   it('requires independent verification and matching evidence', () => {
     const verification = {
-      schemaVersion: 1,
+      schemaVersion: 1 as const,
       verificationId: 'verification-1',
       executionId: 'execution-1',
       planDigest: digest,
       verifiedBy: 'verifier',
       verifiedAt: '2026-11-29T01:30:00.000Z',
-      outcome: 'MATCH',
+      outcome: 'MATCH' as const,
       evidenceReferences: ['provider-read-1'],
     };
     const receipt = {
-      schemaVersion: 1,
+      schemaVersion: 1 as const,
       receiptId: 'receipt-1',
       executionId: 'execution-1',
       verificationId: 'verification-1',
       planDigest: digest,
-      outcome: 'MATCH',
-      resources: [{ address: 'oci_objectstorage_bucket.example', providerResourceId: 'bucket-1', ownerService: 'terraform', ownership: 'ADOPTED' }],
+      outcome: 'MATCH' as const,
+      resources: [{ address: 'oci_objectstorage_bucket.example', providerResourceId: 'bucket-1', ownerService: 'terraform', ownership: 'ADOPTED' as const }],
     };
     expect(verifyInfrastructureReceipt({ plan: base.plan, now, execution: base.execution, verification, receipt })).toEqual(receipt);
     expect(() => verifyInfrastructureReceipt({
