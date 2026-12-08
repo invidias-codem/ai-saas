@@ -75,7 +75,7 @@ export function planIsolatedProbe(input: unknown, pinnedDigest: string, commandI
   if (digest !== pinnedDigest) throw new Error('runner policy pin mismatch');
   const probe = p.probes.find(x => x.commandId === commandId && x.testId === testId);
   if (!probe) throw new Error('unknown probe');
-  const name = 'lattice-evidence-' + probe.challenge.slice(0, 32);
+  const name = 'lattice-evidence-' + probe.challenge;
   const args = [
     'create', '--name', name, '--pull', 'never', '--network', 'none', '--ipc', 'none',
     '--read-only', '--user', '65532:65532', '--cap-drop', 'ALL',
