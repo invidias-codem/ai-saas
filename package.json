@@ -197,7 +197,7 @@
     "unpdf": "^1.4.0",
     "use-clipboard-copy": "^0.2.0",
     "uuid": "^14.0.1",
-    "ws": "^8.21.0",
+    "ws": "^8.23.0",
     "zod": "^3.22.5",
     "zod-to-json-schema": "^3.25.2",
     "zustand": "^5.0.13"
