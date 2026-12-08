@@ -49,7 +49,9 @@ export async function observeFixture(probe: FixtureProbe, timeoutMs = 3000): Pro
     const start = performance.now();
     return await new Promise<FixtureObservation>((resolve, reject) => {
       const child = spawn(argv[0], argv.slice(1), {
-        cwd: directory, shell: false, env: {}, stdio: ['ignore', 'pipe', 'pipe'],
+        // Next.js augments ProcessEnv with required NODE_ENV; Node spawn accepts
+        // an empty environment at runtime. Do not inherit process.env.
+        cwd: directory, shell: false, env: {} as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'pipe'],
       });
       const chunks: Buffer[] = [];
       let stdoutSize = 0, stderrSize = 0;
