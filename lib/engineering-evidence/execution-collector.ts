@@ -29,7 +29,8 @@ export interface FixtureObservation {
   readonly command: CommandObservation;
   readonly signal: NodeJS.Signals | null;
   readonly durationMs: number;
-  readonly stdoutDigest: string;
+  readonly stdoutDigest: string | null;
+  readonly outputComplete: boolean;
   readonly stdoutSize: number;
   readonly stderrSize: number;
   readonly artifact: ArtifactBytes | null;
@@ -75,7 +76,8 @@ export async function observeFixture(probe: FixtureProbe, timeoutMs = 3000): Pro
           command: { commandId: 'fixture-' + probe, stepNumber: 1, argv, startedAt, completedAt,
             outcome, exitCode },
           signal, durationMs: Math.ceil(performance.now() - start),
-          stdoutDigest: createHash('sha256').update(bytes).digest('hex'),
+          stdoutDigest: exceeded || spawnError || timedOut || signal !== null ? null : createHash('sha256').update(bytes).digest('hex'),
+          outputComplete: !exceeded && !spawnError && !timedOut && signal === null,
           stdoutSize, stderrSize,
           artifact: outcome === 'PASSED' ? { artifactId: 'fixture-stdout', bytes } : null,
           provenance: 'fixed-trusted-fixture-only', authorizationGranted: false,
@@ -111,8 +113,10 @@ export async function collectArtifactBytes(inputs: readonly ArtifactInput[]): Pr
     let size = 0;
     const hash = createHash('sha256');
     const chunks: Buffer[] = [];
+    let chunkCount = 0;
     for await (const data of item.stream) {
-      if (!(data instanceof Uint8Array) || (size += data.byteLength) > item.expectedSize) {
+      if (++chunkCount > 65536) throw new Error('artifact stream chunk limit exceeded');
+      if (!(data instanceof Uint8Array) || data.byteLength === 0 || (size += data.byteLength) > item.expectedSize) {
         throw new Error('artifact stream exceeds declared size');
       }
       const copy = Buffer.from(data);
