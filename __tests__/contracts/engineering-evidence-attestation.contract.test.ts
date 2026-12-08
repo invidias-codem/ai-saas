@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import {
   authenticateEvidence, attestationSigningBytes, verifierKeyFingerprint,
   type AttestationPayload, type EvidenceBindings, type SignedAttestation,
@@ -129,4 +129,24 @@ describe('EI-5E Ed25519 evidence authentication (synthetic independent keys)', (
     expect(() => verifierKeyFingerprint(rsa.publicKey.export({ type: 'spki', format: 'pem' }).toString())).toThrow();
     expect(() => verifierKeyFingerprint(keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString())).toThrow();
   });
+});
+
+// Fixed public test vector independently reproduced in Node and Python.
+// Public test material only; never enroll this key into a real trust registry.
+it('matches the independent canonical encoding and Ed25519 known-answer vector', () => {
+  const publicKey = createPublicKey({
+    key: Buffer.from('302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', 'hex'),
+    format: 'der', type: 'spki',
+  }).export({ type: 'spki', format: 'pem' }).toString();
+  const keyId = '06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9';
+  const fixedPayload = { ...payload, issuerKeyId: keyId };
+  expect(verifierKeyFingerprint(publicKey)).toBe(keyId);
+  expect(createHash('sha256').update(attestationSigningBytes(fixedPayload)).digest('hex'))
+    .toBe('3ec5b481f5cc210058e3146aa813902e1000a7f60673d5ab797a8e7ef0aee692');
+  const fixedEnvelope = {
+    payload: fixedPayload, algorithm: 'Ed25519',
+    signature: 'KK_NQADNgNFNTTr-U8oNOTiw6hq-h7ZFWSJShGLOVyZUOCxczdPTxCCZVCDdzSOV2KgbNk43SXgkWtIeQFD6CA',
+  };
+  expect(check(fixedEnvelope, [{ ...root, keyId, publicKeyPem: publicKey }]))
+    .toMatchObject({ authenticated: true, authorizationGranted: false, replayConsumed: false });
 });
