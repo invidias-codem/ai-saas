@@ -271,34 +271,25 @@ export class GitHubConnector {
  * Each required check must map to an observed job step conclusion.
  * Returns outcomes keyed by check name (exact match required).
  */
-function deriveCheckOutcomes(
+export function deriveCheckOutcomes(
   evidence: WorkflowEvidence,
   requiredChecks: string[],
 ): Record<string, { passed: boolean; conclusion: string | null }> {
   const outcomes: Record<string, { passed: boolean; conclusion: string | null }> = {};
 
   for (const check of requiredChecks) {
-    let found = false;
-    for (const job of evidence.jobs) {
-      for (const step of job.steps) {
-        if (step.name === check) {
-          outcomes[check] = {
-            passed: step.conclusion === 'success',
-            conclusion: step.conclusion,
-          };
-          found = true;
-          break;
-        }
-      }
-      if (found) break;
-    }
-
-    if (!found) {
-      outcomes[check] = {
-        passed: false,
-        conclusion: null,
-      };
-    }
+    const matches = evidence.jobs.flatMap(job =>
+      job.steps.filter(step => step.name === check).map(step => ({ job, step })),
+    );
+    // A name-only policy cannot distinguish same-named matrix steps.
+    // Reject ambiguous evidence rather than accepting the first successful match.
+    const match = matches.length === 1 ? matches[0] : undefined;
+    outcomes[check] = {
+      passed: !!match && match.job.status === 'completed' &&
+        match.job.conclusion === 'success' && match.step.status === 'completed' &&
+        match.step.conclusion === 'success',
+      conclusion: match?.step.conclusion ?? null,
+    };
   }
 
   return outcomes;
@@ -347,32 +338,22 @@ async function verifyRequiredArtifacts(
  * Parse actual commands from step log text.
  * GitHub Actions step logs contain the commands executed.
  */
-function parseCommandsFromLogs(logs: string): string[] {
+function normalizeLogLine(line: string): string {
+  return line.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/, '').trim();
+}
+
+export function parseCommandsFromLogs(logs: string): string[] {
   const commands: string[] = [];
   const lines = logs.split('\n');
   
-  // Look for shell command lines (typically prefixed with "Run " or similar)
+  // Accept only explicit runner command markers, never arbitrary log prose.
   for (const line of lines) {
-    const trimmed = line.trim();
-    // Match lines like "Run npm install" or "Run cargo build --release"
-    const runMatch = trimmed.match(/^Run\s+(.+)$/);
-    if (runMatch) {
-      commands.push(runMatch[1].trim());
-      continue;
-    }
-    // Match lines like "  npm run build" (indented commands)
-    const cmdMatch = trimmed.match(/^(\S+\s+.+)$/);
-    if (cmdMatch && !trimmed.startsWith('##[') && !trimmed.startsWith('[')) {
-      // Filter out log markers and non-commands
-      const cmd = cmdMatch[1].trim();
-      if (!cmd.startsWith('Complete') && !cmd.startsWith('Setup') && 
-          !cmd.startsWith('Initialize') && !cmd.startsWith('Post') &&
-          !cmd.includes('##[group') && !cmd.includes('##[endgroup')) {
-        commands.push(cmd);
-      }
-    }
+    const normalized = normalizeLogLine(line);
+    const match = normalized.match(/^(?:##\[group\])?Run\s+(.+)$/);
+    if (match) commands.push(match[1].trim());
   }
-  
+
   return commands;
 }
 
@@ -397,7 +378,7 @@ function parseTestResultsFromLogs(logs: string): Array<{ name: string; passed: b
   const genericFail = /^\s*(FAIL|fail|FAILED)\s+(.+)$/i;
 
   for (const line of lines) {
-    const trimmed = line.trim();
+    const trimmed = normalizeLogLine(line);
     
     let match = trimmed.match(jestPass);
     if (match) { tests.push({ name: match[1].trim(), passed: true }); continue; }
@@ -425,66 +406,35 @@ function parseTestResultsFromLogs(logs: string): Array<{ name: string; passed: b
  * Extract the actual command executed from workflow evidence.
  * Fetches step logs from GitHub API to get real commands.
  */
-async function extractExecutedCommand(connector: GitHubConnector, evidence: WorkflowEvidence): Promise<string> {
-  // Look for steps that execute commands (run, script, etc.)
+export async function extractExecutedCommand(connector: GitHubConnector, evidence: WorkflowEvidence): Promise<string> {
   for (const job of evidence.jobs) {
-    for (const step of job.steps) {
-      if (step.name.toLowerCase().includes('run') ||
-          step.name.toLowerCase().includes('test') ||
-          step.name.toLowerCase().includes('build') ||
-          step.name.toLowerCase().includes('compile') ||
-          step.name.toLowerCase().includes('cargo') ||
-          step.name.toLowerCase().includes('npm') ||
-          step.name.toLowerCase().includes('pnpm')) {
-        try {
-          const logs = await connector.fetchJobLogs(job.jobId);
-          const commands = parseCommandsFromLogs(logs);
-          if (commands.length > 0) {
-            // Return the first significant command
-            return commands[0];
-          }
-        } catch {
-          // If log fetch fails, fall back to step name
-          return step.name;
-        }
-      }
-    }
+    if (job.status !== 'completed' || job.conclusion !== 'success') continue;
+    if (!job.steps.some(step => step.status === 'completed' && step.conclusion === 'success' &&
+      /run|test|build|compile|cargo|npm|pnpm/i.test(step.name))) continue;
+    const logs = await connector.fetchJobLogs(job.jobId);
+    const commands = parseCommandsFromLogs(logs);
+    if (commands.length > 0) return commands[0];
   }
-  return 'unknown';
+  throw new Error('no observed execution command');
 }
 
 /**
- * Extract actual test identities from workflow evidence.
- * Fetches step logs to parse individual test execution records.
+ * Collect observed test records once per successful job. Missing logs are
+ * an evidence failure, not permission to substitute a step label.
  */
-async function extractExecutedTests(connector: GitHubConnector, evidence: WorkflowEvidence): Promise<Array<{ name: string; passed: boolean }>> {
-  const allTests: Array<{ name: string; passed: boolean }> = [];
-  
+export async function extractExecutedTests(connector: GitHubConnector, evidence: WorkflowEvidence): Promise<Array<{ name: string; passed: boolean }>> {
+  const results = new Map<string, boolean>();
   for (const job of evidence.jobs) {
-    for (const step of job.steps) {
-      if (step.name.toLowerCase().includes('test') && step.conclusion !== null) {
-        try {
-          const logs = await connector.fetchJobLogs(job.jobId);
-          const parsedTests = parseTestResultsFromLogs(logs);
-          allTests.push(...parsedTests);
-        } catch {
-          // Fall back to step-level test if log parsing fails
-          allTests.push({
-            name: step.name,
-            passed: step.conclusion === 'success',
-          });
-        }
-      }
+    if (job.status !== 'completed' || job.conclusion !== 'success') continue;
+    if (!job.steps.some(step => step.status === 'completed' && step.conclusion === 'success' &&
+      /test/i.test(step.name))) continue;
+    const logs = await connector.fetchJobLogs(job.jobId);
+    for (const test of parseTestResultsFromLogs(logs)) {
+      // Contradictory repeated observations must not be hidden by first-pass dedup.
+      results.set(test.name, (results.get(test.name) ?? true) && test.passed);
     }
   }
-  
-  // Deduplicate by test name, keep first result
-  const seen = new Set<string>();
-  return allTests.filter(t => {
-    if (seen.has(t.name)) return false;
-    seen.add(t.name);
-    return true;
-  });
+  return [...results].map(([name, passed]) => ({ name, passed }));
 }
 
 /**
@@ -514,8 +464,9 @@ export async function evidenceToVerificationRun(
 
   // Every job must succeed — no skipped/cancelled/failed/NULL mandatory checks
   // Null conclusion means incomplete — reject as incomplete mandatory check
+  if (evidence.jobs.length === 0) throw new Error('no observed workflow jobs');
   const failedJobs = evidence.jobs.filter(
-    (j) => j.conclusion !== 'success',
+    (j) => j.status !== 'completed' || j.conclusion !== 'success',
   );
   if (failedJobs.length > 0) {
     throw new Error(
@@ -531,6 +482,10 @@ export async function evidenceToVerificationRun(
 
   // Derive check outcomes from observed job steps
   const checkOutcomes = deriveCheckOutcomes(evidence, policy.requiredChecks);
+  const missingChecks = policy.requiredChecks.filter(check => !checkOutcomes[check]?.passed);
+  if (missingChecks.length > 0) {
+    throw new Error(`required checks not uniquely verified: ${missingChecks.join(', ')}`);
+  }
 
   // Verify required artifacts with expected digests from policy
   const artifactVerification = await verifyRequiredArtifacts(connector, evidence, policy.requiredArtifacts ?? []);
@@ -541,6 +496,11 @@ export async function evidenceToVerificationRun(
   // Extract execution metadata from actual evidence, NOT from policy
   const command = await extractExecutedCommand(connector, evidence);
   const executedTests = await extractExecutedTests(connector, evidence);
+  const missingTests = policy.requiredTests.filter(name => !executedTests.some(test => test.name === name && test.passed));
+  if (missingTests.length > 0) throw new Error(`required tests not observed passing: ${missingTests.join(', ')}`);
+  if (policy.requiredCommands.some(required => required !== command)) {
+    throw new Error('required command not uniquely established by observed execution evidence');
+  }
   const executionEnvironment = evidence.jobs[0]?.jobName ?? 'GitHub Actions';
   const enabledFeatures: string[] = [];
 
