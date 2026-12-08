@@ -150,7 +150,9 @@ const describePosix = ['linux', 'darwin'].includes(process.platform) ? describe 
 describePosix('real fixed subprocess to external oracle (NOT a container isolation test)', () => {
   it('derives a passing draft from actual fixture stdout and exit status', async () => {
     const observed = await observeFixture('pass');
-    if (!observed.artifact) throw new Error('fixture did not produce bytes');
+    if (!observed.artifact || !observed.outputComplete || observed.stderrSize !== 0) {
+      throw new Error('fixture did not produce complete stdout with empty stderr');
+    }
     const p = { ...policy, probes: [{ ...policy.probes[0], expectedStdoutSha256: sha('lattice-fixture-v1') }] };
     const digest = runnerPolicyDigest(p);
     const c: ProbeCapture = {
