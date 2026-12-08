@@ -102,11 +102,13 @@ describePosix('real fixed-fixture subprocess observation', () => {
   it('kills the fixed timeout fixture and does not claim success', async () => {
     const result = await observeFixture('timeout', 100);
     expect(result.command.outcome).toBe('TIMEOUT');
+    expect(result).toMatchObject({ outputComplete: false, stdoutDigest: null });
     expect(result.artifact).toBeNull();
   });
   it('rejects output overflow even if the child exits zero', async () => {
     const result = await observeFixture('overflow');
     expect(result.command.outcome).toBe('ERROR');
+    expect(result).toMatchObject({ outputComplete: false, stdoutDigest: null });
     expect(result.artifact).toBeNull();
   });
   it('records signal termination as an error', async () => {
