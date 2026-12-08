@@ -198,71 +198,14 @@ export class GitHubConnector {
     verifierVersion: string,
     expectedAuthority: string,
   ): Promise<{ verified: boolean; reason?: string }> {
-    // Trusted authority registry - in production this would be external config
-    // For now, require exact match against known authorities
-    const trustedAuthorities = new Set([
-      'github-actions-oidc',
-      'lattice-verifier-v1',
-    ]);
-
-    if (!expectedAuthority || expectedAuthority.trim().length === 0) {
-      return { verified: false, reason: 'verifier authority not configured' };
-    }
-
-    if (!trustedAuthorities.has(expectedAuthority)) {
-      return { verified: false, reason: `untrusted verifier authority: ${expectedAuthority}` };
-    }
-
-    // For GitHub Actions OIDC: validate the OIDC token structure and claims
-    if (expectedAuthority === 'github-actions-oidc') {
-      // Require verifier name to match expected pattern
-      if (!verifierName.startsWith('github-actions')) {
-        return { verified: false, reason: 'verifier name mismatch for GitHub Actions OIDC authority' };
-      }
-
-      // In production, this would validate the actual OIDC token:
-      // - Fetch OIDC token from ACTIONS_ID_TOKEN_REQUEST_URL
-      // - Verify JWT signature against GitHub's OIDC keys
-      // - Validate claims: aud, iss, sub, repository, workflow, ref, etc.
-      // For now, we require the workflow to provide the OIDC token via environment
-      const oidcToken = process.env.GITHUB_ACTIONS_OIDC_TOKEN;
-      if (!oidcToken) {
-        return { verified: false, reason: 'GitHub Actions OIDC token not available in environment' };
-      }
-
-      // Validate JWT structure (basic validation without external keys in this environment)
-      const parts = oidcToken.split('.');
-      if (parts.length !== 3) {
-        return { verified: false, reason: 'invalid OIDC token structure' };
-      }
-
-      try {
-        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
-        // Verify required claims
-        if (payload.iss !== 'https://token.actions.githubusercontent.com') {
-          return { verified: false, reason: 'invalid OIDC issuer' };
-        }
-        if (!payload.repository || !payload.repository.includes('invidias-codem/ai-saas')) {
-          return { verified: false, reason: 'OIDC token repository mismatch' };
-        }
-        if (!payload.workflow) {
-          return { verified: false, reason: 'OIDC token missing workflow claim' };
-        }
-      } catch {
-        return { verified: false, reason: 'invalid OIDC token payload' };
-      }
-    }
-
-    // For lattice-verifier-v1: require pre-shared key validation
-    if (expectedAuthority === 'lattice-verifier-v1') {
-      const verifierKey = process.env.LATTICE_VERIFIER_KEY;
-      if (!verifierKey) {
-        return { verified: false, reason: 'lattice verifier key not configured' };
-      }
-      // In production, validate HMAC or signature against the pre-shared key
-    }
-
-    return { verified: true };
+    // A configured authority name, decoded JWT payload, or the presence of a
+    // key is not authentication. This adapter does not yet implement signature
+    // verification against a pinned trust root or bind the signed claims to
+    // the workflow run and candidate commit. Deny until that boundary exists.
+    void verifierName;
+    void verifierVersion;
+    void expectedAuthority;
+    return { verified: false, reason: 'cryptographic verifier authentication not implemented' };
   }
 }
 
