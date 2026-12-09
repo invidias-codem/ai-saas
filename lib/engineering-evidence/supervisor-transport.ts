@@ -89,6 +89,40 @@ type Result = {readonly authenticated: false; readonly reason: string; readonly 
 const deny = (reason: string): Result => ({ authenticated: false, reason, authorizationGranted: false });
 
 /**
+ * Compare independently normalized engine inspection before START. The
+ * protected adapter must call this before launching and must prevent config
+ * mutation between inspection and start. A match alone grants no authority.
+ */
+export function validatePreStartInspection(policyInput: unknown, pinnedDigest: string,
+  commandId: string, testId: string, inspectionInput: unknown,
+  expectedInstanceId: string, trustInput: SupervisorTrust):
+  {readonly matched: boolean; readonly authorizationGranted: false} {
+  try {
+    const policy = RunnerPolicySchema.parse(policyInput);
+    const trust = anchorSchema.parse(trustInput);
+    const i = RuntimeInspectionSchema.parse(inspectionInput);
+    const plan = planIsolatedProbe(policy,pinnedDigest,commandId,testId);
+    const probe = policy.probes.find(p => p.commandId === commandId && p.testId === testId);
+    if (!probe || !hex.safeParse(expectedInstanceId).success ||
+        i.instanceId !== expectedInstanceId || i.containerName !== plan.containerName ||
+        i.imageManifestDigest !== policy.imageManifestDigest ||
+        i.imageConfigDigest !== trust.expectedImageConfigDigest ||
+        i.environmentDigest !== trust.expectedEnvironmentDigest ||
+        i.inspectedAt < trust.sessionNotBefore || i.inspectedAt > trust.now ||
+        trust.sessionNotBefore > trust.now) return {matched:false,authorizationGranted:false};
+    if (!i.rootless || i.privileged || !i.readOnlyRoot || !i.noNewPrivileges || !i.seccompEnforcing ||
+          i.uid !== 65532 || i.gid !== 65532 || i.capDrop.length !== 1 || i.capDrop[0] !== 'ALL' ||
+          i.capAdd.length !== 0 || i.hostMountCount !== 0 || i.volumeCount !== 0 || i.deviceCount !== 0 ||
+          i.publishedPortCount !== 0 || !i.healthcheckDisabled || i.tty ||
+          JSON.stringify(i.argv) !== JSON.stringify(probe.argv) ||
+          i.memoryMiB !== policy.memoryMiB || i.memorySwapMiB !== policy.memoryMiB ||
+          i.cpuMillis !== policy.cpuMillis || i.pids !== policy.pids || i.tmpMiB !== policy.tmpMiB ||
+          !i.tmpNoexec || !i.tmpNosuid || !i.tmpNodev) return {matched:false,authorizationGranted:false};
+    return {matched:true,authorizationGranted:false};
+  } catch { return {matched:false,authorizationGranted:false}; }
+}
+
+/**
  * Verify signed supervisor records, actual captured bytes, normalized config and
  * cleanup claims. No I/O. Signature authenticates the claim, not the underlying
  * engine or kernel state. Raw inspection/cleanup bytes must be separately
@@ -138,14 +172,9 @@ export function authenticateSupervisorReport(envelope: unknown, policyInput: unk
           o.completedAt < o.startedAt || t.observedAt < o.completedAt || t.observedAt > p.issuedAt) {
         return deny('runtime identity or chronology mismatch');
       }
-      if (!i.rootless || i.privileged || !i.readOnlyRoot || !i.noNewPrivileges || !i.seccompEnforcing ||
-          i.uid !== 65532 || i.gid !== 65532 || i.capDrop.length !== 1 || i.capDrop[0] !== 'ALL' ||
-          i.capAdd.length !== 0 || i.hostMountCount !== 0 || i.volumeCount !== 0 || i.deviceCount !== 0 ||
-          i.publishedPortCount !== 0 || !i.healthcheckDisabled || i.tty ||
-          JSON.stringify(i.argv) !== JSON.stringify(probe.argv) ||
-          i.memoryMiB !== policy.memoryMiB || i.memorySwapMiB !== policy.memoryMiB ||
-          i.cpuMillis !== policy.cpuMillis || i.pids !== policy.pids || i.tmpMiB !== policy.tmpMiB ||
-          !i.tmpNoexec || !i.tmpNosuid || !i.tmpNodev) return deny('runtime configuration mismatch');
+      if (!validatePreStartInspection(policy,pinnedDigest,probe.commandId,probe.testId,i,o.instanceId,trust).matched) {
+        return deny('runtime configuration mismatch');
+      }
       if (!t.containerAbsent || t.remainingProcesses !== 0 || t.remainingMounts !== 0 || t.remainingVolumes !== 0) {
         return deny('runtime cleanup incomplete');
       }
