@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { runnerPolicyDigest, planIsolatedProbe, type RunnerPolicy, type ProbeCapture } from '@/lib/engineering-evidence/isolated-runner';
-import { authenticateSupervisorReport, supervisorSigningBytes, type SupervisorPayload,
+import { authenticateSupervisorReport, supervisorSigningBytes, validatePreStartInspection, type SupervisorPayload,
   type SupervisorTrust, type RuntimeInspection } from '@/lib/engineering-evidence/supervisor-transport';
 import { verifierKeyFingerprint } from '@/lib/engineering-evidence/signed-attestation';
 
@@ -127,5 +127,18 @@ describe('EI-5E.2b.2a authenticated supervisor observations (synthetic)',()=>{
     expect(check(e)).toEqual(check(e));
     expect(check(e)).not.toHaveProperty('receiptId');
     expect(check(e)).toMatchObject({replayConsumed:false,liveIsolationQualified:false});
+  });
+});
+
+describe('pre-start inspection comparison',()=>{
+  it('matches independently supplied exact configuration without granting launch authority',()=>{
+    expect(validatePreStartInspection(policy,pin,probe.commandId,probe.testId,inspection,
+      inspection.instanceId,trust)).toEqual({matched:true,authorizationGranted:false});
+  });
+  it('denies wrong instance, stale inspection and configuration drift before start',()=>{
+    for(const i of [{...inspection,instanceId:'f'.repeat(64)},{...inspection,inspectedAt:now-11},
+      {...inspection,privileged:true},{...inspection,healthcheckDisabled:false}])
+      expect(validatePreStartInspection(policy,pin,probe.commandId,probe.testId,i,
+        inspection.instanceId,trust)).toEqual({matched:false,authorizationGranted:false});
   });
 });
