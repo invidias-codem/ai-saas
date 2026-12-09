@@ -83,7 +83,7 @@ export function planIsolatedProbe(input: unknown, pinnedDigest: string, commandI
     '--memory', p.memoryMiB + 'm', '--memory-swap', p.memoryMiB + 'm',
     '--cpus', (p.cpuMillis / 1000).toFixed(3),
     '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=' + p.tmpMiB + 'm',
-    '--workdir', '/tmp', '--log-driver', 'none',
+    '--workdir', '/tmp', '--log-driver', 'none', '--no-healthcheck',
     // Fixed target protocol: no shell and no arbitrary entrypoint override.
     '--entrypoint', '/candidate/probe',
     p.imageRepository + '@sha256:' + p.imageManifestDigest, ...probe.argv,
