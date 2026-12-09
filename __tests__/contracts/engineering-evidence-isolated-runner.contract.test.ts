@@ -45,7 +45,7 @@ describe('EI-5E.2b.1 inert isolated runner plan', () => {
       '--network', 'none', '--ipc', 'none', '--read-only', '--user', '65532:65532',
       '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges=true', '--pids-limit', '16',
       '--memory', '128m', '--memory-swap', '128m', '--cpus', '0.500',
-      '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=8m', '--workdir', '/tmp', '--log-driver', 'none',
+      '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=8m', '--workdir', '/tmp', '--log-driver', 'none', '--no-healthcheck',
       '--entrypoint', '/candidate/probe', 'local/lattice-candidate@sha256:' + 'e'.repeat(64), '--case', 'one',
     ]);
     expect(plan).toMatchObject({ isolationQualified: false, authorizationGranted: false });
