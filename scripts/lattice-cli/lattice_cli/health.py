@@ -12,7 +12,7 @@ Validates that a Lattice OS deployment is functional:
 import json
 import sys
 import time
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from urllib.error import URLError
 
 from .config import load_config, deployment_state, save_deployment_state, ts
@@ -20,10 +20,11 @@ from . import docker_ops
 from . import license as lic
 
 
-def _http_get(url: str, timeout: int = 10) -> dict | None:
+def _http_get(url: str, headers: dict | None = None, timeout: int = 10) -> dict | None:
     """Make a GET request and return parsed JSON, or None on failure."""
     try:
-        with urlopen(url, timeout=timeout) as resp:
+        req = Request(url, headers=headers or {})
+        with urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read())
             return data
     except (URLError, OSError, json.JSONDecodeError) as e:
@@ -68,10 +69,9 @@ def cmd_check(args):
     port = args.port or 3000
     secret = args.secret or ""
     url = f"http://localhost:{port}/api/preflight"
-    if secret:
-        url += f"?secret={secret}"
+    headers = {"Authorization": f"Bearer {secret}"} if secret else {}
 
-    data = _http_get(url)
+    data = _http_get(url, headers=headers)
     if data:
         is_healthy = all([
             data.get("db_configured", False),

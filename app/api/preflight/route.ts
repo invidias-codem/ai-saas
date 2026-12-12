@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { resolveSupabaseBackendCredential } from "@/lib/supabaseBackendCredential";
 import { audit } from "@/lib/security/auditLog";
 import { checkLicense } from "@/lib/api/license";
+import { timingSafeEqual } from "crypto";
 
 export const dynamic = 'force-dynamic';
 
@@ -12,17 +13,28 @@ function configured(value: unknown): boolean {
   return Boolean(value);
 }
 
+// Timing-safe credential comparison. Returns false for missing or length-mismatched
+// inputs without leaking timing information about the secret content.
+function timingSafeCredentialCompare(got: string | null, expected: string): boolean {
+  if (got === null) return false;
+  const abuf = Buffer.from(got, "utf8");
+  const bbuf = Buffer.from(expected, "utf8");
+  if (abuf.length !== bbuf.length) return false;
+  return timingSafeEqual(abuf, bbuf);
+}
+
 export async function GET(request: Request) {
-  // Extract secret from either Authorization header or query parameter
-  const { searchParams } = new URL(request.url);
-  const querySecret = searchParams.get("secret");
+  // Authentication exclusively through Authorization Bearer header.
+  // Query-string (?secret=) authentication is rejected.
   const authHeader = request.headers.get("authorization");
   const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : null;
 
-  const providedSecret = querySecret || bearerToken;
+  // Protect the route — deny before any privileged database access.
+  if (!env.PREFLIGHT_SECRET || bearerToken === null) {
+    return new NextResponse("Unauthorized", { status: 401, headers: { "Cache-Control": "no-store" } });
+  }
 
-  // Protect the route
-  if (!env.PREFLIGHT_SECRET || providedSecret !== env.PREFLIGHT_SECRET) {
+  if (!timingSafeCredentialCompare(bearerToken, env.PREFLIGHT_SECRET)) {
     return new NextResponse("Unauthorized", { status: 401, headers: { "Cache-Control": "no-store" } });
   }
 

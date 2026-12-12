@@ -143,6 +143,38 @@ describe('Supabase preflight API-key readiness', () => {
     expect(response.status).toBe(401);
     expect(mockCreateClient).not.toHaveBeenCalled();
   });
+
+  it('rejects query-string-only authentication', async () => {
+    const response = await GET(
+      new Request('https://gen1e.xyz/api/preflight?secret=test-preflight-secret'),
+    );
+    expect(response.status).toBe(401);
+    expect(mockCreateClient).not.toHaveBeenCalled();
+  });
+
+  it('rejects conflicting query-string and bearer credentials', async () => {
+    const response = await GET(
+      new Request('https://gen1e.xyz/api/preflight?secret=wrong-secret', {
+        headers: { Authorization: 'Bearer wrong-bearer' },
+      }),
+    );
+    expect(response.status).toBe(401);
+    expect(mockCreateClient).not.toHaveBeenCalled();
+  });
+
+  it('accepts valid bearer authentication with query string present but ignored', async () => {
+    fixture.SUPABASE_SECRET_KEY = 'sb_secret_test_fixture';
+    const limit = clientWithError(null);
+    const response = await GET(
+      new Request('https://gen1e.xyz/api/preflight?secret=ignored-query-secret', {
+        headers: { Authorization: 'Bearer test-preflight-secret' },
+      }),
+    );
+    const body = await response.json();
+    expect(response.status).toBe(200);
+    expect(body.db_credential_source).toBe('secret');
+    expect(limit).toHaveBeenCalledWith(1);
+  });
 });
 
 describe('AUTH-R1 credential compatibility', () => {

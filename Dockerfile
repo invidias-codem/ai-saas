@@ -41,6 +41,6 @@ USER nextjs
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-  CMD curl -fsS "http://127.0.0.1:3000/api/preflight?secret=${PREFLIGHT_SECRET}" || exit 1
+  CMD curl -fsS -H "Authorization: Bearer ${PREFLIGHT_SECRET}" "http://127.0.0.1:3000/api/preflight" || exit 1
 
 CMD ["node", "server.js"]
