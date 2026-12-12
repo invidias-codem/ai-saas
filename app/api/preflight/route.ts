@@ -49,10 +49,12 @@ export async function GET(request: Request) {
       });
       // Production catalog verified: service_role may SELECT id; anon/authenticated may not.
       // HEAD returns no row bodies and does not require a non-empty table.
-      const { error } = await supabase.from('acquisition_requests').select('id', { head: true }).limit(1);
+      const { error, status } = await supabase.from('acquisition_requests').select('id', { head: true }).limit(1);
       // A PostgREST authentication/configuration error resolves without throwing.
       // Presence of a client is not proof of a valid service-role key.
-      db_reachable = !error;
+      // postgrest-js 2.108.2 can normalize an empty HTTP 404 to 204 with no error.
+      // Only the successful SELECT statuses qualify this read-only readiness probe.
+      db_reachable = !error && (status === 200 || status === 206);
     } catch (e) {
       db_reachable = false;
     }

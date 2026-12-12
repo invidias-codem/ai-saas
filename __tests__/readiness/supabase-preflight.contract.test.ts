@@ -22,8 +22,8 @@ jest.mock('@/lib/api/license', () => ({ checkLicense: jest.fn() }));
 
 const mockCreateClient = createClient as jest.Mock;
 
-function clientWithError(error: { message: string } | null) {
-  const limit = jest.fn().mockResolvedValue({ data: error ? null : [], error });
+function clientWithError(error: { message: string } | null, status = error ? 401 : 200) {
+  const limit = jest.fn().mockResolvedValue({ data: null, error, status });
   mockCreateClient.mockReturnValue({
     from: jest.fn().mockReturnValue({
       select: jest.fn().mockReturnValue({ limit }),
@@ -111,6 +111,31 @@ describe('Supabase preflight API-key readiness', () => {
 
     expect(response.status).toBe(200);
     expect(json.db_reachable).toBe(true);
+  });
+
+  it.each([0, 204, 301, 401, 403, 404, 500])('rejects non-SELECT status %i even without an SDK error', async status => {
+    clientWithError(null, status);
+    const response = await GET(authorizedRequest());
+    expect(response.status).toBe(503);
+    expect((await response.json()).db_reachable).toBe(false);
+  });
+
+  it('accepts a successful partial SELECT response', async () => {
+    clientWithError(null, 206);
+    const response = await GET(authorizedRequest());
+    expect(response.status).toBe(200);
+  });
+
+  it.each([404, 401, 403, 200])('qualifies actual SDK HEAD transport status %i correctly', async status => {
+    const actual = jest.requireActual<typeof import('@supabase/supabase-js')>('@supabase/supabase-js');
+    const fetchFixture = jest.fn(async () => new Response(null, { status }));
+    mockCreateClient.mockImplementation((url, key, options) => actual.createClient(url, key, {
+      ...options, global: { ...options.global, fetch: fetchFixture },
+    }));
+    const response = await GET(authorizedRequest());
+    expect(fetchFixture).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(status === 200 ? 200 : 503);
+    expect((await response.json()).db_reachable).toBe(status === 200);
   });
 
   it('requires the preflight secret before probing Supabase', async () => {
