@@ -1,46 +1,33 @@
 // app/(dashboard)/(routes)/video/page.tsx
 "use client";
 
-// ✅ Added useEffect
 import { useTranslations } from "next-intl";
-import { useState, useEffect } from "react";
-import { formSchema, resolutionOptions, durationOptions, aspectRatioOptions } from './constants';
+import { useState } from "react";
+import { videoFormSchema as formSchema, videoResolutionOptions as resolutionOptions, videoDurationOptions as durationOptions, videoAspectRatioOptions as aspectRatioOptions } from '@/components/media/config';
+import { singleOutput, type ReplicatePrediction } from '@/components/media/types';
+import { useMediaGeneration } from '@/components/media/useMediaGeneration';
+import { VideoResult } from '@/components/media/VideoResult';
+import { GenerationLoading, GenerationError, GenerationEmpty } from "@/components/media/GenerationStates";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Heading } from '@/components/heading';
 import { KoFiNudge } from "@/components/kofi-nudge";
 import { useSupportNudge } from "@/hooks/use-support-nudge";
-import { VideoIcon, DownloadIcon } from "@radix-ui/react-icons";
+import { VideoIcon } from "@radix-ui/react-icons";
 import { Input } from "@/components/ui/input";
 import { Form, FormField, FormItem, FormControl } from '@/components/ui/form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
 import { Button } from '@/components/ui/button';
 import { z } from 'zod';
-import EmptyState from '@/components/empty';
-import axios from 'axios';
 import { ParameterDrawer, ParameterSection } from "@/components/ui/parameter-drawer";
 import { Settings2 } from "lucide-react";
-import { ShareButton } from '@/components/share-button';
 
-// ✅ Define the structure of the prediction object we expect
-interface ReplicatePrediction {
-  id: string;
-  status: "starting" | "processing" | "succeeded" | "failed" | "canceled";
-  output?: string; // Expecting a single string URL as output based on your previous route
-  error?: {
-    detail: string;
-  };
-}
-
-export function VideoContent() {
-  const [videoUrl, setVideoUrl] = useState<string | null>(null);
-  const [status, setStatus] = useState<"idle" | "generating" | "completed" | "failed">("idle");
-  const [error, setError] = useState<string | null>(null);
-  // ✅ Added state to hold the prediction ID
-  const [predictionId, setPredictionId] = useState<string | null>(null);
-
-  // Stable filename computed once on mount (Date.now() must not run during render).
-  const [downloadName] = useState(() => `genie-video-${Date.now()}.mp4`);
+export function VideoContent({ initialPrediction = null }: { initialPrediction?: ReplicatePrediction | null }) {
+  const [videoUrl, setVideoUrl] = useState<string | null>(() => initialPrediction ? singleOutput(initialPrediction) : null);
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(initialPrediction?.downloadUrl ?? null);
+  const [error, setError] = useState<string | null>(initialPrediction?.error?.detail ?? null);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
 
   const [showParameters, setShowParameters] = useState(false);
 
@@ -58,87 +45,45 @@ export function VideoContent() {
     },
   });
 
-  const isLoading = status === "generating";
-
-  // ✅ useEffect hook for polling the prediction status
-  useEffect(() => {
-    // Stop polling if there's no prediction ID or the job is done
-    if (!predictionId || status !== "generating") {
-      return;
-    }
-
-    // Set up an interval to poll every 3 seconds
-    const interval = setInterval(async () => {
-      try {
-        const response = await axios.get<ReplicatePrediction>(`/api/video/predictions/${predictionId}`);
-        const prediction = response.data;
-
-        switch (prediction.status) {
-          case "succeeded":
-            setStatus("completed");
-            setVideoUrl(prediction.output || null); // Set the output URL
-            setPredictionId(null); // Clear ID to stop polling
-            trackActivity("video");
-            form.reset(); // Reset form on success
-            clearInterval(interval);
-            break;
-
-          case "failed":
-          case "canceled":
-            setStatus("failed");
-            setError(prediction.error?.detail || "Video generation failed.");
-            setPredictionId(null); // Clear ID to stop polling
-            clearInterval(interval);
-            break;
-
-          case "starting":
-          case "processing":
-            // Still generating, do nothing and let the interval continue
-            setStatus("generating");
-            break;
-        }
-      } catch (err: any) {
-        console.error("[VIDEO_POLLING_ERROR]", err);
-        setStatus("failed");
-        setError("Failed to get video status. Please try again.");
-        setPredictionId(null); // Clear ID to stop polling
-        clearInterval(interval);
-      }
-    }, 3000); // Poll every 3 seconds
-
-    // Cleanup function to clear the interval
-    return () => clearInterval(interval);
-
-  }, [predictionId, status, form, trackActivity]); // Dependencies for the hook
-
+  // Video generation dispatch (M4): async POST + 3s poll, drives videoUrl/status/error.
+  const { status, isLoading, start } = useMediaGeneration({
+    submitUrl: "/api/video",
+    pollUrlTemplate: "/api/video/predictions/${id}",
+    initialPrediction,
+    onSucceeded: (prediction) => {
+      setVideoUrl(singleOutput(prediction));
+      setDownloadUrl(prediction.downloadUrl ?? null);
+      setPlaybackError(null);
+      trackActivity("video");
+      form.reset();
+    },
+    onFailed: (message) => setError(message),
+  });
 
   // ✅ Updated Form submission handler
   const onSubmit = async (values: z.infer<typeof formSchema>) => {
     setError(null);
     setVideoUrl(null);
-    setStatus("generating");
-    setPredictionId(null); // Clear any old prediction ID
-
-    try {
-      // Call the API to *start* the prediction
-      console.log("Sending data to /api/video:", values);
-      // ✅ Expect the initial prediction object in response
-      const response = await axios.post<ReplicatePrediction>("/api/video", values);
-      const prediction = response.data;
-
-      if (prediction && prediction.id) {
-        // ✅ Set the prediction ID to start polling
-        setPredictionId(prediction.id);
-      } else {
-        throw new Error("API response did not contain a prediction ID.");
+    setDownloadUrl(null);
+    setPlaybackError(null);
+    await start(values, (err: any) => {
+      const details = err?.response?.data?.details;
+      // Server returns Zod .flatten().fieldErrors: {field: [msg, ...]} — turn it
+      // into one readable line instead of handing an object to setError.
+      let message = "Failed to start video generation.";
+      if (typeof details === "string") {
+        message = details;
+      } else if (details && typeof details === "object") {
+        const parts = Object.entries(details).map(
+          ([field, msgs]) => `${field}: ${(Array.isArray(msgs) ? msgs : [msgs]).join(", ")}`
+        );
+        if (parts.length > 0) message = parts.join("; ");
+      } else if (err?.response?.data?.error) {
+        message = String(err.response.data.error);
       }
-      // Note: We do NOT reset the form here anymore, only on success
-
-    } catch (err: any) {
-      console.error("[VIDEO_PAGE_SUBMIT_ERROR]", err);
-      setError(err.response?.data?.details || "Failed to start video generation.");
-      setStatus("failed");
-    }
+      setError(message);
+      return message;
+    });
   };
 
   // Helper function for status messages
@@ -412,74 +357,36 @@ export function VideoContent() {
 
       {/* --- RENDER AREA --- */}
       <div className='space-y-4 sm:space-y-6 mt-4 sm:mt-8 px-4 lg:px-8'>
+        <p className="text-sm text-muted-foreground">Videos are saved privately. You can leave this page and return when your video is ready.</p>
         {/* Loading/Status Message */}
         {isLoading && (
-          <div className="relative rounded-2xl border border-pink-700/20 bg-gradient-to-br from-background to-pink-700/5 p-8 sm:p-16 overflow-hidden">
-            <div className="absolute inset-0 bg-gradient-to-r from-pink-700/10 via-rose-500/10 to-pink-700/10 animate-pulse" />
-            <div className="relative flex flex-col items-center justify-center gap-4">
-              <div className="relative">
-                <div className="absolute inset-0 bg-pink-700/30 blur-xl rounded-full animate-pulse" />
-                <div className="relative h-16 w-16 border-4 border-pink-700/30 border-t-pink-700 rounded-full animate-spin" />
-              </div>
-              <div className="text-center space-y-2">
-                <p className="text-lg font-semibold bg-gradient-to-r from-pink-700 to-rose-600 bg-clip-text text-transparent">
-                  {getStatusMessage()}
-                </p>
-                <p className="text-sm text-muted-foreground">
-                  Crafting your cinematic moment 🎬
-                </p>
-              </div>
-            </div>
-          </div>
+          <GenerationLoading
+            accent="pink"
+            title={getStatusMessage()}
+            subtitle="Crafting your cinematic moment 🎬"
+          />
         )}
 
         {/* Error State */}
-        {error && (
-          <div className="rounded-2xl border border-red-500/20 bg-gradient-to-br from-background to-red-500/5 p-6 sm:p-8">
-            <p className="text-red-500 text-center text-sm">{error}</p>
-          </div>
-        )}
+        {error && <GenerationError message={error} />}
 
         {/* Idle/Empty State */}
         {status === "idle" && !isLoading && !error && !videoUrl && (
-          <div className="rounded-2xl border border-pink-700/10 bg-gradient-to-br from-background to-pink-700/5 p-8 sm:p-12">
-            <EmptyState label={t('empty')} />
-          </div>
+          <GenerationEmpty accent="pink" label={t('empty')} />
         )}
 
         {/* Completed State */}
         {status === "completed" && videoUrl && (
           <div className="flex flex-col items-center gap-4 sm:gap-6 mt-4 sm:mt-8">
-            <div className="w-full max-w-2xl rounded-2xl overflow-hidden border border-pink-700/20 bg-gradient-to-br from-background to-pink-700/5 p-2 sm:p-4 shadow-2xl shadow-pink-700/10">
-              <video
-                controls
-                controlsList="nodownload noremoteplayback"
-                className="w-full rounded-xl shadow-lg mb-2 sm:mb-4"
-                src={videoUrl}
-              >
-                Your browser does not support the video tag.
-              </video>
-              <div className="flex flex-col sm:flex-row gap-2 w-full">
-                <a
-                  href={videoUrl}
-                  download={downloadName}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex-1 inline-flex items-center justify-center px-4 py-3 bg-gradient-to-r from-pink-700 to-rose-600 hover:from-pink-600 hover:to-rose-500 text-white shadow-lg shadow-pink-700/30 hover:shadow-pink-700/50 transition-all duration-300 rounded-xl font-semibold text-sm"
-                >
-                  <DownloadIcon className="mr-2 h-4 w-4" /> Download
-                </a>
-                <ShareButton
-                  content={{
-                    title: "AI Generated Video by Genie",
-                    text: "🎬 Check out this AI-generated video I created with Genie's Quick Clip!",
-                    url: videoUrl,
-                  }}
-                  variant="outline"
-                  className="bg-background/50 backdrop-blur-sm border-pink-700/20 hover:border-pink-700/40 rounded-xl"
-                />
-              </div>
-            </div>
+            <VideoResult
+              previewUrl={videoUrl}
+              downloadUrl={downloadUrl}
+              playbackError={playbackError}
+              previewAttempt={previewAttempt}
+              onPlaybackError={() => setPlaybackError('Video preview unavailable. Try downloading the MP4 or retry the preview.')}
+              onPlaybackReady={() => setPlaybackError(null)}
+              onRetry={() => { setPlaybackError(null); setPreviewAttempt(attempt => attempt + 1); }}
+            />
           </div>
         )}
       </div>

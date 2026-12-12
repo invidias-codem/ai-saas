@@ -2,7 +2,7 @@ name: CodiumAI PR-Agent
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, ready_for_review, review_requested]
   
   # Trigger on comments for commands like /describe, /review, /ask
   issue_comment:
@@ -10,27 +10,61 @@ on:
 
 jobs:
   pr_agent_job:
-    if: github.event.sender.type != 'Bot'
+    if: >-
+      github.event.sender.type != 'Bot' &&
+      (github.event_name == 'pull_request' ||
+       (github.event_name == 'issue_comment' && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)))
     runs-on: ubuntu-latest
     permissions:
       issues: write
       pull-requests: write
-      contents: write
+      contents: read
     name: Run PR Agent
     steps:
+      # Select a real provider credential without printing either value.
+      - name: Select real PR-Agent credential
+        id: credential
+        shell: bash
+        env:
+          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [[ -n "${OPENAI_KEY:-}" && "${OPENAI_KEY}" != "dummy_key" && "${OPENAI_KEY}" != "***" ]]; then
+            model="gpt-4o"
+            fallbacks='["gpt-4o-mini"]'
+          elif [[ -n "${GEMINI_API_KEY:-}" && "${GEMINI_API_KEY}" != "dummy_key" && "${GEMINI_API_KEY}" != "***" && "${GEMINI_API_KEY}" != "dummy-google-key" ]]; then
+            model="gemini/gemini-2.5-flash"
+            fallbacks='["gemini/gemini-2.5-flash"]'
+          else
+            echo "::error title=PR-Agent credential unavailable::Configure a real OPENAI_API_KEY or GEMINI_API_KEY secret; placeholders are rejected."
+            exit 1
+          fi
+          {
+            echo "model=${model}"
+            echo "fallbacks=${fallbacks}"
+          } >> "${GITHUB_OUTPUT}"
+
       - name: PR Agent action
         id: pr_agent
         uses: Codium-ai/pr-agent@d82f7d3e696cd00822694aaa3096265d3889f3f1 # main
         env:
-          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY }} 
+          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          
+          config.model: ${{ steps.credential.outputs.model }}
+          config.fallback_models: ${{ steps.credential.outputs.fallbacks }}
+
           # Point to our config file
           CONFIG.CONFIGURATION_PATH: ".pr_agent.toml"
           
           # Enable RAG features
           RAG_ARGUMENTS.ENABLE_RAG: "true"
           
+          # PR-Agent skips synchronize unless this explicit action allowlist includes it.
+          GITHUB_ACTION_CONFIG.PR_ACTIONS: '["opened", "reopened", "synchronize", "ready_for_review", "review_requested"]'
+          GITHUB_ACTION_CONFIG.AUTO_REVIEW: "true"
+          GITHUB_ACTION_CONFIG.AUTO_IMPROVE: "false"
+
           # Configuration
           PR_AGENT.TOOLS.COLLAPSIBLE_COMMENTS: true
           PR_AGENT.TOOLS.RUBRIC_SCORE: true

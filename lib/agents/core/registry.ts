@@ -1,6 +1,7 @@
 
 import { Tool, SecurityPolicy, AgentContext, ToolResult } from './types';
 import { z } from 'zod';
+import { zodToOpenAITools } from './openaiTools';
 import { interceptTool } from '@/lib/ucol/contextFirewall';
 import { sandboxManager, type SandboxExecutionRequest, type SandboxWriteRequest, type SandboxPatchRequest } from '@/lib/execution/sandboxManager';
 import { randomUUID } from 'crypto';
@@ -56,6 +57,13 @@ export class ToolRegistry {
     }
 
     /**
+     * Names of all registered tools (for capability traces and parity tests).
+     */
+    getToolNames(): string[] {
+        return Array.from(this.tools.keys());
+    }
+
+    /**
      * Get all tools properly formatted for the Gemini API (Vertex AI).
      */
     getToolsForGemini(): any[] {
@@ -70,6 +78,14 @@ export class ToolRegistry {
         return [{
             functionDeclarations
         }];
+    }
+
+    /**
+     * Get all tools formatted for OpenAI-compatible providers (NVIDIA NIM /
+     * vLLM). Uses zod-to-json-schema for strict, nested-schema-correct output.
+     */
+    getToolsForOpenAI(): Array<{ type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }> {
+        return zodToOpenAITools(Array.from(this.tools.values()));
     }
 
     /**
@@ -138,8 +154,11 @@ export class ToolRegistry {
           };
         }
 
-        // 1. P0 Security Check: Role-based Access
-        if (tool.risk === 'mutative' && context.userRole !== 'admin') {
+        // 1. P0 Security Check: Role-based Access.
+        // Mutative tools that do NOT opt into human-in-the-loop approval are
+        // admin-only. Mutative tools WITH `requiresApproval: true` fall through
+        // to the approval gate below (human-in-the-loop) regardless of role.
+        if (tool.risk === 'mutative' && context.userRole !== 'admin' && !tool.requiresApproval) {
             return {
                 success: false,
                 error: `Security Violation: User '${context.userId}' is not authorized to use mutative tool '${name}'.`
