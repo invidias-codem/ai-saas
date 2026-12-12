@@ -19,6 +19,7 @@
 import { getSlackConfig, SlackConfig } from './tokenManager';
 import { generateEmbeddingWithMetadata } from '@/lib/memory/embedding';
 import { supabaseAdmin } from '@/lib/supabaseClient';
+import { qualifiedExactCount } from '@/lib/qualifiedExactCount';
 
 interface SlackMessage {
   text: string;
@@ -96,18 +97,18 @@ async function checkRateLimit(teamId: string): Promise<boolean> {
 
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
   
-  const { count, error } = await supabaseAdmin
+  const result = await supabaseAdmin
     .from('slack_indexed_messages')
     .select('*', { count: 'exact', head: true })
     .eq('team_id', teamId)
     .gte('created_at', oneHourAgo);
 
-  if (error) {
-    console.error('[Indexer] Rate limit check error:', error);
+  const count = qualifiedExactCount(result);
+  if (count === null) {
+    console.error('[Indexer] Rate limit count unavailable');
     return false;
   }
-
-  return (count || 0) < MAX_MESSAGES_PER_HOUR;
+  return count < MAX_MESSAGES_PER_HOUR;
 }
 
 /**

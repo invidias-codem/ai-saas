@@ -7,6 +7,7 @@
 // timing.
 
 import { supabaseAdmin } from '@/lib/supabaseClient';
+import { qualifiedExactCount } from '@/lib/qualifiedExactCount';
 import type { EvidenceObjectV1, RawEvidence } from '../contracts';
 
 export interface AcquisitionRequestRow {
@@ -219,12 +220,13 @@ export async function persistRawEvidence(args: {
 }
 
 export async function countRawEvidence(providerRunId: string): Promise<number> {
-  const { count, error } = await sb()
+  const result = await sb()
     .from('acquisition_raw_evidence')
     .select('id', { count: 'exact', head: true })
     .eq('provider_run_id', providerRunId);
-  if (error) throw new Error(`acquisition countRawEvidence failed: ${error.message}`);
-  return count ?? 0;
+  const count = qualifiedExactCount(result);
+  if (count === null) throw new Error('acquisition countRawEvidence failed: unqualified exact count');
+  return count;
 }
 
 export async function completeIngestion(args: {
