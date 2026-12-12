@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { createClient } from "@supabase/supabase-js";
+import { resolveSupabaseBackendCredential } from "@/lib/supabaseBackendCredential";
 import { audit } from "@/lib/security/auditLog";
 import { checkLicense } from "@/lib/api/license";
 
@@ -22,27 +23,33 @@ export async function GET(request: Request) {
 
   // Protect the route
   if (!env.PREFLIGHT_SECRET || providedSecret !== env.PREFLIGHT_SECRET) {
-    return new NextResponse("Unauthorized", { status: 401 });
+    return new NextResponse("Unauthorized", { status: 401, headers: { "Cache-Control": "no-store" } });
   }
 
+  const credential = resolveSupabaseBackendCredential(env);
   const required_env = {
     NEXT_PUBLIC_SUPABASE_URL: configured(env.NEXT_PUBLIC_SUPABASE_URL),
     SUPABASE_SERVICE_ROLE_KEY: configured(env.SUPABASE_SERVICE_ROLE_KEY),
+    SUPABASE_SECRET_KEY: configured(env.SUPABASE_SECRET_KEY),
     NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: configured(env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY),
     CLERK_SECRET_KEY: configured(env.CLERK_SECRET_KEY),
     GOOGLE_API_KEY: configured(env.GOOGLE_API_KEY),
     LATTICE_INSTANCE_ID: configured(env.LATTICE_INSTANCE_ID),
   };
 
-  const db_configured = !!env.NEXT_PUBLIC_SUPABASE_URL && !!env.SUPABASE_SERVICE_ROLE_KEY;
+  const db_configured = !!env.NEXT_PUBLIC_SUPABASE_URL && !!credential;
   const auth_configured = !!env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY && !!env.CLERK_SECRET_KEY;
   const ai_configured = !!env.GOOGLE_API_KEY;
 
   let db_reachable = false;
-  if (db_configured && env.NEXT_PUBLIC_SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+  if (db_configured && env.NEXT_PUBLIC_SUPABASE_URL && credential) {
     try {
-      const supabase = createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
-      const { error } = await supabase.from('users').select('id').limit(1);
+      const supabase = createClient(env.NEXT_PUBLIC_SUPABASE_URL, credential.key, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      });
+      // Production catalog verified: service_role may SELECT id; anon/authenticated may not.
+      // HEAD returns no row bodies and does not require a non-empty table.
+      const { error } = await supabase.from('acquisition_requests').select('id', { head: true }).limit(1);
       // A PostgREST authentication/configuration error resolves without throwing.
       // Presence of a client is not proof of a valid service-role key.
       db_reachable = !error;
@@ -73,6 +80,7 @@ export async function GET(request: Request) {
     auth_configured,
     ai_configured,
     db_reachable,
+    db_credential_source: credential?.source ?? null,
     license_configured,
     license_status,
     required_env,
@@ -88,5 +96,6 @@ export async function GET(request: Request) {
 
   return NextResponse.json(status, {
     status: isHealthy ? 200 : 503,
+    headers: { 'Cache-Control': 'no-store' },
   });
 }
