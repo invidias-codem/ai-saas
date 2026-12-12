@@ -14,41 +14,52 @@ const intlMiddleware = createMiddleware({
 });
 
 const isPublicRoute = createRouteMatcher([
+    // Homepage is now public (Mineral/Copper), no longer rewritten to expert variants
     '/',
-    '/:locale',
-    '/:locale/sign-in(.*)',
-    '/:locale/sign-up(.*)',
+    '/:locale(en|th|vi|es|fr|de)',
+    '/:locale(en|th|vi|es|fr|de)/sign-in(.*)',
+    '/:locale(en|th|vi|es|fr|de)/sign-up(.*)',
     '/sign-in(.*)',
     '/sign-up(.*)',
     '/privacy',
-    '/:locale/privacy',
+    '/:locale(en|th|vi|es|fr|de)/privacy',
     '/support',
-    '/:locale/support',
+    '/:locale(en|th|vi|es|fr|de)/support',
+    // Product Hunt candidate stays separate from the sticky homepage experiment.
+    '/launch',
+    '/:locale(en|th|vi|es|fr|de)/launch',
+    '/downloads',
+    '/:locale(en|th|vi|es|fr|de)/downloads',
+    '/downloads/windows',
+    '/downloads/linux',
+    '/downloads/macos',
+    '/:locale(en|th|vi|es|fr|de)/downloads/windows',
+    '/:locale(en|th|vi|es|fr|de)/downloads/linux',
+    '/:locale(en|th|vi|es|fr|de)/downloads/macos',
     '/docs',
-    '/:locale/docs',
+    '/:locale(en|th|vi|es|fr|de)/docs',
     '/docs/(.*)',
-    '/:locale/docs/(.*)',
+    '/:locale(en|th|vi|es|fr|de)/docs/(.*)',
     '/expert(.*)',
-    '/:locale/expert(.*)',
+    '/:locale(en|th|vi|es|fr|de)/expert(.*)',
     '/expert/v(.*)',
-    '/:locale/expert/v(.*)',
+    '/:locale(en|th|vi|es|fr|de)/expert/v(.*)',
     '/sovereign(.*)',
-    '/:locale/sovereign(.*)',
+    '/:locale(en|th|vi|es|fr|de)/sovereign(.*)',
     '/slack',
-    '/:locale/slack',
+    '/:locale(en|th|vi|es|fr|de)/slack',
     '/blog(.*)',
-    '/:locale/blog(.*)',
+    '/:locale(en|th|vi|es|fr|de)/blog(.*)',
     '/videos(.*)',
     '/explore',
-    '/:locale/explore',
+    '/:locale(en|th|vi|es|fr|de)/explore',
     '/explore/(.*)',
-    '/:locale/explore/(.*)',
+    '/:locale(en|th|vi|es|fr|de)/explore/(.*)',
     '/conversation(.*)',
-    '/:locale/conversation(.*)',
+    '/:locale(en|th|vi|es|fr|de)/conversation(.*)',
     '/memory-center(.*)',
-    '/:locale/memory-center(.*)',
+    '/:locale(en|th|vi|es|fr|de)/memory-center(.*)',
     '/code(.*)',
-    '/:locale/code(.*)',
     '/api/guest-chat',
     '/api/feedback',
     '/api/integrations/slack/callback',
@@ -58,6 +69,7 @@ const isPublicRoute = createRouteMatcher([
     '/api/integrations/slack/auth',
     '/api/webhooks/kofi',
     '/api/webhooks/stripe',
+    '/api/webhooks/apify', // dedicated header secret is checked by the route
     '/api/support/verify-donation',
     '/api/support',
     '/api/integrations/telegram/webhook',
@@ -133,47 +145,6 @@ export default clerkMiddleware(async (auth, req) => {
                 httpOnly: true,
             });
         }
-        return res;
-    }
-    // ───────────────────────────────────────────
-
-
-    // ─── LANDING VARIANT ROUTING ────────────────
-    // Root locale routes (/, /en, /th, etc.) are rewritten to /[locale]/expert/[variant]
-    // based on a sticky 30-day cookie. First-touch visitors get a random variant.
-    const pathname = req.nextUrl.pathname;
-    const localeMatch = pathname.match(/^\/(th|vi|es|fr|de)(\/|$)/);
-    const isRootLocale = pathname === '/' || pathname === '/en' || !!localeMatch;
-
-    if (isRootLocale && !isApi) {
-        const VARIANT_COOKIE = 'lattice_landing_variant';
-        const VARIANT_TTL = 60 * 60 * 24 * 30; // 30 days
-        const VALID_VARIANTS = ['a', 'b', 'c'] as const;
-
-        let variant = req.cookies.get(VARIANT_COOKIE)?.value;
-
-        if (!variant || !VALID_VARIANTS.includes(variant as any)) {
-            // Deterministic random assignment on first touch
-            variant = VALID_VARIANTS[Math.floor(Math.random() * VALID_VARIANTS.length)];
-        }
-
-        // Determine target locale
-        const locale = localeMatch ? localeMatch[1] : 'en';
-        const targetPath = `/${locale}/expert/v/${variant}${req.nextUrl.search}`;
-
-        const res = NextResponse.rewrite(new URL(targetPath, req.url));
-
-        // Set sticky cookie if new or changed
-        if (req.cookies.get(VARIANT_COOKIE)?.value !== variant) {
-            res.cookies.set(VARIANT_COOKIE, variant, {
-                maxAge: VARIANT_TTL,
-                path: '/',
-                sameSite: 'lax',
-                secure: process.env.NODE_ENV === 'production',
-                httpOnly: false, // readable by client telemetry
-            });
-        }
-
         return res;
     }
     // ───────────────────────────────────────────

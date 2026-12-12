@@ -19,20 +19,26 @@ import { PlanPanel } from '../components/PlanPanel';
 import { CodePanel } from '../components/CodePanel';
 import { ContextFlowVisualizer } from '../components/ContextFlowVisualizer';
 import type { ProjectPlan, GeneratedFile, ContextFlowEntry } from '@/lib/ucol/types';
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, Zap } from 'lucide-react';
+import { useParams, useRouter } from 'next/navigation';
+import { observeBuildProgress, type ProgressObservation } from '@/lib/code-builder/buildProgress';
+import { isTerminalRunStatus } from '@/lib/code-builder/runStatus';
+import { resolvePreviewAvailability } from '@/lib/code-builder/previewAvailability';
 
 type BuildPhase = 'idle' | 'planning' | 'coding' | 'done';
 
 interface DurableBuildStatus {
   buildId: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-  phase: 'queued' | 'planning' | 'generating' | 'verifying' | 'complete';
+  phase: 'queued' | 'planning' | 'generating' | 'verifying' | 'completed';
   progress: number;
   error: { code: string | null; message: string } | null;
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
-  /** Owner-authorized artifact snapshot (B2); only present when status='completed'. */
+  updatedAt?: string | null;
+  artifactsMissing?: boolean;
+  /** Owner-authorized artifact checkpoints while the build is running. */
   plan?: ProjectPlan | null;
   files?: GeneratedFile[] | null;
 }
@@ -42,22 +48,15 @@ const DURABLE_EXECUTION = process.env.NEXT_PUBLIC_CODE_BUILDER_DURABLE_EXECUTION
 
 // localStorage key for active durable build recovery
 const ACTIVE_BUILD_KEY = 'lattice:code-builder:active-build-id';
+const COMPLETED_BUILD_KEY = 'lattice:code-builder:last-completed-build-id';
 
-// Trigger run statuses that mean the run is done (mapped from the relay's
-// product-boundary status event). The relay has already reconciled these
-// into the durable row before emitting, so the poll observes terminal state.
-const TERMINAL_RUN_STATUSES = new Set([
-  'COMPLETED_SUCCESSFULLY',
-  'COMPLETED_WITH_ERRORS',
-  'CANCELED',
-  'CRASHED',
-  'SYSTEM_FAILURE',
-  'EXPIRED',
-  'TIMED_OUT',
-]);
-
-function isTerminalRunStatus(status: unknown): boolean {
-  return typeof status === 'string' && TERMINAL_RUN_STATUSES.has(status);
+function getLastCompletedBuildId(): string | null {
+    if (typeof window === 'undefined') return null;
+    try { return localStorage.getItem(COMPLETED_BUILD_KEY); } catch { return null; }
+}
+function saveCompletedBuildId(buildId: string) {
+    if (typeof window === 'undefined') return;
+    try { localStorage.setItem(COMPLETED_BUILD_KEY, buildId); } catch { /* optional */ }
 }
 
 function getActiveBuildId(): string | null {
@@ -80,13 +79,30 @@ function setActiveBuildId(buildId: string | null): void {
   } catch { }
 }
 
-export default function CodeBuilderIsland() {
+export default function CodeBuilderIsland({ sandboxPreviewEnabled }: { sandboxPreviewEnabled: boolean }) {
+    const router = useRouter();
+    const params = useParams();
+    const locale = typeof params?.locale === 'string' ? params.locale : 'en';
     const [phase, setPhase] = useState<BuildPhase>('idle');
     const [plan, setPlan] = useState<ProjectPlan | null>(null);
     const [files, setFiles] = useState<GeneratedFile[]>([]);
     const [contextFlow, setContextFlow] = useState<ContextFlowEntry[]>([]);
     const [error, setError] = useState<string | null>(null);
     const [mobileTab, setMobileTab] = useState<'plan' | 'code'>('plan');
+    const [completedBuildId, setCompletedBuildId] = useState<string | null>(null);
+    const [creatingSandboxPreview, setCreatingSandboxPreview] = useState(false);
+    const [sandboxPreviewError, setSandboxPreviewError] = useState<string | null>(null);
+    // This is an owner-only launcher, not a public share feature.
+    // Keep the action visible even when the backend flag is off so mobile users
+    // get an accurate availability message rather than a missing button.
+    const previewAvailability = resolvePreviewAvailability({
+        enabled: sandboxPreviewEnabled,
+        durableExecution: DURABLE_EXECUTION,
+        buildId: completedBuildId,
+        phase,
+        hasFiles: files.length > 0,
+        hasError: !!error,
+    });
 
     // Durable-execution observability state (PR B1). Tracks polling health
     // separately from build progress so we can render "still running, updates
@@ -110,6 +126,7 @@ export default function CodeBuilderIsland() {
     // the retained terminal grace timer that must never outlive it.
     const activeBuildRef = useRef<string | null>(null);
     const graceTimerRef = useRef<NodeJS.Timeout | null>(null);
+    const progressObservationRef = useRef<ProgressObservation | null>(null);
 
     const stopPolling = useCallback(() => {
         if (pollIntervalRef.current) {
@@ -136,9 +153,13 @@ export default function CodeBuilderIsland() {
 
     const pollDurableStatus = useCallback(async (buildId: string) => {
         try {
-            const res = await fetch(`/api/code-builder/build/${buildId}`, {
+            const version = progressObservationRef.current?.updatedAt;
+            const query = version ? `?artifactVersion=${encodeURIComponent(version)}` : '';
+            const res = await fetch(`/api/code-builder/build/${buildId}${query}`, {
                 headers: { 'Accept': 'application/json' },
             });
+
+            if (activeBuildRef.current !== buildId) return;
 
             if (!res.ok) {
                 if (res.status === 404) {
@@ -166,27 +187,40 @@ export default function CodeBuilderIsland() {
                     setElapsedMs(pollNow - t);
                 }
             }
-            setLastProgressAt(pollNow);
+            const observation = observeBuildProgress(progressObservationRef.current, data, pollNow);
+            progressObservationRef.current = observation;
+            setLastProgressAt(observation.lastChangedAt);
+
+            // Intermediate checkpoints survive reload and remain visible even
+            // if a later component fails. Missing keys mean an unchanged version.
+            if (data.plan) setPlan(data.plan);
+            if (data.files) setFiles(data.files);
 
             setPhase(mapDurablePhase(data.status, data.phase));
 
             // Handle terminal states
             if (data.status === 'completed') {
                 stopPolling();
-                setActiveBuildId(null);
-                // B2: hydrate plan + files from the durable row so the UI can
-                // render PlanPanel/CodePanel after a page reload or refresh.
-                // null-safe: artifact write is bundled with status transition
-                // but a failed/cancelled build never has them.
-                if (data.plan) setPlan(data.plan);
-                if (data.files) setFiles(data.files);
+                if (data.artifactsMissing) {
+                    setCompletedBuildId(null);
+                    // Preserve the build reference for recovery after the
+                    // worker result is restored; never claim empty success.
+                    setError('Build finished, but its output was not saved. Your build reference has been retained for recovery.');
+                } else {
+                    setCompletedBuildId(buildId);
+                    saveCompletedBuildId(buildId);
+                    setActiveBuildId(null);
+                    setError(null);
+                }
             } else if (data.status === 'failed' || data.status === 'cancelled') {
+                setCompletedBuildId(null);
                 stopPolling();
                 setActiveBuildId(null);
                 setError(data.error?.message || `Build ${data.status}`);
                 setPhase('done');
             }
         } catch (err) {
+            if (activeBuildRef.current !== buildId) return;
             // Transient polling error — do not mark build failed. Surface a
             // one-line banner; keep polling (the durable row is the source
             // of truth, not the network path).
@@ -201,7 +235,7 @@ export default function CodeBuilderIsland() {
     // terminal statuses into the durable row before emitting. Statuses map
     // through the existing mapDurablePhase machine; per-phase progress stays
     // on polling (Supabase is the durable state). EventSource auto-reconnects
-    // past Vercel's 300s relay cap — each reconnect replays current run state.
+    // after each bounded stream — reconnects replay current run state.
     // Any failure is non-fatal by design — polling is the fallback backbone.
     const subscribeRealtime = useCallback(async (buildId: string) => {
         try {
@@ -242,6 +276,8 @@ export default function CodeBuilderIsland() {
         isSubmittingRef.current = true;
 
         // Reset state
+        setCompletedBuildId(null);
+        setSandboxPreviewError(null);
         setPhase('planning');
         setPlan(null);
         setFiles([]);
@@ -252,6 +288,7 @@ export default function CodeBuilderIsland() {
         setBuildStartedAt(null);
         setRelayConnected(null);
         setNowTick(null);
+        progressObservationRef.current = null;
         stopPolling();
 
         try {
@@ -279,6 +316,7 @@ export default function CodeBuilderIsland() {
 
                 // Initial poll
                 await pollDurableStatus(data.buildId);
+                if (activeBuildRef.current !== data.buildId) return;
 
                 // Start polling interval
                 pollIntervalRef.current = setInterval(() => {
@@ -364,6 +402,8 @@ export default function CodeBuilderIsland() {
         stopPolling();
         setActiveBuildId(null);
         setPhase('idle');
+        setCompletedBuildId(null);
+        setSandboxPreviewError(null);
         setPlan(null);
         setFiles([]);
         setContextFlow([]);
@@ -374,7 +414,41 @@ export default function CodeBuilderIsland() {
         setBuildStartedAt(null);
         setRelayConnected(null);
         setNowTick(null);
+        progressObservationRef.current = null;
     };
+
+    // Reuse an existing owner-authorized preview if available. Provision only
+    // when none exists; the server authenticates the build owner in both cases.
+    const openSandboxPreview = useCallback(async () => {
+        if (!sandboxPreviewEnabled || !completedBuildId || creatingSandboxPreview) return;
+        setCreatingSandboxPreview(true);
+        setSandboxPreviewError(null);
+        try {
+            const existing = await fetch(`/api/preview/sandbox?buildId=${encodeURIComponent(completedBuildId)}`, {
+                cache: 'no-store',
+            });
+            const existingBody = await existing.json().catch(() => ({}));
+            if (!existing.ok) throw new Error(existingBody.error || 'Unable to look up preview');
+            let previewId: string | undefined = existingBody.preview?.previewId;
+            if (!previewId) {
+                const created = await fetch('/api/preview/sandbox', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ buildId: completedBuildId }),
+                });
+                const result = await created.json().catch(() => ({}));
+                if (!created.ok) throw new Error(result.error || 'Sandbox provisioning failed');
+                previewId = result.previewId;
+            }
+            if (!previewId) throw new Error('Preview server returned no preview identity');
+            router.push(`/${locale}/previews/${encodeURIComponent(previewId)}`);
+        } catch (e) {
+            setSandboxPreviewError(e instanceof Error ? e.message : 'Failed to launch preview');
+        } finally {
+            setCreatingSandboxPreview(false);
+        }
+    }, [sandboxPreviewEnabled, completedBuildId, creatingSandboxPreview, router, locale]);
 
     // Recover active build on mount (browser close/reopen).
     // durableBuildId/polling state intentionally not set here: both are
@@ -392,42 +466,51 @@ export default function CodeBuilderIsland() {
                 }, 1500);
                 // Deferred: setState happens in the async chain, not the effect body.
                 Promise.resolve().then(() => subscribeRealtime(activeBuildId));
+            } else {
+                // A completed build remains reopenable after refresh; the API
+                // re-verifies ownership before returning the stored artifacts.
+                const lastCompleted = getLastCompletedBuildId();
+                if (lastCompleted) {
+                    activeBuildRef.current = lastCompleted;
+                    Promise.resolve().then(() => pollDurableStatus(lastCompleted));
+                }
             }
         }
     }, [pollDurableStatus, subscribeRealtime]);
 
     return (
-        <div className="h-[100dvh] flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden">
+        <div className="flex min-h-full flex-col bg-background text-foreground lg:h-full">
             {/* Header */}
-            <header className="flex-none px-4 py-3 border-b border-zinc-800/60 bg-zinc-950/80 backdrop-blur-md z-20 flex items-center justify-between">
+            <header className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-3">
                 <div className="flex items-center gap-3">
-                    <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-blue-500/20 to-purple-500/20 flex items-center justify-center border border-white/5">
-                        <span className="text-sm">⚡</span>
+                    <div className="h-8 w-8 rounded-lg bg-accent text-accent-foreground flex items-center justify-center border border-border">
+                        <Zap className="h-4 w-4" aria-hidden="true" />
                     </div>
                     <div>
                         <h1 className="text-sm font-bold tracking-tight">Code Builder</h1>
-                        <p className="text-[10px] text-zinc-500">
+                        <p className="text-[10px] text-muted-foreground">
                             {DURABLE_EXECUTION ? 'Durable execution via Trigger.dev' : 'Gemini plans · Claude codes · UCOL orchestrates'}
                         </p>
                     </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                     {phase !== 'idle' && (
-                        <div className={`text-[10px] font-mono px-2.5 py-1 rounded-full border ${phase === 'planning' ? 'bg-blue-500/10 text-blue-400 border-blue-500/30' :
-                                phase === 'coding' ? 'bg-orange-500/10 text-orange-400 border-orange-500/30' :
-                                    'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                        <div className={`text-[10px] font-mono px-2.5 py-1 rounded-full border ${phase === 'planning' ? 'bg-accent text-primary border-primary/30' :
+                                phase === 'coding' ? 'bg-accent text-accent-foreground border-accent-foreground/30' :
+                                    error || files.length === 0 ? 'bg-danger-surface text-destructive border-destructive/30' :
+                                    'bg-accent text-primary border-primary/30'
                             }`}>
                             {phase === 'planning' ? '🧠 Planning...' :
                                 phase === 'coding' ? '⚙️ Generating...' :
-                                    `✓ ${files.length} files`}
+                                    error || files.length === 0 ? 'Build needs attention' : `✓ ${files.length} files`}
                         </div>
                     )}
 
                     {phase === 'done' && (
                         <button
                             onClick={handleReset}
-                            className="text-[10px] font-medium text-zinc-500 hover:text-zinc-300 px-2 py-1 rounded hover:bg-zinc-800 transition-colors"
+                            className="rounded px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                         >
                             New Build
                         </button>
@@ -445,7 +528,7 @@ export default function CodeBuilderIsland() {
             {/* PR B1: durable-execution UX states. Three distinct bands: */}
             {/* 1. expectation-setting (always shown in durable mode) */}
             {DURABLE_EXECUTION && phase === 'idle' && !error && (
-                <div className="mx-4 mt-2 text-[11px] text-zinc-400 bg-zinc-900/40 border border-zinc-800/60 rounded-lg px-3 py-2">
+                <div className="mx-4 mt-2 text-[11px] text-muted-foreground bg-chrome border border-border rounded-lg px-3 py-2">
                     Builds may take <strong>5+ minutes</strong>. You can leave
                     this page; your build keeps running and re-appears when you
                     return.
@@ -454,24 +537,24 @@ export default function CodeBuilderIsland() {
 
             {/* 2. transient connectivity/observability band (NOT failure) */}
             {DURABLE_EXECUTION && (phase === 'planning' || phase === 'coding') && (
-                <div className="mx-4 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-400 bg-zinc-900/40 border border-zinc-800/60 rounded-lg px-3 py-2">
+                <div className="mx-4 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground bg-chrome border border-border rounded-lg px-3 py-2">
                     {elapsedMs != null && (
                         <span>
                             ⏱ {Math.floor(elapsedMs / 60000)}m {Math.floor((elapsedMs % 60000) / 1000)}s
                         </span>
                     )}
                     {relayConnected === false && (
-                        <span className="text-amber-300">
+                        <span className="text-warning">
                             Live updates disconnected · build still running
                         </span>
                     )}
                     {relayConnected === true && (
-                        <span className="text-emerald-400/80">Live · connected</span>
+                        <span className="text-muted-foreground">Updates connected</span>
                     )}
                     {stale && (
-                        <span className="text-amber-300">
-                            Updates stalled &gt; 90s — the build is still running;
-                            you can refresh or wait. We&apos;re not cancelling it.
+                        <span className="text-warning">
+                            No new build progress for over 90s. Checking status;
+                            saved output will appear as it becomes available.
                         </span>
                     )}
                 </div>
@@ -484,35 +567,49 @@ export default function CodeBuilderIsland() {
 
             {/* Error banner */}
             {error && (
-                <div className="mx-4 mt-2 flex items-center gap-2 text-red-400 bg-red-500/10 border border-red-500/20 px-4 py-2 rounded-lg text-xs animate-in fade-in slide-in-from-top-2">
+                <div className="mx-4 mt-2 flex items-center gap-2 text-destructive bg-danger-surface border border-destructive/30 px-4 py-2 rounded-lg text-xs animate-in fade-in slide-in-from-top-2">
                     <AlertCircle className="h-4 w-4 shrink-0" />
                     <span>{error}</span>
                     <button
                         onClick={() => setError(null)}
-                        className="ml-auto text-red-400/60 hover:text-red-300"
+                        type="button"
+                        aria-label="Dismiss build error"
+                        className="ml-auto rounded px-1 text-destructive hover:underline"
                     >
                         ✕
                     </button>
                 </div>
             )}
 
+            {sandboxPreviewError && (
+                <div role="alert" className="mx-4 mt-2 flex items-center gap-2 text-warning bg-warning-surface border border-warning/30 px-4 py-2 rounded-lg text-xs">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span>{sandboxPreviewError}</span>
+                    <button type="button" onClick={() => setSandboxPreviewError(null)} className="ml-auto">Dismiss</button>
+                </div>
+            )}
+
             {/* Mobile tab switcher (hidden on md+) */}
             {(plan || files.length > 0 || phase === 'planning' || phase === 'coding') && (
-                <div className="md:hidden flex-none flex gap-1 px-4 pt-3">
+                <div className="flex flex-none gap-1 px-4 pt-3 xl:hidden" role="group" aria-label="Build panels">
                     <button
+                        type="button"
+                        aria-pressed={mobileTab === 'plan'}
                         onClick={() => setMobileTab('plan')}
                         className={`flex-1 text-[11px] font-medium py-2 rounded-lg border transition-colors ${mobileTab === 'plan'
-                            ? 'bg-blue-500/10 text-blue-300 border-blue-500/30'
-                            : 'text-zinc-500 border-zinc-800/60 hover:text-zinc-300'
+                            ? 'bg-accent text-primary border-primary/30'
+                            : 'text-muted-foreground border-border hover:text-foreground'
                         }`}
                     >
                         🧠 Plan{plan ? ` · ${plan.components.length}` : ''}
                     </button>
                     <button
+                        type="button"
+                        aria-pressed={mobileTab === 'code'}
                         onClick={() => setMobileTab('code')}
                         className={`flex-1 text-[11px] font-medium py-2 rounded-lg border transition-colors ${mobileTab === 'code'
-                            ? 'bg-orange-500/10 text-orange-300 border-orange-500/30'
-                            : 'text-zinc-500 border-zinc-800/60 hover:text-zinc-300'
+                            ? 'bg-accent text-accent-foreground border-accent-foreground/30'
+                            : 'text-muted-foreground border-border hover:text-foreground'
                         }`}
                     >
                         ⚙️ Code{files.length > 0 ? ` · ${files.length}` : ''}
@@ -520,14 +617,21 @@ export default function CodeBuilderIsland() {
                 </div>
             )}
 
-            {/* Main content: tabs on mobile, Plan + Code side by side on md+ */}
+            {/* Side-by-side panels need room for the desktop workspace sidebar. */}
             {(plan || files.length > 0 || phase === 'planning' || phase === 'coding') && (
-                <div className="flex-1 flex gap-3 p-3 sm:p-4 overflow-hidden min-h-0">
-                    <div className={`${mobileTab === 'plan' ? 'flex' : 'hidden'} md:flex flex-1 min-w-0 min-h-0`}>
+                <div className="flex min-h-64 flex-1 gap-3 overflow-hidden p-3 sm:p-4 xl:min-h-0">
+                    <div className={`${mobileTab === 'plan' ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-1 xl:flex`}>
                         <PlanPanel plan={plan} loading={phase === 'planning'} />
                     </div>
-                    <div className={`${mobileTab === 'code' ? 'flex' : 'hidden'} md:flex flex-1 min-w-0 min-h-0`}>
-                        <CodePanel files={files} loading={phase === 'coding'} />
+                    <div className={`${mobileTab === 'code' ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-1 xl:flex`}>
+                        <CodePanel
+                            files={files}
+                            loading={phase === 'coding'}
+                            disableLegacyBackendPreview={true}
+                            onSandboxPreview={previewAvailability.canLaunch ? openSandboxPreview : undefined}
+                            previewUnavailableReason={previewAvailability.reason}
+                            sandboxPreviewPending={creatingSandboxPreview}
+                        />
                     </div>
                 </div>
             )}
