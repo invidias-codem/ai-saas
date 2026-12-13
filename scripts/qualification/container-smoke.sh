@@ -79,11 +79,12 @@ qualify() {
   test "$(docker exec "$id" id -u)" != 0
   test "$(docker inspect --format '{{json .Config.Healthcheck.Test}}' "$id")" = '["CMD","node","/app/preflight-healthcheck.cjs"]'
   docker exec "$id" test -r /app/preflight-healthcheck.cjs
-  docker exec -i -d "$id" node < "$fixture/mock.cjs"
+  docker cp "$fixture/mock.cjs" "$id:/tmp/lattice-qa-mock.cjs"
+  docker exec -d "$id" node /tmp/lattice-qa-mock.cjs"
   # Wait for the real Next.js server to listen, not merely for container startup.
   local ready=0
   for i in $(seq 1 60); do
-    if docker exec "$id" node -e "const s=require('node:net').connect(3000,'127.0.0.1',()=>{s.end()});s.on('error',()=>process.exit(1));" >/dev/null 2>&1; then
+    if docker exec "$id" node -e "Promise.all([3000,54321].map(port=>new Promise((resolve,reject)=>{const s=require('node:net').connect(port,'127.0.0.1',()=>{s.end();resolve()});s.on('error',reject)}))).catch(()=>process.exit(1));" >/dev/null 2>&1; then
       ready=1; break
     fi
     sleep 2
