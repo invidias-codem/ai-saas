@@ -1,0 +1,549 @@
+// lib/engineering-evidence/github-connector.ts
+// EI-5C: Trusted verification boundary — GitHub Actions evidence retrieval.
+//
+// Retrieves workflow run and job evidence through authenticated GitHub API.
+// Verifies commit binding, workflow identities, commands, tests, environments
+// and artifact contents against recorded hashes.
+//
+// Pure where possible; network calls isolated to fetchWorkflowEvidence().
+// Requires GITHUB_TOKEN from a trusted secret store (never supplied by the
+// candidate implementation).
+
+import { sha256Bytes, sha256Json } from '@/lib/research/contracts';
+import type {
+  VerificationPolicy,
+  VerificationReceipt,
+  VerificationRun,
+} from './receipts';
+
+export interface GitHubAuth {
+  token: string; // from trusted secret store, not from candidate
+  apiBaseUrl?: string; // defaults to https://api.github.com
+}
+
+export interface WorkflowEvidence {
+  repository: string;
+  runId: string;
+  runNumber: number;
+  commitSha: string;
+  workflowName: string;
+  status: 'completed' | 'in_progress' | 'queued' | 'pending' | 'requested' | 'waiting';
+  conclusion: 'success' | 'failure' | 'neutral' | 'cancelled' | 'skipped' | 'timed_out' | 'action_required' | null;
+  jobs: Array<{
+    jobId: string;
+    jobName: string;
+    status: string;
+    conclusion: string | null;
+    steps: Array<{
+      name: string;
+      status: string;
+      conclusion: string | null;
+      number: number;
+    }>;
+  }>;
+  artifacts: Array<{
+    name: string;
+    sizeInBytes: number;
+    url: string;
+    expired: boolean;
+  }>;
+}
+
+export interface GitHubConnectorConfig {
+  repository: string; // owner/repo
+  auth: GitHubAuth;
+}
+
+/**
+ * Authenticated GitHub connector. All API calls use the trusted token.
+ * The candidate implementation never supplies credentials.
+ */
+export class GitHubConnector {
+  private readonly repository: string;
+  private readonly token: string;
+  private readonly apiBaseUrl: string;
+
+  constructor(config: GitHubConnectorConfig) {
+    this.repository = config.repository;
+    this.token = config.auth.token;
+    this.apiBaseUrl = config.auth.apiBaseUrl ?? 'https://api.github.com';
+  }
+
+  private headers(): HeadersInit {
+    return {
+      Authorization: `Bearer ${this.token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2024-02-28',
+      'User-Agent': 'lattice-os-evidence-connector',
+    };
+  }
+
+  private async request(path: string): Promise<unknown> {
+    const url = `${this.apiBaseUrl}/repos/${this.repository}${path}`;
+    const response = await fetch(url, { headers: this.headers() });
+    if (!response.ok) {
+      throw new Error(`GitHub API ${response.status}: ${await response.text()}`);
+    }
+    return response.json();
+  }
+
+  /**
+   * Retrieve workflow run evidence for a specific commit.
+   * Returns the most recent completed workflow run matching the commit.
+   */
+  async getWorkflowEvidence(commitSha: string): Promise<WorkflowEvidence> {
+    // List workflow runs for the repository, filtered by commit SHA
+    const runs = (await this.request(
+      `/actions/runs?head_sha=${encodeURIComponent(commitSha)}`,
+    )) as { workflow_runs: Array<{ id: number; name: string; head_sha: string; status: string; conclusion: string | null; run_number: number; attempt: number }> };
+
+    const matching = runs.workflow_runs.find(
+      (r) => r.head_sha === commitSha || r.head_sha?.toLowerCase() === commitSha.toLowerCase(),
+    );
+    if (!matching) {
+      throw new Error(`No workflow run found for commit ${commitSha}`);
+    }
+
+    // Get jobs for this run
+    const jobsData = (await this.request(
+      `/actions/runs/${matching.id}/jobs`,
+    )) as { jobs: Array<{ id: number; name: string; status: string; conclusion: string | null; steps: Array<{ name: string; status: string; conclusion: string | null; number: number }> }> };
+
+    // Get artifacts
+    const artifactsData = (await this.request(
+      `/actions/runs/${matching.id}/artifacts`,
+    )) as { artifacts: Array<{ name: string; size_in_bytes: number; archive_download_url: string; expired: boolean }> };
+
+    return {
+      repository: this.repository,
+      runId: String(matching.id),
+      runNumber: matching.run_number,
+      commitSha,
+      workflowName: matching.name,
+      status: matching.status as WorkflowEvidence['status'],
+      conclusion: matching.conclusion as WorkflowEvidence['conclusion'],
+      jobs: jobsData.jobs.map((j) => ({
+        jobId: String(j.id),
+        jobName: j.name,
+        status: j.status,
+        conclusion: j.conclusion,
+        steps: j.steps.map((s) => ({
+          name: s.name,
+          status: s.status,
+          conclusion: s.conclusion,
+          number: s.number,
+        })),
+      })),
+      artifacts: artifactsData.artifacts.map((a) => ({
+        name: a.name,
+        sizeInBytes: a.size_in_bytes,
+        url: a.archive_download_url,
+        expired: a.expired,
+      })),
+    };
+  }
+
+  /**
+   * Fetch step logs for a specific job.
+   * Returns the raw log text for the job.
+   */
+  async fetchJobLogs(jobId: string): Promise<string> {
+    try {
+      const response = await fetch(
+        `${this.apiBaseUrl}/repos/${this.repository}/actions/jobs/${jobId}/logs`,
+        { headers: this.headers() }
+      );
+      if (!response.ok) {
+        throw new Error(`Failed to fetch job logs: ${response.status}`);
+      }
+      return await response.text();
+    } catch (err) {
+      throw new Error(`Job logs fetch error: ${err}`);
+    }
+  }
+
+  /**
+   * Download an artifact and verify its SHA-256 digest against expected.
+   * Rejects if the digest doesn't match or the artifact is expired/missing.
+   */
+  async verifyArtifactDigest(artifactUrl: string, expectedDigest: string): Promise<{
+    readonly valid: boolean;
+    readonly actualDigest?: string;
+    readonly reason?: string;
+  }> {
+    try {
+      const response = await fetch(artifactUrl, { headers: this.headers() });
+      if (!response.ok) {
+        return { valid: false, reason: `artifact download failed: ${response.status}` };
+      }
+      const bytes = await response.arrayBuffer();
+      const actualDigest = sha256Bytes(Buffer.from(bytes));
+      if (actualDigest !== expectedDigest) {
+        return { valid: false, actualDigest, reason: 'artifact digest mismatch' };
+      }
+      return { valid: true, actualDigest };
+    } catch (err) {
+      return { valid: false, reason: `artifact verification error: ${err}` };
+    }
+  }
+
+  /**
+   * Verify verifier identity against a trusted authority.
+   * Validates OIDC token from GitHub Actions or cryptographic verifier credential.
+   * The authority string must be a known, pre-registered verifier identity
+   * (e.g., GitHub App ID, OIDC issuer URL, or pre-shared key ID).
+   */
+  async verifyVerifierIdentity(
+    verifierName: string,
+    verifierVersion: string,
+    expectedAuthority: string,
+  ): Promise<{ verified: boolean; reason?: string }> {
+    // A configured authority name, decoded JWT payload, or the presence of a
+    // key is not authentication. This adapter does not yet implement signature
+    // verification against a pinned trust root or bind the signed claims to
+    // the workflow run and candidate commit. Deny until that boundary exists.
+    void verifierName;
+    void verifierVersion;
+    void expectedAuthority;
+    return { verified: false, reason: 'cryptographic verifier authentication not implemented' };
+  }
+}
+
+/**
+ * Derive check outcomes from workflow evidence job steps.
+ * Each required check must map to an observed job step conclusion.
+ * Returns outcomes keyed by check name (exact match required).
+ */
+export function deriveCheckOutcomes(
+  evidence: WorkflowEvidence,
+  requiredChecks: string[],
+): Record<string, { passed: boolean; conclusion: string | null }> {
+  const outcomes: Record<string, { passed: boolean; conclusion: string | null }> = {};
+
+  for (const check of requiredChecks) {
+    const matches = evidence.jobs.flatMap(job =>
+      job.steps.filter(step => step.name === check).map(step => ({ job, step })),
+    );
+    // A name-only policy cannot distinguish same-named matrix steps.
+    // Reject ambiguous evidence rather than accepting the first successful match.
+    const match = matches.length === 1 ? matches[0] : undefined;
+    outcomes[check] = {
+      passed: !!match && match.job.status === 'completed' &&
+        match.job.conclusion === 'success' && match.step.status === 'completed' &&
+        match.step.conclusion === 'success',
+      conclusion: match?.step.conclusion ?? null,
+    };
+  }
+
+  return outcomes;
+}
+
+/**
+ * Verify required artifacts exist and match expected digests.
+ * Policy must specify requiredArtifacts as array of { name, expectedDigest }.
+ * Returns the combined artifact digest for the receipt.
+ */
+async function verifyRequiredArtifacts(
+  connector: GitHubConnector,
+  evidence: WorkflowEvidence,
+  requiredArtifacts: Array<{ name: string; expectedDigest: string }>,
+): Promise<{ artifactDigest: string; verified: boolean; reason?: string }> {
+  if (requiredArtifacts.length === 0) {
+    const allDigests = evidence.artifacts
+      .filter((a) => !a.expired)
+      .map((a) => `${a.name}:${a.sizeInBytes}`)
+      .sort()
+      .join('|');
+    return { artifactDigest: sha256Bytes(Buffer.from(allDigests)), verified: true };
+  }
+
+  const verifiedDigests: string[] = [];
+  for (const { name: artifactName, expectedDigest } of requiredArtifacts) {
+    const artifact = evidence.artifacts.find((a) => a.name === artifactName);
+    if (!artifact) {
+      return { artifactDigest: '', verified: false, reason: `required artifact not found: ${artifactName}` };
+    }
+    if (artifact.expired) {
+      return { artifactDigest: '', verified: false, reason: `required artifact expired: ${artifactName}` };
+    }
+    const verification = await connector.verifyArtifactDigest(artifact.url, expectedDigest);
+    if (!verification.valid) {
+      return { artifactDigest: '', verified: false, reason: `artifact verification failed for ${artifactName}: ${verification.reason}` };
+    }
+    verifiedDigests.push(`${artifactName}:${verification.actualDigest}`);
+  }
+
+  const combinedDigest = sha256Bytes(Buffer.from(verifiedDigests.sort().join('|')));
+  return { artifactDigest: combinedDigest, verified: true };
+}
+
+/**
+ * Parse actual commands from step log text.
+ * GitHub Actions step logs contain the commands executed.
+ */
+function normalizeLogLine(line: string): string {
+  return line.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/, '').trim();
+}
+
+export function parseCommandsFromLogs(logs: string): string[] {
+  const commands: string[] = [];
+  const lines = logs.split('\n');
+  
+  // Accept only explicit runner command markers, never arbitrary log prose.
+  for (const line of lines) {
+    const normalized = normalizeLogLine(line);
+    const match = normalized.match(/^(?:##\[group\])?Run\s+(.+)$/);
+    if (match) commands.push(match[1].trim());
+  }
+
+  return commands;
+}
+
+/**
+ * Parse individual test results from step log text.
+ * Looks for test framework output patterns (Jest, Vitest, cargo test, etc.)
+ */
+function parseTestResultsFromLogs(logs: string): Array<{ name: string; passed: boolean; duration?: number }> {
+  const tests: Array<{ name: string; passed: boolean; duration?: number }> = [];
+  const lines = logs.split('\n');
+  
+  // Jest/Vitest patterns
+  const jestPass = /^\s*✓\s+(.+?)\s+\(\d+ms\)$/;
+  const jestFail = /^\s*✕\s+(.+?)\s+\(\d+ms\)$/;
+  
+  // cargo test patterns
+  const cargoPass = /^test\s+(\S+)\s+\.\.\.\s+ok$/;
+  const cargoFail = /^test\s+(\S+)\s+\.\.\.\s+FAILED$/;
+  
+  // Generic pass/fail
+  const genericPass = /^\s*(PASS|pass|ok)\s+(.+)$/i;
+  const genericFail = /^\s*(FAIL|fail|FAILED)\s+(.+)$/i;
+
+  for (const line of lines) {
+    const trimmed = normalizeLogLine(line);
+    
+    let match = trimmed.match(jestPass);
+    if (match) { tests.push({ name: match[1].trim(), passed: true }); continue; }
+    
+    match = trimmed.match(jestFail);
+    if (match) { tests.push({ name: match[1].trim(), passed: false }); continue; }
+    
+    match = trimmed.match(cargoPass);
+    if (match) { tests.push({ name: match[1].trim(), passed: true }); continue; }
+    
+    match = trimmed.match(cargoFail);
+    if (match) { tests.push({ name: match[1].trim(), passed: false }); continue; }
+    
+    match = trimmed.match(genericPass);
+    if (match) { tests.push({ name: match[2].trim(), passed: true }); continue; }
+    
+    match = trimmed.match(genericFail);
+    if (match) { tests.push({ name: match[2].trim(), passed: false }); continue; }
+  }
+  
+  return tests;
+}
+
+/**
+ * Extract the actual command executed from workflow evidence.
+ * Fetches step logs from GitHub API to get real commands.
+ */
+export async function extractExecutedCommand(connector: GitHubConnector, evidence: WorkflowEvidence): Promise<string> {
+  for (const job of evidence.jobs) {
+    if (job.status !== 'completed' || job.conclusion !== 'success') continue;
+    if (!job.steps.some(step => step.status === 'completed' && step.conclusion === 'success' &&
+      /run|test|build|compile|cargo|npm|pnpm/i.test(step.name))) continue;
+    const logs = await connector.fetchJobLogs(job.jobId);
+    const commands = parseCommandsFromLogs(logs);
+    if (commands.length > 0) return commands[0];
+  }
+  throw new Error('no observed execution command');
+}
+
+/**
+ * Collect observed test records once per successful job. Missing logs are
+ * an evidence failure, not permission to substitute a step label.
+ */
+export async function extractExecutedTests(connector: GitHubConnector, evidence: WorkflowEvidence): Promise<Array<{ name: string; passed: boolean }>> {
+  const results = new Map<string, boolean>();
+  for (const job of evidence.jobs) {
+    if (job.status !== 'completed' || job.conclusion !== 'success') continue;
+    if (!job.steps.some(step => step.status === 'completed' && step.conclusion === 'success' &&
+      /test/i.test(step.name))) continue;
+    const logs = await connector.fetchJobLogs(job.jobId);
+    for (const test of parseTestResultsFromLogs(logs)) {
+      // Contradictory repeated observations must not be hidden by first-pass dedup.
+      results.set(test.name, (results.get(test.name) ?? true) && test.passed);
+    }
+  }
+  return [...results].map(([name, passed]) => ({ name, passed }));
+}
+
+/**
+ * Convert GitHub workflow evidence into a VerificationRun.
+ * Rejects runs that are skipped, cancelled, failed, or incomplete.
+ * Derives check outcomes from observed job steps.
+ * Verifies required artifacts with expected digests.
+ * Verifies verifier identity against trusted authority.
+ * Extracts execution metadata from actual evidence, not policy.
+ */
+export async function evidenceToVerificationRun(
+  connector: GitHubConnector,
+  evidence: WorkflowEvidence,
+  policy: VerificationPolicy,
+  verifierName: string,
+  verifierVersion: string,
+  verifierAuthority: string,
+): Promise<VerificationRun> {
+  if (evidence.status !== 'completed') {
+    throw new Error(`workflow not completed: status=${evidence.status}`);
+  }
+  if (evidence.conclusion !== 'success') {
+    throw new Error(
+      `workflow did not succeed: conclusion=${evidence.conclusion ?? 'null'}`,
+    );
+  }
+
+  // Every job must succeed — no skipped/cancelled/failed/NULL mandatory checks
+  // Null conclusion means incomplete — reject as incomplete mandatory check
+  if (evidence.jobs.length === 0) throw new Error('no observed workflow jobs');
+  const failedJobs = evidence.jobs.filter(
+    (j) => j.status !== 'completed' || j.conclusion !== 'success',
+  );
+  if (failedJobs.length > 0) {
+    throw new Error(
+      `mandatory jobs failed or incomplete: ${failedJobs.map((j) => `${j.jobName} (${j.conclusion ?? 'null'})`).join(', ')}`,
+    );
+  }
+
+  // Verify verifier identity against trusted authority
+  const verifierVerification = await connector.verifyVerifierIdentity(verifierName, verifierVersion, verifierAuthority);
+  if (!verifierVerification.verified) {
+    throw new Error(`verifier identity verification failed: ${verifierVerification.reason}`);
+  }
+
+  // Derive check outcomes from observed job steps
+  const checkOutcomes = deriveCheckOutcomes(evidence, policy.requiredChecks);
+  const missingChecks = policy.requiredChecks.filter(check => !checkOutcomes[check]?.passed);
+  if (missingChecks.length > 0) {
+    throw new Error(`required checks not uniquely verified: ${missingChecks.join(', ')}`);
+  }
+
+  // Verify required artifacts with expected digests from policy
+  const artifactVerification = await verifyRequiredArtifacts(connector, evidence, policy.requiredArtifacts ?? []);
+  if (!artifactVerification.verified) {
+    throw new Error(`artifact verification failed: ${artifactVerification.reason}`);
+  }
+
+  // Extract execution metadata from actual evidence, NOT from policy
+  const command = await extractExecutedCommand(connector, evidence);
+  const executedTests = await extractExecutedTests(connector, evidence);
+  const missingTests = policy.requiredTests.filter(name => !executedTests.some(test => test.name === name && test.passed));
+  if (missingTests.length > 0) throw new Error(`required tests not observed passing: ${missingTests.join(', ')}`);
+  if (policy.requiredCommands.some(required => required !== command)) {
+    throw new Error('required command not uniquely established by observed execution evidence');
+  }
+  const executionEnvironment = evidence.jobs[0]?.jobName ?? 'GitHub Actions';
+  const enabledFeatures: string[] = [];
+
+  const now = new Date().toISOString();
+  return {
+    runId: crypto.randomUUID(),
+    repository: evidence.repository,
+    candidateCommitSha: evidence.commitSha,
+    policyDigest: sha256Json(policy),
+    verifierIdentity: {
+      name: verifierName,
+      version: verifierVersion,
+      type: 'test',
+      authenticatedBy: verifierAuthority,
+    },
+    workflowIdentity: {
+      provider: 'GitHub Actions',
+      workflowName: evidence.workflowName,
+      workflowRunId: evidence.runId,
+      jobId: evidence.jobs[0]?.jobId ?? 'unknown',
+      jobName: evidence.jobs[0]?.jobName ?? 'unknown',
+    },
+    testIdentity: executedTests.map(t => t.name).join(',') || 'none',
+    command,
+    exitStatus: 0,
+    executionEnvironment,
+    enabledFeatures,
+    structuredOutcome: 'PASSED',
+    artifactDigest: artifactVerification.artifactDigest,
+    coverageLimitations: ['GitHub Actions evidence only; local execution not verified'],
+    startedAt: now,
+    completedAt: now,
+    // Include derived check outcomes in the run for receipt construction
+    derivedCheckOutcomes: checkOutcomes,
+  } as VerificationRun & { derivedCheckOutcomes: Record<string, { passed: boolean; conclusion: string | null }> };
+}
+
+/**
+ * Convert a VerificationRun into a VerificationReceipt.
+ *
+ * Check results are derived from the run's derivedCheckOutcomes (observed job step outcomes).
+ * A successful workflow never implies every required check passed. Each required check
+ * must have its own observed result from the workflow evidence.
+ *
+ * Receipt is bound to the frozen policy digest.
+ */
+export function runToReceipt(
+  run: VerificationRun & { derivedCheckOutcomes: Record<string, { passed: boolean; conclusion: string | null }> },
+  policy: VerificationPolicy,
+): VerificationReceipt {
+  const now = new Date().toISOString();
+  const checkResults: Record<string, { passed: boolean; reason?: string }> = {};
+
+  // Use derived check outcomes from the run, not external parameter
+  const checkOutcomes = run.derivedCheckOutcomes;
+
+  for (const check of policy.requiredChecks) {
+    const observed = checkOutcomes[check];
+    if (!observed) {
+      checkResults[check] = {
+        passed: false,
+        reason: `check not observed in workflow evidence: ${check}`,
+      };
+    } else if (!observed.passed) {
+      checkResults[check] = {
+        passed: false,
+        reason: `check failed: ${check} (conclusion=${observed.conclusion})`,
+      };
+    } else {
+      checkResults[check] = { passed: true };
+    }
+  }
+
+  const allChecksPassed = Object.values(checkResults).every((c) => c.passed);
+
+  // Verify receipt binds to frozen policy digest
+  const expectedPolicyDigest = sha256Json(policy);
+  if (run.policyDigest !== expectedPolicyDigest) {
+    throw new Error('run policyDigest does not match frozen policy');
+  }
+
+  return {
+    receiptId: crypto.randomUUID(),
+    runId: run.runId,
+    repository: run.repository,
+    candidateCommitSha: run.candidateCommitSha,
+    policyDigest: run.policyDigest,
+    toolchainIdentity: run.verifierIdentity,
+    policy,
+    outcome: allChecksPassed ? 'PASSED' : 'FAILED',
+    checkResults,
+    command: run.command,
+    exitStatus: run.exitStatus,
+    executionEnvironment: run.executionEnvironment,
+    enabledFeatures: run.enabledFeatures,
+    artifactDigest: run.artifactDigest,
+    coverageLimitations: run.coverageLimitations,
+    executedAt: now,
+    executedBy: run.verifierIdentity.authenticatedBy,
+    sealed: true,
+    receiptDigest: '',
+  };
+}
