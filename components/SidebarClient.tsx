@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import Image from "next/image";
 import { useLocale, useTranslations } from "next-intl";
-import { Plus, Zap } from "lucide-react";
+import { Plus, Sparkles, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useUser } from "@clerk/nextjs";
 import { useSubscriptionStore } from "@/lib/store/subscription-store";
@@ -91,6 +91,15 @@ const SidebarClient = ({ onNavigate, initialConversations }: SidebarClientProps)
             <Plus className="h-4 w-4 text-primary" aria-hidden="true" />
             {creatingNew ? "Starting…" : "New chat"}
           </Button>
+          <Link
+            href={localHref("/weaver/genesis")}
+            prefetch={false}
+            onClick={onNavigate}
+            className="flex min-h-9 items-center gap-3 rounded-lg px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+          >
+            <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+            Weaver
+          </Link>
           {routes.filter(route => route.label !== "Conversation").map(route => {
             const href = localHref(route.href);
             const active = pathname === href;
