@@ -1,3 +1,4 @@
+import { styleGuidance, type Style } from '@/lib/ucol/routing/weaverStyle';
 import { z } from "zod";
 import { waitUntil } from "@vercel/functions";
 import { budgetKillSwitch } from "@/lib/budget/redisKillSwitch";
@@ -94,6 +95,7 @@ export type ConversationRequest = z.infer<typeof ConversationRequestSchema>;
 
 
 export type ConversationEngineOptions = {
+  responseStyle?: Style;
   /** Request deadline/disconnect, propagated to inference and response streams. */
   signal?: AbortSignal;
   /**
@@ -506,7 +508,7 @@ export async function generateConversationReply(
               agentContext,
               registry,
               NIM_MODEL_CODE,
-              getSystemInstruction(capabilityManifest),
+              getSystemInstruction(capabilityManifest) + styleGuidance(options.responseStyle),
             );
           } else {
             // Gemini Vertex fallback (multimodal or NIM-unconfigured) —
@@ -516,7 +518,7 @@ export async function generateConversationReply(
               agentContext,
               registry,
               AGENTIC_MODEL,
-              getSystemInstruction(capabilityManifest),
+              getSystemInstruction(capabilityManifest) + styleGuidance(options.responseStyle),
             );
           }
           const isSuccess = reactResult.status === 'success';
@@ -807,7 +809,7 @@ export async function generateConversationReply(
   });
 
   const allocation = ContextTokenManager.assembleContext(
-    getSystemInstruction(capabilityManifest),
+    getSystemInstruction(capabilityManifest) + styleGuidance(options.responseStyle),
     preparedContext.sections,
     {
       modelId: actualModelId,
@@ -816,7 +818,7 @@ export async function generateConversationReply(
     }
   );
 
-  let baseSystemInstruction = getSystemInstruction(capabilityManifest);
+  let baseSystemInstruction = getSystemInstruction(capabilityManifest) + styleGuidance(options.responseStyle);
 
   // Append extracted PDF text to the system instruction if available
   // Empty text indicates a scanned/image-only PDF (no text layer)
