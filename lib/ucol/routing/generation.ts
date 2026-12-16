@@ -10,6 +10,10 @@ export function suggestFormat(text: string): Format | null {
   const command = prompt.match(/^\/(image|meme|gif|video|music|code)\b/);
   if (command) return command[1] as Format;
   if (!/^(?:(?:hey )?weaver[, ]+)?(?:(?:can|could|would|will) you |i(?: want| need|'d like) (?:you to )?|let's )?(?:please )?(?:make|create|generate|design|draw|paint|illustrate|build|write|compose|turn|animate|produce|render|give me|send me|i want|i need)\b/.test(prompt)) return null;
+  // Prefer the requested output over a source noun in "turn X into Y".
+  const reaction = prompt.match(/\b(?:into|as) (?:an? )?(?:animated |reaction |video )?(gifs?|memes?)\b/);
+  if (reaction) return reaction[1].startsWith('gif') ? 'gif' : 'meme';
+  if (/\bvideo memes?\b/.test(prompt)) return 'meme';
   const match = prompt.match(/\b(gifs?|memes?|videos?|clips?|animations?|songs?|music|tracks?|beats?|soundtracks?|jingles?|code|apps?|websites?|landing page|dashboard|images?|photos?|posters?|flyers?|illustrations?|logos?|pictures?|invitations?)\b/);
   if (!match) return /^(draw|paint|illustrate) /.test(prompt) ? 'image' : null;
   const noun = match[1];
