@@ -1,0 +1,46 @@
+import { NextResponse } from 'next/server';
+import { requireAuth, AuthenticationError, getClientIP } from '@/lib/security/apiAuth';
+import { limitApiEndpoint } from '@/lib/security/rateLimit';
+import { PlanAuthorizationError, requirePlan } from '@/lib/security/requirePlan';
+import { findOwnedWeaverThread } from '@/lib/conversations/weaver';
+import { generationRequest } from '@/lib/ucol/routing/generation';
+import { dispatchGeneration } from '@/lib/ucol/routing/dispatchGeneration';
+import { POST as sendChat } from '@/app/api/chat/route';
+import { POST as analyzeUpload } from '@/app/api/analyze-upload/route';
+import { POST as signUpload } from '@/app/api/storage/sign/route';
+import { POST as decide } from '@/app/api/approval/resume/route';
+
+export const maxDuration = 300;
+
+export async function POST(request: Request, { params }: { params: Promise<{ operation: string }> }) {
+  const { operation } = await params;
+  const failure = (status: number, message: string) => NextResponse.json({ message }, { status });
+  try {
+    const { userId } = await requireAuth();
+    if (!['sign', 'chat', 'attach', 'generate', 'approval'].includes(operation)) return failure(404, 'Unknown operation');
+    const rate = await limitApiEndpoint('weaver:' + userId, getClientIP(request), 'query');
+    if (!rate.success) return failure(429, 'Too many requests');
+    await requirePlan(userId);
+    if (operation === 'sign') return await signUpload(request);
+    if (operation === 'approval') return await decide(request);
+    const body = await request.clone().json().catch(() => null);
+    if (typeof body?.conversationId !== 'string' || !body.conversationId) {
+      return failure(400, 'Conversation required');
+    }
+    const thread = await findOwnedWeaverThread(userId, body.conversationId);
+    if (!thread) return failure(404, 'Conversation unavailable');
+    if (operation === 'generate') {
+      const parsed = generationRequest.safeParse(body);
+      if (!parsed.success) return failure(400, 'Review the generation settings and confirm');
+      return await dispatchGeneration(request, thread.id, parsed.data.task);
+    }
+    if (operation === 'attach' && !body.fileData && !body.fileDataList) return failure(400, 'File required');
+    if (operation === 'chat' && (body.fileData || body.fileDataList)) return failure(400, 'Use attachment analysis');
+    return await (operation === 'chat' ? sendChat(request) : analyzeUpload(request));
+  } catch (error) {
+    if (error instanceof AuthenticationError) return failure(401, 'Sign in to continue');
+    if (error instanceof PlanAuthorizationError) return NextResponse.json({ message: 'Weaver Premium required' },
+      { status: 403, headers: { 'X-Weaver-Access': 'premium-required' } });
+    return failure(503, 'Weaver is unavailable. Try again later.');
+  }
+}

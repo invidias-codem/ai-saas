@@ -11,6 +11,8 @@ import type { SelectedFile } from "@/components/chat/useFileUpload";
 import { getChatImageMimeType } from "@/lib/utils/chatImage";
 
 interface ComposerProps {
+  create?: () => void;
+  archivalEnabled?: boolean;
   workspaceId: string | null;
   userInput: string;
   loading: boolean;
@@ -37,6 +39,8 @@ interface ComposerProps {
  * all state and handlers arrive as props from `useChatStream`/`useFileUpload`.
  */
 export function Composer({
+  create,
+  archivalEnabled = true,
   workspaceId,
   userInput,
   loading,
@@ -90,6 +94,9 @@ export function Composer({
       onDragOver={handleDragOver}
     >
       <div className="max-w-3xl mx-auto relative">
+        {create && <button type="button" className="weaver-create" disabled={loading} onClick={create}>
+          + Create media or code
+        </button>}
         {/* File Preview Pill + expandable rich preview */}
         <FileAttachmentPanel
           selectedFiles={selectedFiles}
@@ -103,13 +110,13 @@ export function Composer({
         {/* Input Container */}
         <div className="relative flex items-end gap-1.5 rounded-2xl border border-input bg-card p-2 shadow-sm focus-within:border-ring sm:gap-2">
           {/* Left: attachment group (hidden on mobile, shown on desktop) */}
-          <div className="hidden sm:block">
+          {archivalEnabled && <div className="hidden sm:block">
             <NeuralArchivalUploader
               workspaceId={workspaceId}
               docs={uploadedDocs}
               setDocs={setUploadedDocs}
             />
-          </div>
+          </div>}
 
           <div className="relative shrink-0">
             <input

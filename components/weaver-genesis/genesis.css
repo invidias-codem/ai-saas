@@ -387,3 +387,28 @@
 .weaver-genesis .pulse canvas { max-width: none; }
 .weaver-genesis .entry button:first-child { min-width: 0; }
 .weaver-genesis button:disabled { cursor: not-allowed; }
+
+/* A discovery invitation never covers the free controls. */
+.weaver-genesis .evolve { display: flex; gap: 18px; margin-top: 14px; align-items: center; }
+.weaver-genesis .evolve button:first-child { color: var(--warm); overflow-wrap: anywhere; }
+.weaver-genesis .evolve button:last-child { white-space: nowrap; }
+.weaver-genesis .genesis-sheet { width: min(540px, 96%); max-height: 89dvh; }
+.weaver-genesis .begin { margin: 18px 0 22px; width: 100%; }
+.weaver-genesis .weaver-recents { max-height: 34dvh; overflow: auto; overscroll-behavior: contain; }
+.weaver-genesis .weaver-recents a { justify-content: flex-start; overflow-wrap: anywhere; }
+.weaver-genesis .weaver-recents a:hover { color: var(--warm); }
+.weaver-genesis .genesis-sheet select { color-scheme: dark; background-color: #24212b; }
+.weaver-genesis .genesis-sheet .link { margin-top: 12px; }
+.weaver-genesis .genesis-sheet svg { color: var(--warm); }
+.weaver-genesis .genesis-sheet .primary svg { color: inherit; }
+@media (max-width: 800px) {
+  .weaver-genesis .hero:has(.evolve) .pulse { width: min(29svh, 68vw, 330px); }
+  .weaver-genesis .genesis-sheet {
+    width: 100%; max-width: none; margin: auto 0 0;
+    border-radius: 28px 28px 0 0; padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .weaver-genesis .genesis-sheet[open] { animation: weaver-sheet-in .24s ease-out; }
+}
+@keyframes weaver-sheet-in { from { opacity: 0; transform: translateY(28px); } }

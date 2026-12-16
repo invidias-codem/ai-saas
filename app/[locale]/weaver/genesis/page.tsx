@@ -1,6 +1,7 @@
 import { auth } from '@clerk/nextjs/server';
 import type { Metadata, Viewport } from 'next';
 import { redirect } from 'next/navigation';
+import { weaverAccess } from '@/lib/conversations/weaver';
 import { Genesis } from '@/components/weaver-genesis/Genesis';
 import '@/components/weaver-genesis/genesis.css';
 
@@ -16,7 +17,8 @@ export default async function WeaverGenesisPage({
 }: {
   params: Promise<{ locale: string }>;
 }) {
-  const [{ locale }, { userId }] = await Promise.all([params, auth()]);
+  const [{ locale }, { userId, orgId }] = await Promise.all([params, auth()]);
   if (!userId) redirect('/' + locale + '/sign-in');
-  return <Genesis dashboardHref={'/' + locale + '/dashboard'} />;
+  const access = await weaverAccess(userId);
+  return <Genesis locale={locale} owner={userId} organization={orgId ?? null} access={access} />;
 }

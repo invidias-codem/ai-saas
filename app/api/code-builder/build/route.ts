@@ -9,6 +9,7 @@
 // (execution identity) is captured from the dispatch RunHandle. A retry/replay
 // upserts the same buildId — never a second logical build.
 
+import { requirePlan, PlanAuthorizationError } from '@/lib/security/requirePlan';
 import { requireAuth, handleAuthError } from '@/lib/security/apiAuth';
 import { z } from 'zod';
 import { dispatchCodeBuilderToTrigger } from '@/lib/trigger/dispatch';
@@ -39,6 +40,7 @@ export async function POST(req: Request) {
     }
 
     const { prompt, mode = 'full' } = parsed.data;
+    if (mode !== 'fast') await requirePlan(user.userId);
 
     // Deterministic build identity, created here (not in the task) so retries
     // of the durable run never mint a second logical build.
@@ -71,6 +73,9 @@ export async function POST(req: Request) {
 
     return Response.json({ buildId, runId, mode });
   } catch (error: any) {
+    if (error instanceof PlanAuthorizationError) {
+      return Response.json({ error: 'Full Code Builder requires Premium' }, { status: 403 });
+    }
     const authResponse = handleAuthError(error);
     if (authResponse) return authResponse;
     console.error('[UCOL:Build] dispatch error:', error);
