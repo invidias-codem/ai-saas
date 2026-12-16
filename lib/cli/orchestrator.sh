@@ -343,7 +343,7 @@ lattice_compact() {
 
   local repo_root
   repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-  if ! LATTICE_COMPACTING=1 pnpm --dir "$repo_root" exec tsx "$repo_root/lib/context/handoff/compactionCli.ts" "$ctx_file" "$summary_file"; then
+  if ! LATTICE_COMPACTING=1 pnpm --dir "$repo_root" exec node --import tsx "$repo_root/lib/context/handoff/compactionCli.ts" "$ctx_file" "$summary_file"; then
     warn "lattice_compact: SHS checkpoint/handoff failed"
     return 1
   fi

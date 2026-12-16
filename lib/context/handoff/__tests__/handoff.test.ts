@@ -243,7 +243,7 @@ describe('SHS-0 Session Handoff', () => {
     await fs.writeFile(join(deadContender, 'active'), 'dead', { mode: 0o600 });
     const script = `
       (async () => {
-        const imported = await import('./lib/context/handoff/seedStore');
+        const imported = await import('./lib/context/handoff/seedStore.ts');
         const { readCheckpoint, writeCheckpoint } = imported.default ?? imported;
         const cp = await readCheckpoint(process.env.SESSION_ID, { userId: 'local', workspaceId: 'test-workspace' });
         if (!cp) throw new Error('missing checkpoint');
@@ -261,7 +261,7 @@ describe('SHS-0 Session Handoff', () => {
     `;
     const run = async (objective: string) => {
       try {
-        await promisify(execFile)('pnpm', ['exec', 'tsx', '-e', script], {
+        await promisify(execFile)(process.execPath, ['--import', 'tsx', '-e', script], {
           cwd: process.cwd(),
           env: { ...process.env, LATTICE_HANDOFF_DIR: testRoot, SESSION_ID: sessionId, OBJECTIVE: objective },
           timeout: 30_000,
