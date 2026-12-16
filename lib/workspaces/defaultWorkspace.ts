@@ -9,6 +9,27 @@ import { attachOperatingProfiles } from '@/lib/workspaces/query';
 export async function getDefaultWorkspace(userId: string) {
   const { supabaseAdmin } = await import('@/lib/supabaseClient');
   if (!supabaseAdmin) {
+    // Log only categorical evidence from the actual dashboard server runtime.
+    // Never log keys, URL values, user identifiers, or provider response bodies.
+    const { resolveSupabaseBackendCredential } = await import('@/lib/supabaseBackendCredential');
+    const input = {
+      SUPABASE_SECRET_KEY: process.env.SUPABASE_SECRET_KEY,
+      SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+    };
+    const modern = input.SUPABASE_SECRET_KEY;
+    const source = resolveSupabaseBackendCredential(input)?.source ?? null;
+    console.error('[dashboard-db-config]', {
+      url_present: Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL),
+      modern_present: modern !== undefined,
+      modern_nonempty: Boolean(modern),
+      modern_format_valid: typeof modern === 'string' && /^sb_secret_[A-Za-z0-9_-]+$/.test(modern),
+      modern_matches_public: Boolean(modern && modern === input.NEXT_PUBLIC_SUPABASE_ANON_KEY),
+      legacy_present: Boolean(input.SUPABASE_SERVICE_ROLE_KEY),
+      browser_guard_active: typeof window !== 'undefined',
+      credential_source: source,
+      admin_client_initialized: false,
+    });
     throw new Error('Database configuration missing');
   }
 
