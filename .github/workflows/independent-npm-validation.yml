@@ -5,12 +5,14 @@ on:
     paths:
       - 'functions/**'
       - 'remote/**'
+      - 'lib/security/urlValidator.ts'
       - '.github/workflows/independent-npm-validation.yml'
   push:
     branches: [main]
     paths:
       - 'functions/**'
       - 'remote/**'
+      - 'lib/security/urlValidator.ts'
       - '.github/workflows/independent-npm-validation.yml'
 
 permissions:
@@ -63,9 +65,37 @@ jobs:
           assert.ok(version[0] > minimum[0] || (version[0] === minimum[0] && (version[1] > minimum[1] || (version[1] === minimum[1] && version[2] >= minimum[2]))));
           console.log(name, installed, 'passes locked version floor');
           NODE
+      - name: Run Firebase predeploy lint
+        if: matrix.check == 'build'
+        run: npm run lint
       - name: Functions TypeScript build
         if: matrix.check == 'build'
         run: npm run build
+      - name: Check Firebase entry point and Snowflake SDK offline
+        if: matrix.check == 'build'
+        env:
+          GCLOUD_PROJECT: demo-functions-check
+          GCP_PROJECT: demo-functions-check
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const net = require('node:net');
+          net.Socket.prototype.connect = () => assert.fail('Unexpected connection during startup');
+          const entry = require('.');
+          for (const key of ['handleSlackCommand', 'handleZapierWebhook', 'captureConversationMemory']) {
+            assert.equal(typeof entry[key], 'function', key);
+          }
+          // Keep the optional verifier out of the deployed startup path.
+          assert.equal(require.cache[require.resolve('snowflake-sdk')], undefined);
+          assert.equal(require.cache[require.resolve('./lib/orchestrator')], undefined);
+          // Load the optional verifier separately. Construct its real SDK connection
+          // with synthetic settings, without invoking a handler or opening a session.
+          for (const key of ['ACCOUNT', 'USERNAME', 'PASSWORD', 'WAREHOUSE', 'DATABASE', 'ROLE', 'SCHEMA']) {
+            process.env['SNOWFLAKE_' + key] = 'fixture';
+          }
+          assert.equal(typeof require('./lib/orchestrator').verifyReasoning, 'function');
+          assert.ok(require.cache[require.resolve('snowflake-sdk')]);
+          NODE
       - name: Verify deployment-local webhook validator parity and behavior
         if: matrix.check == 'build'
         run: |

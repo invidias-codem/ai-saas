@@ -27,7 +27,7 @@ export const captureConversationMemory = functions.https.onRequest(
       // SECURITY: never trust caller-supplied userId from the body. Any attacker
       // can forge a request and write memory into another user's account.
       // Derive the uid exclusively from a verified Firebase ID token.
-      const authHeader = req.headers.authorization || '';
+      const authHeader = req.headers.authorization || "";
       const match = authHeader.match(/^Bearer (.+)$/);
       if (!match) {
         res.status(401).json({ error: "Missing or invalid authorization header" });
@@ -38,7 +38,7 @@ export const captureConversationMemory = functions.https.onRequest(
       try {
         decoded = await admin.auth().verifyIdToken(idToken);
       } catch (authErr) {
-        console.error('[conversationCapture] Token verification failed:', authErr);
+        console.error("[conversationCapture] Token verification failed:", authErr);
         res.status(401).json({ error: "Invalid or expired token" });
         return;
       }
