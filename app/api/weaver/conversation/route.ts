@@ -5,6 +5,8 @@ import { requireAuth, AuthenticationError, getClientIP } from '@/lib/security/ap
 import { limitApiEndpoint } from '@/lib/security/rateLimit';
 import { requireCreationPlan, PlanAuthorizationError } from '@/lib/security/creationPlan';
 import { findOwnedWeaverThread, touchNote } from '@/lib/conversations/weaver';
+import { adaptiveRequest } from '@/lib/ucol/routing/adaptiveGeneration';
+import { adaptiveEnabled } from '@/lib/ucol/routing/generationPolicy';
 import { generationRequest } from '@/lib/ucol/routing/generation';
 import { dispatchGeneration } from '@/lib/ucol/routing/dispatchGeneration';
 import { POST as sendChat } from '@/app/api/chat/route';
@@ -32,6 +34,16 @@ export async function POST(request: Request) {
     const thread = await findOwnedWeaverThread(userId, body.conversationId);
     if (!thread) return failure(404, 'Conversation unavailable');
     if (operation === 'generate') {
+      if (adaptiveEnabled() && body.task?.format !== 'code') {
+        const parsed = adaptiveRequest.safeParse(body);
+        if (!parsed.success || parsed.data.conversationId !== thread.id) {
+          return failure(400, 'Review the current generation settings and confirm');
+        }
+        const { executeAdaptive } = await import('@/lib/ucol/routing/executeAdaptive');
+        const result = await executeAdaptive(request, userId, parsed.data);
+        if (result.ok) waitUntil(touchNote(userId, thread, parsed.data.task.prompt));
+        return result;
+      }
       const parsed = generationRequest.safeParse(body);
       if (!parsed.success) return failure(400, 'Review the generation settings and confirm');
       const result = await dispatchGeneration(request, thread.id, parsed.data.task);

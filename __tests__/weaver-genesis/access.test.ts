@@ -1,3 +1,5 @@
+import { executeAdaptive } from '@/lib/ucol/routing/executeAdaptive';
+import { planGeneration } from '@/lib/ucol/routing/adaptiveGeneration';
 import { POST } from '@/app/api/weaver/conversation/route';
 import { GET as start } from '@/app/[locale]/(dashboard)/(routes)/conversation/new/route';
 import { weaverAccess } from '@/lib/conversations/weaver';
@@ -10,6 +12,7 @@ import { POST as music } from '@/app/api/music/route';
 import { POST as chat } from '@/app/api/chat/route';
 import { GET as code } from '@/app/api/code-builder/stream/route';
 
+jest.mock('@/lib/ucol/routing/executeAdaptive', () => ({ executeAdaptive: jest.fn() }));
 jest.mock('@/lib/credits', () => ({ hasUnlimitedUsageAccess: jest.fn() }));
 jest.mock('@/lib/supabaseClient', () => ({ supabaseAdmin: { from: jest.fn() } }));
 jest.mock('@/lib/security/apiAuth', () => ({
@@ -55,7 +58,7 @@ function owned() {
 const originalEnv = process.env;
 afterEach(() => { process.env = originalEnv; });
 beforeEach(() => {
-  process.env = { ...originalEnv, STRIPE_EXPERT_PRICE_ID: '' };
+  process.env = { ...originalEnv, STRIPE_EXPERT_PRICE_ID: '', WEAVER_ADAPTIVE_GENERATION: 'false' };
   jest.resetAllMocks();
   (requireAuth as jest.Mock).mockResolvedValue({ userId: 'owner' });
   plan.mockResolvedValue(true);
@@ -218,4 +221,27 @@ test('a first prompt labels only the owned note, respecting a concurrent rename'
   expect(record.eq).toHaveBeenCalledWith('title', 'New note');
   expect(record.eq).toHaveBeenCalledWith('user_id', 'owner');
   expect(record.eq).toHaveBeenCalledWith('id', id);
+});
+
+test('adaptive media requires premium, ownership, a quote and explicit confirmation', async () => {
+  process.env.WEAVER_ADAPTIVE_GENERATION = 'true';
+  const task = { format: 'music', duration: '30', prompt: 'piano' } as const;
+  const quote = planGeneration(task, { creditsPerDollar: 100, included: true }).quote;
+  const body = { confirmed: true, requestId: id, task, quote };
+  plan.mockResolvedValueOnce(false);
+  expect((await request('generate', body)).status).toBe(403);
+  from.mockReturnValueOnce(query(null));
+  expect((await request('generate', body)).status).toBe(404);
+  owned();
+  expect((await request('generate', { task, confirmed: true })).status).toBe(400);
+  owned();
+  expect((await request('generate', { ...body, confirmed: false })).status).toBe(400);
+  expect(executeAdaptive).not.toHaveBeenCalled();
+  owned();
+  (executeAdaptive as jest.Mock).mockResolvedValue(new Response('accepted'));
+  expect((await request('generate', body)).status).toBe(200);
+  expect(executeAdaptive).toHaveBeenCalledTimes(1);
+  expect(executeAdaptive).toHaveBeenCalledWith(expect.any(Request), 'owner', { conversationId: id, ...body });
+  expect(music).not.toHaveBeenCalled();
+  expect(chat).not.toHaveBeenCalled();
 });

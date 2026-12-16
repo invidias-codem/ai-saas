@@ -1,3 +1,4 @@
+import type { MediaEnvelope } from '@/lib/media/envelope';
 import { POST as image } from '@/app/api/image/route';
 import { POST as music } from '@/app/api/music/route';
 import { POST as video } from '@/app/api/video/route';
@@ -36,14 +37,19 @@ export async function dispatchGeneration(request: Request, conversationId: strin
 
   const summary = route.target === 'image' ? 'Generated your image selection.' :
     route.target === 'music' ? 'Submitted your music request.' : 'Submitted your video request.';
+  return saveGeneration(conversationId, task.prompt, media, summary);
+}
+
+export async function saveGeneration(conversationId: string, prompt: string, media: MediaEnvelope,
+  summary: string, details?: { format: string; route: string; micros: number; credits: number }) {
   let saved = false;
   try {
     if (supabaseAdmin) {
       const now = Date.now();
       const { error } = await supabaseAdmin.from('messages').insert([
-        { conversation_id: conversationId, role: 'user', content: task.prompt, created_at: new Date(now).toISOString() },
+        { conversation_id: conversationId, role: 'user', content: prompt, created_at: new Date(now).toISOString() },
         { conversation_id: conversationId, role: 'bot', content: summary, created_at: new Date(now + 1).toISOString(),
-          metadata: { weaverMedia: media } },
+          metadata: { weaverMedia: media, ...(details ? { generation: details } : {}) } },
       ]);
       saved = !error;
     }
