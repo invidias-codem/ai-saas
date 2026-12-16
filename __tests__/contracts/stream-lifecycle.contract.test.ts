@@ -174,6 +174,7 @@ describe('fallback router — first-chunk gate', () => {
       executeWithFallback({
         primary: { providerId: 'doa', modelId: 'doa-model', provider: deadOnArrival },
         messages: [],
+        handoff: { sessionId: 'stream-test', userId: 'test', workspaceId: 'test', objective: 'test', pendingTask: 'test' },
         enableMiniMax: false,
       })
     ).rejects.toThrow(/exhausted|died before first token/);

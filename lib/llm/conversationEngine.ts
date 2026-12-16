@@ -1071,6 +1071,8 @@ export async function generateConversationReply(
   };
   try {
     const { executeWithFallback } = await import('@/lib/llm/routing/fallbackRouter');
+    const handoffSessionId = [conversationId, options.requestId]
+      .find(id => id && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(id)) ?? crypto.randomUUID();
     const fallbackResult = await executeWithFallback({
       primary: {
         providerId: providerResolution.providerId,
@@ -1083,6 +1085,13 @@ export async function generateConversationReply(
       enableMiniMax: true,
       signal: options.signal,
       requestId: options.requestId,
+      handoff: {
+        sessionId: handoffSessionId,
+        userId,
+        workspaceId: workspaceId ?? 'unscoped',
+        objective: userQuery,
+        pendingTask: sanitizedQuery || userQuery || 'Continue conversation',
+      },
     });
 
     streamResult = fallbackResult;
