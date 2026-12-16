@@ -5,9 +5,32 @@ It also delivered expiring provider URLs and polled with a different Replicate
 token. The repair retains download controls, saves validated MP4s privately,
 and serves both preview and download from authenticated application routes.
 
+## Preflight
+
+Version `20261014000000` belongs to `vdi_remediation_operations`. Older checkouts
+also used that version for video. Preserve the VDI ledger entry. Check the
+video version and actual objects together before applying anything.
+
+```sql
+select version, name from supabase_migrations.schema_migrations
+where version in ('20261014000000', '20261216110925') or name = 'video_artifacts';
+
+select to_regclass('public.video_generation_jobs') as video_jobs;
+select id, public, file_size_limit, allowed_mime_types
+from storage.buckets where id = 'video-artifacts';
+```
+
+If video is already installed under another version or only some objects
+exist, reconcile that environment before replaying DDL. A healthy installation
+has the video ledger entry, an owner-scoped table and a private MP4-only bucket
+with a 52,428,800 byte limit. Check recovery reads to `video_generation_jobs`
+for HTTP 200 after rollout. A 404 with PGRST205 during reservation happens
+before credit deduction and provider submission. The generic `generation_jobs`
+table lacks the operation key and persistence lease.
+
 ## Activation order
 
-1. Apply **only** `supabase/migrations/20261014000000_video_artifacts.sql` to the
+1. Apply **only** `supabase/migrations/20261216110925_video_artifacts.sql` to the
    target database, using the established targeted migration/ledger process.
    Do not use a broad `supabase db push` against the existing migration drift.
    Verify `video_generation_jobs` has owner RLS and `video-artifacts` is private.
