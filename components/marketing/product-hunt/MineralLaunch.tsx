@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useTheme } from '@/hooks/use-theme';
 import Image from 'next/image';
+import { WeaverDiscovery } from './WeaverDiscovery';
 
 const steps = ['Describe', 'Plan', 'Inspect'] as const;
 type Step = (typeof steps)[number];
@@ -78,7 +79,7 @@ function ExamplePreview({ step, setStep }: {
   </div>;
 }
 
-export function MineralLaunch() {
+export function MineralLaunch({ homeExperience = false }: { homeExperience?: boolean } = {}) {
   const { isDark, toggleTheme, resolvedTheme } = useTheme();
   const [step, setStep] = useState<Step>('Describe');
 
@@ -86,7 +87,7 @@ export function MineralLaunch() {
     <a href="#main" className="lm-skip">Skip to content</a>
     <header className="lm-nav-wrap"><nav className="lm-container lm-nav" aria-label="Launch navigation">
       <Link href="/" className="lm-logo"><LatticeMark /><span>Lattice OS</span></Link>
-      <div className="lm-links"><a href="#workflow">Workflow</a><a href="#why">Why Lattice</a><a href="#availability">Availability</a></div>
+      <div className="lm-links">{homeExperience && <a href="#weaver-discovery">Weaver</a>}<a href="#workflow">Workflow</a><a href="#why">Why Lattice</a><a href="#availability">Availability</a></div>
       <div className="lm-actions">
         <button className="lm-theme" onClick={toggleTheme} type="button"
           aria-pressed={isDark}
@@ -99,6 +100,11 @@ export function MineralLaunch() {
     <main id="main">
       <section className="lm-container lm-hero" aria-labelledby="hero-title">
         <div className="lm-hero-copy">
+          {homeExperience ? <><span className="lm-eyebrow">MEET WEAVER / GENESIS</span>
+          <h1 id="hero-title">Intelligence. <em>Uniquely yours.</em></h1>
+          <p>Meet your personal expression of Weaver. Discover its pulse, make it your own, and explore the sovereign workspace when you are ready to work.</p>
+          <div className="lm-hero-actions"><a className="lm-button lm-button-primary" href="#weaver-discovery">Discover Weaver <span aria-hidden="true">↓</span></a><Link className="lm-button lm-button-secondary" href={builder}>Explore Code Builder <span aria-hidden="true">↗</span></Link><Link className="lm-button lm-button-secondary" href="/dashboard">Open workspace <span aria-hidden="true">↗</span></Link></div>
+          <p className="lm-availability-mini">Free local personalization · No model calls for discovery · Vision and voice not active</p></> : <>
           <span className="lm-eyebrow">AI WORKSPACE FOR BUILDERS / PRODUCT PREVIEW</span>
           <h1 id="hero-title">Make something <em>real</em> from a single idea.</h1>
           <p>Tell Lattice what you want to make. Plan, generate, and inspect a software project with an AI workspace built for longer work.</p>
@@ -106,9 +112,9 @@ export function MineralLaunch() {
             <Link className="lm-button lm-button-primary" href={builder}>Try Code Builder <span aria-hidden="true">↗</span></Link>
             <a className="lm-button lm-button-secondary" href="#workflow">Explore the workflow <span aria-hidden="true">↓</span></a>
           </div>
-          <p className="lm-availability-mini">✓ Code Builder &nbsp; ✓ AI workspaces &nbsp; · Protected publishing still in testing</p>
+          <p className="lm-availability-mini">✓ Code Builder &nbsp; ✓ AI workspaces &nbsp; · Protected publishing still in testing</p></>}
         </div>
-        <div className="lm-visual" aria-label="Illustrative software design and lattice structure">
+        {homeExperience ? <WeaverDiscovery /> : <div className="lm-visual" aria-label="Illustrative software design and lattice structure">
           <svg className="lm-network" viewBox="0 0 450 420" aria-hidden="true">
             <g fill="none" stroke="currentColor" strokeWidth="1.4" opacity=".55">
               <path d="M44 142 148 76 262 130 367 65 410 206 301 318 163 280 44 142"/>
@@ -127,7 +133,7 @@ export function MineralLaunch() {
             </section>
           </div>
           <span className="lm-visual-caption">Illustrative product concept, not a live build</span>
-        </div>
+        </div>}
       </section>
 
       <section id="workflow" className="lm-workflow-section">
