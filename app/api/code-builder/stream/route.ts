@@ -5,7 +5,7 @@
 // DEV BYPASS: Set DEV_BYPASS_TOKEN in .env.local and pass ?dev_token=<value>
 // to skip Clerk auth for local testing. Never set this in production.
 
-import { requirePlan, PlanAuthorizationError } from '@/lib/security/requirePlan';
+import { requireCreationPlan, PlanAuthorizationError } from '@/lib/security/creationPlan';
 import { requireAuth, handleAuthError, getClientIP } from '@/lib/security/apiAuth';
 import { limitApiEndpoint } from '@/lib/security/rateLimit';
 import { ContextRouter } from '@/lib/ucol/contextRouter';
@@ -91,7 +91,7 @@ export async function GET(req: Request) {
         // ?mode=fast  → single-pass (no Gemini review loop) — faster, good for iteration
         // ?mode=full  → full debate loop (default) — higher quality
         const fast = mode === 'fast';
-        if (mode !== 'fast') await requirePlan(user.userId);
+        if (mode !== 'fast') await requireCreationPlan(user.userId);
 
         // 4. Build SSE stream
         const encoder = new TextEncoder();

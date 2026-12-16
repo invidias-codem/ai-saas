@@ -1,11 +1,11 @@
 import { supabaseAdmin } from '@/lib/supabaseClient';
-import { requirePlan, PlanAuthorizationError } from '@/lib/security/requirePlan';
+import { requireCreationPlan, PlanAuthorizationError } from '@/lib/security/creationPlan';
 import { conversationAccessFilter } from '@/lib/conversations/routing';
 import type { Access } from '@/components/weaver-genesis/Continuity';
 
 export async function weaverAccess(userId: string): Promise<Access> {
   try {
-    await requirePlan(userId);
+    await requireCreationPlan(userId);
     if (!supabaseAdmin) return { kind: 'unavailable' };
     // Only metadata for the picker. Do not load transcripts into Discover.
     const [spaces, recent] = await Promise.all([
@@ -27,7 +27,7 @@ export async function weaverAccess(userId: string): Promise<Access> {
   }
 }
 
-// Call only after requirePlan, including for bookmarked URLs.
+// Call only after requireCreationPlan, including for bookmarked URLs.
 export async function findOwnedWeaverThread(userId: string, id: string) {
   const filter = conversationAccessFilter(id, userId);
   if (!filter || !id) return null;

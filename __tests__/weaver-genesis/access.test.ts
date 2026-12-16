@@ -52,7 +52,10 @@ function owned() {
   return { thread, workspace };
 }
 
+const originalEnv = process.env;
+afterEach(() => { process.env = originalEnv; });
 beforeEach(() => {
+  process.env = { ...originalEnv, STRIPE_EXPERT_PRICE_ID: '' };
   jest.resetAllMocks();
   (requireAuth as jest.Mock).mockResolvedValue({ userId: 'owner' });
   plan.mockResolvedValue(true);

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireAuth, AuthenticationError, getClientIP } from '@/lib/security/apiAuth';
 import { limitApiEndpoint } from '@/lib/security/rateLimit';
-import { PlanAuthorizationError, requirePlan } from '@/lib/security/requirePlan';
+import { requireCreationPlan, PlanAuthorizationError } from '@/lib/security/creationPlan';
 import { findOwnedWeaverThread } from '@/lib/conversations/weaver';
 import { generationRequest } from '@/lib/ucol/routing/generation';
 import { dispatchGeneration } from '@/lib/ucol/routing/dispatchGeneration';
@@ -20,7 +20,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ope
     if (!['sign', 'chat', 'attach', 'generate', 'approval'].includes(operation)) return failure(404, 'Unknown operation');
     const rate = await limitApiEndpoint('weaver:' + userId, getClientIP(request), 'query');
     if (!rate.success) return failure(429, 'Too many requests');
-    await requirePlan(userId);
+    await requireCreationPlan(userId);
     if (operation === 'sign') return await signUpload(request);
     if (operation === 'approval') return await decide(request);
     const body = await request.clone().json().catch(() => null);

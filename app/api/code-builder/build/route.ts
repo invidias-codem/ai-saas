@@ -9,7 +9,7 @@
 // (execution identity) is captured from the dispatch RunHandle. A retry/replay
 // upserts the same buildId — never a second logical build.
 
-import { requirePlan, PlanAuthorizationError } from '@/lib/security/requirePlan';
+import { requireCreationPlan, PlanAuthorizationError } from '@/lib/security/creationPlan';
 import { requireAuth, handleAuthError } from '@/lib/security/apiAuth';
 import { z } from 'zod';
 import { dispatchCodeBuilderToTrigger } from '@/lib/trigger/dispatch';
@@ -40,7 +40,7 @@ export async function POST(req: Request) {
     }
 
     const { prompt, mode = 'full' } = parsed.data;
-    if (mode !== 'fast') await requirePlan(user.userId);
+    if (mode !== 'fast') await requireCreationPlan(user.userId);
 
     // Deterministic build identity, created here (not in the task) so retries
     // of the durable run never mint a second logical build.

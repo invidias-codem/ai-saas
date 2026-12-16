@@ -4,7 +4,7 @@ import ChatClient from '@/app/[locale]/(dashboard)/(routes)/conversation/[id]/cl
 import { ThreadBoundary } from '@/components/weaver-genesis/ThreadIdentity';
 import { restoreMedia } from '@/lib/ucol/routing/generation';
 import { findOwnedWeaverThread } from '@/lib/conversations/weaver';
-import { requirePlan, PlanAuthorizationError } from '@/lib/security/requirePlan';
+import { requireCreationPlan, PlanAuthorizationError } from '@/lib/security/creationPlan';
 import { supabaseAdmin } from '@/lib/supabaseClient';
 import './thread.css';
 
@@ -17,7 +17,7 @@ export default async function ThreadPage({ params }: {
   const [{ locale, id }, { userId, orgId }] = await Promise.all([params, auth()]);
   if (!userId) redirect('/' + locale + '/sign-in');
   const home = '/' + locale + '/weaver/genesis';
-  await requirePlan(userId).catch(error => {
+  await requireCreationPlan(userId).catch(error => {
     if (error instanceof PlanAuthorizationError) redirect(home + '#history');
     throw error;
   });

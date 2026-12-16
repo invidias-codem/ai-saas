@@ -59,4 +59,9 @@
 }
 .generation-review button[aria-pressed=true] { color: #ffd8bd; background: #493644; border-color: #ffd8bd; }
 .generation-review .confirm { background: #ffd1ae; color: #271722; margin-left: auto; }
-.generation-review .review-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(99px,100%),1fr)); gap: 10px; margin: 12px 0; }
+.generation-review .review-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(140px,100%),1fr)); gap: 10px; margin: 12px 0; }
+
+@media (max-width: 590px) {
+  .generation-review .review-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .generation-review .review-fields > label:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}

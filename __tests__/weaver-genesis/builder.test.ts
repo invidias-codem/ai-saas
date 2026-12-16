@@ -5,6 +5,7 @@ import { createBuild } from '@/lib/code-builder/buildStore';
 import { dispatchCodeBuilderToTrigger } from '@/lib/trigger/dispatch';
 import { ContextRouter } from '@/lib/ucol/contextRouter';
 
+jest.mock("@/lib/supabaseClient", () => ({ supabaseAdmin: null }));
 jest.mock('@/lib/credits', () => ({ hasUnlimitedUsageAccess: jest.fn() }));
 jest.mock('@/lib/security/apiAuth', () => ({
   requireAuth: async () => ({ userId: 'owner' }), handleAuthError: () => null, getClientIP: () => '127.0.0.1',

@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation';
 import { auth } from '@clerk/nextjs/server';
 import { supabaseAdmin } from '@/lib/supabaseClient';
-import { PlanAuthorizationError, requirePlan } from '@/lib/security/requirePlan';
+import { requireCreationPlan, PlanAuthorizationError } from '@/lib/security/creationPlan';
 import { getDefaultWorkspace } from '@/lib/workspaces/defaultWorkspace';
 import { resolveWorkspaceForNewConversation } from '@/lib/conversations/routing';
 
@@ -30,7 +30,7 @@ export async function GET(req: Request, { params }: RouteContext) {
   const weaver = searchParams.get('surface') === 'weaver';
   if (weaver) {
     try {
-      await requirePlan(userId);
+      await requireCreationPlan(userId);
     } catch (error) {
       if (error instanceof PlanAuthorizationError) redirect(`/${locale}/weaver/genesis#history`);
       throw error;

@@ -11,6 +11,12 @@ import { readBuild } from './buildStream';
 
 export type Draft = { prompt: string; format: Format };
 const labels = { image: 'Image', video: 'Video', meme: 'Video meme', gif: 'GIF', code: 'Code Builder', music: 'Music' };
+const imageUses = {
+  'My own style': '',
+  Work: 'Use a professional layout with a clear focal point and room for a headline.',
+  Education: 'Show the main idea clearly with a simple, uncluttered illustration.',
+  Fun: 'Use a playful composition with a surprising visual detail.',
+};
 const direction: Partial<Record<Format, string>> = {
   gif: 'Make a short, silent reaction with a seamless loop.',
   meme: 'Make a video meme with a quick setup and an expressive punchline.',
@@ -38,12 +44,19 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
 }) {
   const [format, setFormat] = useState(draft.format);
   const [prompt, setPrompt] = useState(draft.prompt.replace(/^\/(image|gif|meme|video|music|code)\s*/i, ''));
+  const [purpose, setPurpose] = useState<keyof typeof imageUses>(() => {
+    if (/\b(office|team|work|company|job|client|business)\b/i.test(draft.prompt)) return 'Work';
+    if (/\b(learning|education|classroom|lesson|school)\b/i.test(draft.prompt)) return 'Education';
+    if (/\b(fun|playful|joke|funny)\b/i.test(draft.prompt)) return 'Fun';
+    return 'My own style';
+  });
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [archive, setArchive] = useState<Blob>();
   const locked = useRef(false);
   const video = format === 'gif' || format === 'meme' || format === 'video';
-  const finalPrompt = [prompt.trim(), direction[format]].filter(Boolean).join('\n');
+  const guidance = format === 'image' ? imageUses[purpose] : direction[format];
+  const finalPrompt = [prompt.trim(), guidance].filter(Boolean).join('\n');
   const limit = format === 'music' ? 1000 : 5000;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -123,9 +136,15 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
       </label>
       {context && !prompt.includes(context) && <button className="include-context" type="button"
         onClick={() => setPrompt(prompt.trim() + '\n\n' + context)}>+ Include last exchange for review</button>}
+      {format === 'image' && guidance && <p>{guidance}</p>}
       {direction[format] && <p>{direction[format]} Export MP4 or a looping GIF after rendering.</p>}
       <div key={format} className="review-fields">
         {format === 'image' && <>
+          <label>Use case
+            <select value={purpose} onChange={event => setPurpose(event.target.value as keyof typeof imageUses)}>
+              {Object.keys(imageUses).map(option => <option key={option}>{option}</option>)}
+            </select>
+          </label>
           <Choice title="Shape" name="resolution" options={imageResolutionOptions}
             initial={/\b(poster|flyer)\b/i.test(prompt) ? '3:4' : '1:1'} />
           <Choice title="Images" name="amount" options={imageAmountOptions} />
