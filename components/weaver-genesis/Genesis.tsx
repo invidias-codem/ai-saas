@@ -1,6 +1,6 @@
 'use client';
 
-import { useAuth, useUser } from '@clerk/nextjs';
+import { UserButton, useAuth, useUser } from '@clerk/nextjs';
 import {
   AudioLines, CircleDashed, CircleDot, CircleHelp, CirclePlay, Compass,
   LayoutGrid, LockKeyhole, MoveHorizontal, Scan, SlidersVertical,
@@ -61,6 +61,7 @@ function GenesisShell({ scope, initials, dashboardHref, access, base }: {
   const [view, setView] = useState<View>(() => viewFor(location.hash));
   const [draft, setDraft] = useState(state.data.settings);
   const premium = access.kind === 'premium';
+  const [workspace, setWorkspace] = useState(() => premium ? access.history.workspaces[0]?.id ?? '' : '');
   const [progress, setProgress] = useState(() => readProgress(scope));
   const [panel, setPanel] = useState<Panel | null>(() => location.hash === '#history' ? 'History' : null);
   const invite = access.kind === 'free' && showInvitation(progress, premium);
@@ -245,7 +246,7 @@ function GenesisShell({ scope, initials, dashboardHref, access, base }: {
         )}
 
         {view === 'Workspace' && (
-          <Workspace notes={notes} access={access} base={base} conversations={() => setPanel('History')}
+          <Workspace workspace={workspace} setWorkspace={setWorkspace} notes={notes} access={access} base={base} conversations={() => setPanel('History')}
             edit={index => { setEditIndex(index); setPanel('Edit'); }}
             remove={index => { setEditIndex(index); setPanel('Delete'); }} />
         )}
@@ -255,10 +256,11 @@ function GenesisShell({ scope, initials, dashboardHref, access, base }: {
             <div className="kicker">Weaver</div>
             <h1>Profile</h1>
             <div className="panel">
+              <div className="row">Account<UserButton afterSignOutUrl={base} /></div>
               <div className="row">Companion<a className="link" href="#studio"><SlidersVertical size={20} />{settings.name}</a></div>
               <div className="row">Saved items<a className="link" href="#workspace">Workspace ({notes.length})</a></div>
               <div className="row">Storage<span>{state.sessionOnly ? 'Session only' : 'This browser'}</span></div>
-              <div className="row">Notes sync<span>Off</span></div>
+              <div className="row">Local note sync<span>Off</span></div>
               <div className="row">Weaver
                 <button className="link" onClick={() => setPanel('Conversation')}>
                   {premium ? 'Premium · Conversations' : access.kind === 'free' ? 'Explore Premium' : 'Check access'}
@@ -283,7 +285,7 @@ function GenesisShell({ scope, initials, dashboardHref, access, base }: {
       {panel && title && (
         <Dialog title={title} close={close} sheet={panel === 'History' || panel === 'Conversation'}>
           {(panel === 'History' || panel === 'Conversation') && (
-            access.kind === 'premium' ? <Continuity history={access.history} base={base} search={panel === 'History'} />
+            access.kind === 'premium' ? <Continuity workspace={workspace} setWorkspace={setWorkspace} history={access.history} base={base} search={panel === 'History'} />
               : access.kind === 'free' ? <NextChapter name={settings.name} base={base} close={close} />
                 : <><p>We couldn’t load your conversations. Discovery and Studio are still available.</p>
                   <button className="pill" onClick={() => location.reload()}>Retry</button></>

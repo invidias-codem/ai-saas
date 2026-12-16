@@ -4,6 +4,8 @@ import type { Access } from './Continuity';
 import type { Entry } from './model';
 
 interface Props {
+  workspace: string;
+  setWorkspace: (id: string) => void;
   notes: Entry[];
   access: Access;
   base: string;
@@ -12,7 +14,7 @@ interface Props {
   remove: (index: number) => void;
 }
 
-export function Workspace({ notes, edit, remove, access, base, conversations }: Props) {
+export function Workspace({ workspace, setWorkspace, notes, edit, remove, access, base, conversations }: Props) {
   const premium = access.kind === 'premium';
   const [pending, setPending] = useState(false);
   const submitted = useRef(false);
@@ -29,12 +31,12 @@ export function Workspace({ notes, edit, remove, access, base, conversations }: 
         }}>
           <input type="hidden" name="surface" value="weaver" />
           {access.history.workspaces.length > 0 && <label>Workspace
-            <select name="workspaceId">{access.history.workspaces.map(space =>
+            <select name="workspaceId" value={workspace} onChange={event => setWorkspace(event.target.value)}>{access.history.workspaces.map(space =>
               <option key={space.id} value={space.id}>{space.name}</option>)}</select>
           </label>}
           <button disabled={pending} className="pill primary begin"><Plus size={18} />{pending ? 'Opening…' : 'New note'}</button>
         </form>
-        {access.history.conversations.slice(0, 4).map(item => <a className="row note-thread" key={item.id}
+        {access.history.conversations.filter(item => item.workspaceId === workspace).slice(0, 4).map(item => <a className="row note-thread" key={item.id}
           href={base + '/weaver/genesis/conversation/' + encodeURIComponent(item.id)}>
           <MessageCircle size={18} /><span>{item.title}</span>
         </a>)}
@@ -43,7 +45,7 @@ export function Workspace({ notes, edit, remove, access, base, conversations }: 
       <div className="panel">
         <div className="kicker">On this device</div>
         {!premium && <button className="link" onClick={conversations}>
-          <LockKeyhole size={18} aria-hidden />Weaver conversations · Premium
+          <LockKeyhole size={18} aria-hidden />{access.kind === 'free' ? 'Weaver conversations · Premium' : 'Check conversation access'}
         </button>}
         {notes.length === 0 && (
           <div className="empty">

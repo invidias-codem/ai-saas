@@ -27,12 +27,13 @@ export function NextChapter({ name, base, close }: { name: string; base: string;
   );
 }
 
-export function Continuity({ history, base, search }: {
+export function Continuity({ history, base, search, workspace, setWorkspace }: {
+  workspace: string;
+  setWorkspace: (id: string) => void;
   history: ContinuityData;
   base: string;
   search: boolean;
 }) {
-  const [workspace, setWorkspace] = useState(history.workspaces[0]?.id ?? '');
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState(false);
   const submitted = useRef(false);
