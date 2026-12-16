@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import { auth } from '@clerk/nextjs/server';
 import { supabaseAdmin } from '@/lib/supabaseClient';
+import { requireCreationPlan, PlanAuthorizationError } from '@/lib/security/creationPlan';
 import { getDefaultWorkspace } from '@/lib/workspaces/defaultWorkspace';
 import { resolveWorkspaceForNewConversation } from '@/lib/conversations/routing';
 
@@ -25,12 +26,22 @@ export async function GET(req: Request, { params }: RouteContext) {
   if (!userId) {
     redirect(`/${locale}/sign-in`);
   }
+  const { searchParams } = new URL(req.url);
+  const weaver = searchParams.get('surface') === 'weaver';
+  if (weaver) {
+    try {
+      await requireCreationPlan(userId);
+    } catch (error) {
+      if (error instanceof PlanAuthorizationError) redirect(`/${locale}/weaver/genesis#history`);
+      throw error;
+    }
+  }
   if (!supabaseAdmin) {
+    if (weaver) redirect(`/${locale}/weaver/genesis#history`);
     console.error('[Conversation:New] Supabase admin not configured');
     redirect(`/${locale}/dashboard`);
   }
 
-  const { searchParams } = new URL(req.url);
   const requestedWorkspaceId = searchParams.get('workspaceId');
 
   // Resolve target workspace: explicit param (validated for ownership) or default.
@@ -46,6 +57,8 @@ export async function GET(req: Request, { params }: RouteContext) {
     requestedWorkspaceOwned = data;
   }
 
+  // An expired workspace selection must never silently switch a Weaver chat.
+  if (weaver && !requestedWorkspaceOwned) redirect(`/${locale}/weaver/genesis#history`);
   const defaultWorkspace = requestedWorkspaceOwned
     ? null
     : await getDefaultWorkspace(userId);
@@ -74,6 +87,7 @@ export async function GET(req: Request, { params }: RouteContext) {
     .single();
 
   if (error || !conversation) {
+    if (weaver) redirect(`/${locale}/weaver/genesis#history`);
     console.error('[Conversation:New] Error creating conversation:', error);
     redirect(`/${locale}/dashboard`);
   }
@@ -84,5 +98,6 @@ export async function GET(req: Request, { params }: RouteContext) {
     last_open_tab: 'conversation',
   });
 
+  if (weaver) redirect(`/${locale}/weaver/genesis/conversation/${conversation.id}`);
   redirect(`/${locale}/conversation/${conversation.id}`);
 }

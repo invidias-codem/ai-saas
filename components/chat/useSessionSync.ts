@@ -27,6 +27,7 @@ export interface SyncedMessage {
 }
 
 interface UseSessionSyncOptions {
+  enabled?: boolean;
   conversationId: string;
   userId: string;
   messages: SyncedMessage[];
@@ -45,6 +46,7 @@ interface UseSessionSyncOptions {
  * parent since the send pipeline needs it).
  */
 export function useSessionSync({
+  enabled = true,
   conversationId,
   userId,
   messages,
@@ -62,6 +64,7 @@ export function useSessionSync({
 
   // --- Session & Sync Effects (Identical Logic to your original) ---
   useEffect(() => {
+    if (!enabled) return;
     const initializeSession = async () => {
       try {
         const sid = getOrCreateSessionId();
@@ -98,10 +101,10 @@ export function useSessionSync({
     };
     initializeSession();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId]);
+  }, [conversationId, enabled]);
 
   useEffect(() => {
-    if (!sessionRestored || !sessionId || messages.length === 0 || !conversationId) {
+    if (!enabled || !sessionRestored || !sessionId || messages.length === 0 || !conversationId) {
       return;
     }
 
@@ -112,11 +115,11 @@ export function useSessionSync({
     }));
     saveSessionMemoryToStorage(sessionMessages, "current-user", sessionId, conversationId); // Include conversationId
     if (deviceId) trackMessageSent(messages.length);
-  }, [messages, sessionRestored, sessionId, deviceId, conversationId]);
+  }, [enabled, messages, sessionRestored, sessionId, deviceId, conversationId]);
 
   // Conversation-scoped cloud sync for multi-device support
   useEffect(() => {
-    if (!sessionRestored || !userId || !deviceId || messages.length === 0 || !conversationId) return;
+    if (!enabled || !sessionRestored || !userId || !deviceId || messages.length === 0 || !conversationId) return;
 
     const syncToCloud = async () => {
       try {
@@ -180,7 +183,7 @@ export function useSessionSync({
       clearInterval(syncInterval);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionRestored, userId, deviceId, messages, sessionId, conversationId]);
+  }, [enabled, sessionRestored, userId, deviceId, messages, sessionId, conversationId]);
 
   return {
     sessionId,

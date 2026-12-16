@@ -3,9 +3,10 @@ import { X } from 'lucide-react';
 import { colors, prompts, type Entry, type Mode, type Preferences } from './model';
 import type { useSound } from './useSound';
 
-export type Panel = Mode | 'Guide' | 'Reset' | 'Delete' | 'Edit';
+export type Panel = Mode | 'Conversation' | 'History' | 'Guide' | 'Reset' | 'Delete' | 'Edit';
 
-export function Dialog({ title, close, children }: {
+export function Dialog({ title, close, children, sheet }: {
+  sheet?: boolean;
   title: string;
   close: () => void;
   children: ReactNode;
@@ -17,7 +18,7 @@ export function Dialog({ title, close, children }: {
     return () => element.close();
   }, []);
   return (
-    <dialog ref={ref} aria-labelledby="genesis-title" onCancel={close}
+    <dialog className={sheet ? 'genesis-sheet' : undefined} ref={ref} aria-labelledby="genesis-title" onCancel={close}
       onClick={event => {
         if (event.target !== event.currentTarget) return;
         const box = event.currentTarget.getBoundingClientRect();

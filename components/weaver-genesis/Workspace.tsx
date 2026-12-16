@@ -1,19 +1,25 @@
-import { LayoutGrid, Plus, Trash2 } from 'lucide-react';
+import { LayoutGrid, MessageCircle, LockKeyhole, Plus, Trash2 } from 'lucide-react';
 import type { Entry } from './model';
 
 interface Props {
   notes: Entry[];
+  premium: boolean;
+  conversations: () => void;
   edit: (index: number) => void;
   remove: (index: number) => void;
 }
 
-export function Workspace({ notes, edit, remove }: Props) {
+export function Workspace({ notes, edit, remove, premium, conversations }: Props) {
   return (
     <section className="page">
       <div className="kicker">This browser</div>
       <h1>Workspace</h1>
       <p className="sub">Your notes and saved prompts</p>
       <div className="panel">
+        <button className="link" onClick={conversations}>
+          {premium ? <MessageCircle size={18} aria-hidden /> : <LockKeyhole size={18} aria-hidden />}
+          {premium ? 'Recent conversations' : 'Weaver conversations · Premium'}
+        </button>
         {notes.length === 0 && (
           <div className="empty">
             <LayoutGrid size={32} aria-hidden />
