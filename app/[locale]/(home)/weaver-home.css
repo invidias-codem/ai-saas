@@ -1,0 +1,565 @@
+/* Weaver homepage — Lattice OS pulse-first hero.
+   Builds on app/mineral-copper.css tokens (Mineral Ink, Limestone, Mist Sage,
+   Copper, Verdigris — that file is untouched and remains the palette source).
+   Adds the Weaver pulse identity: --wex-pulse #7c6ef6, reserved for the pulse
+   mark and active states. Free and premium surfaces are geometrically
+   identical; tier distinction is an entitlement badge + plan gate, never a
+   palette split. Motion honors prefers-reduced-motion. */
+
+@layer base {
+  :root {
+    --wex-surface: #0b0c0e;
+    --wex-panel: #131519;
+    --wex-hairline: #2a2e34;
+    --wex-text: var(--lattice-limestone);
+    --wex-text-weak: var(--lattice-mist-sage);
+    --wex-pulse: #7c6ef6;
+    --wex-pulse-color: #7c6ef6;
+    --wex-premium-badge: #7c6ef6;
+    --wex-pulse-duration: 3000ms;
+    --wex-pulse-easing: ease-in-out;
+    --wex-pulse-glow: 0 0 24px rgba(124, 110, 246, 0.35);
+    --wex-pulse-size-sm: 28px;
+    --wex-pulse-size-md: 64px;
+    --wex-pulse-size-lg: 100px;
+    --wex-pulse-size-xl: 140px;
+    --wex-pulse-border-width: 2px;
+    --wex-radius-panel: 12px;
+    --wex-duration-fast: 150ms;
+  }
+  :root.dark {
+    --wex-surface: #0b0c0e;
+    --wex-panel: #131519;
+    --wex-hairline: #2a2e34;
+    --wex-text: var(--lattice-limestone);
+    --wex-text-weak: var(--lattice-mist-sage);
+    --wex-pulse: #7c6ef6;
+    --wex-pulse-color: #7c6ef6;
+    --wex-premium-badge: #7c6ef6;
+  }
+}
+
+@layer base {
+  .wex-page {
+    background: var(--wex-surface);
+    color: var(--wex-text);
+    min-height: 100dvh;
+    overflow-x: clip;
+    font-family: var(--font-inter), Inter, system-ui, -apple-system, sans-serif;
+  }
+  .wex-section {
+    padding: clamp(48px, 8vw, 80px) 0;
+  }
+  .wex-section--tight {
+    padding: clamp(36px, 6vw, 60px) 0;
+  }
+  .wex-container {
+    width: min(100%, 1100px);
+    margin: 0 auto;
+    padding: 0 clamp(18px, 4vw, 32px);
+  }
+  .wex-eyebrow {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--wex-pulse);
+    margin: 0 0 12px;
+  }
+  .wex-heading {
+    margin: 0 0 16px;
+    font-size: clamp(28px, 5vw, 44px);
+    line-height: 1.15;
+    letter-spacing: -0.04em;
+    font-weight: 700;
+  }
+  .wex-lead {
+    margin: 0 0 24px;
+    color: var(--wex-text-weak);
+    font-size: clamp(15px, 1.4vw, 18px);
+    line-height: 1.7;
+    max-width: 64ch;
+  }
+  .wex-note {
+    margin: 0 0 16px;
+    color: var(--wex-text-weak);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .wex-hairline {
+    border: none;
+    border-bottom: 1px solid var(--wex-hairline);
+    margin: 0;
+  }
+  .wex-panel {
+    background: var(--wex-panel);
+    border: 1px solid var(--wex-hairline);
+    border-radius: var(--wex-radius-panel);
+  }
+  .wex-focus:focus-visible {
+    outline: 2px solid var(--wex-pulse);
+    outline-offset: 2px;
+  }
+  .wex-visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    border: 0;
+    white-space: nowrap;
+  }
+  .wex-skip {
+    position: absolute;
+    left: 12px;
+    top: 10px;
+    z-index: 100;
+    transform: translatey(-160%);
+    padding: 10px 14px;
+    background: var(--wex-panel);
+    color: var(--wex-text);
+    border: 1px solid var(--wex-hairline);
+    border-radius: 8px;
+    font-weight: 700;
+    font-size: 14px;
+    text-decoration: none;
+  }
+  .wex-skip:focus {
+    transform: none;
+    outline: 2px solid var(--wex-pulse);
+    outline-offset: 2px;
+  }
+  .wex-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid color-mix(in srgb, var(--wex-premium-badge) 40%, transparent);
+    background: color-mix(in srgb, var(--wex-premium-badge) 12%, transparent);
+    color: #101916;
+    border-radius: 50px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .wex-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--wex-hairline);
+    background: var(--wex-panel);
+    color: var(--wex-text);
+    border-radius: 10px;
+    min-height: 48px;
+    padding: 0 20px;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    text-decoration: none;
+    font-family: inherit;
+  }
+  .wex-button:hover {
+    border-color: var(--wex-text-weak);
+  }
+  .wex-button:focus-visible {
+    outline: 2px solid var(--wex-pulse);
+    outline-offset: 2px;
+  }
+  .wex-button:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+    border-color: var(--wex-hairline);
+  }
+  .wex-button--primary {
+    background: var(--wex-pulse);
+    color: #101916;
+    border-color: transparent;
+  }
+  .wex-button--primary:hover {
+    opacity: 0.95;
+  }
+  .wex-button--ghost {
+    background: transparent;
+    border-color: transparent;
+  }
+  .wex-button--ghost:hover {
+    background: color-mix(in srgb, var(--wex-text-weak) 12%, transparent);
+  }
+  .wex-button--locked {
+    background: var(--wex-panel);
+    color: var(--wex-text-weak);
+    border-color: var(--wex-hairline);
+  }
+  .wex-button--icon {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0;
+  }
+  .wex-button--icon svg {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+@keyframes wex-pulse-idle {
+  0%,
+  100% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+}
+@keyframes wex-pulse-active {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.95;
+  }
+}
+@keyframes wex-ripple {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+.wex-pulse {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: transparent;
+  touch-action: manipulation;
+}
+.wex-pulse--animate {
+  animation: wex-pulse-idle var(--wex-pulse-duration) var(--wex-pulse-easing) infinite;
+}
+.wex-pulse--active {
+  animation: wex-pulse-active 300ms ease-in-out both;
+}
+.wex-pulse svg {
+  display: block;
+}
+.wex-ripple {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid var(--wex-pulse-color);
+  opacity: 0;
+  animation: wex-ripple 700ms ease-out both;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wex-pulse--animate,
+  .wex-pulse--active,
+  .wex-ripple {
+    animation: none !important;
+  }
+  .wex-pulse-ring {
+    opacity: 0.7 !important;
+    transform: none !important;
+  }
+  * {
+    transition-duration: 0ms !important;
+  }
+}
+
+/* Nav */
+.wex-nav {
+  position: sticky;
+  top: 0;
+  border-bottom: 1px solid var(--wex-hairline);
+  background: color-mix(in srgb, var(--wex-surface) 80%, transparent);
+  backdrop-filter: blur(12px);
+  z-index: 50;
+}
+.wex-nav-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 64px;
+}
+@media (min-width: 640px) {
+  .wex-nav-inner {
+    height: 72px;
+  }
+}
+.wex-logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--wex-text);
+  font-weight: 800;
+  font-size: 20px;
+  letter-spacing: -0.04em;
+  text-decoration: none;
+  font-family: var(--font-inter), Inter, system-ui, -apple-system, sans-serif;
+}
+.wex-links {
+  display: none;
+  gap: 24px;
+}
+.wex-links a {
+  color: var(--wex-text-weak);
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 600;
+}
+.wex-links a:hover,
+.wex-links a:focus-visible {
+  color: var(--wex-text);
+}
+@media (min-width: 640px) {
+  .wex-links {
+    display: flex;
+  }
+}
+.wex-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Hero */
+.wex-hero {
+  border-bottom: 1px solid var(--wex-hairline);
+  padding-top: 24px;
+}
+.wex-hero-grid {
+  display: grid;
+  gap: 32px;
+  align-items: center;
+}
+@media (min-width: 1024px) {
+  .wex-hero-grid {
+    grid-template-columns: 1fr 420px;
+    gap: 48px;
+  }
+}
+.wex-hero-pulse {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 260px;
+}
+.wex-hero-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+@media (min-width: 640px) {
+  .wex-hero-actions {
+    flex-direction: row;
+  }
+}
+.wex-hero-actions .wex-button {
+  width: 100%;
+}
+@media (min-width: 640px) {
+  .wex-hero-actions .wex-button {
+    width: auto;
+  }
+}
+
+/* Discovery */
+.wex-discovery {
+  text-align: center;
+}
+.wex-pulse-field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 24px 0;
+  min-height: 220px;
+}
+.wex-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--wex-panel);
+  border: 1px solid var(--wex-hairline);
+  border-radius: 10px;
+  padding: 10px 16px;
+  margin-top: 16px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.wex-readout-kind {
+  color: var(--wex-pulse);
+}
+
+/* Tiers */
+.wex-tier-intro {
+  max-width: 46ch;
+}
+.wex-tier-grid {
+  display: grid;
+  gap: 16px;
+  margin-top: 24px;
+}
+@media (min-width: 640px) {
+  .wex-tier-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.wex-card {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+}
+.wex-card--free {
+  background: var(--wex-panel);
+}
+.wex-card--premium {
+  background: color-mix(in srgb, var(--wex-pulse) 8%, transparent);
+}
+.wex-card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.wex-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--wex-text-weak);
+  font-size: 14px;
+  line-height: 1.8;
+}
+.wex-list li {
+  padding: 6px 0;
+}
+.wex-list li::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wex-text-weak);
+  margin-right: 10px;
+}
+.wex-card--free .wex-list li::before {
+  background: var(--wex-text-weak);
+}
+.wex-card--premium .wex-list li::before {
+  background: var(--wex-pulse);
+}
+.wex-code-builder {
+  margin-top: 24px;
+  padding: 20px;
+  background: var(--wex-panel);
+  border: 1px solid var(--wex-hairline);
+  border-radius: var(--wex-radius-panel);
+}
+.wex-code-builder-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.wex-code-builder h3 {
+  margin: 0 0 10px;
+  font-size: 18px;
+}
+.wex-code-builder-note {
+  margin: 0;
+  font-size: 12px;
+}
+.wex-button--locked svg {
+  width: 16px;
+  height: 16px;
+  margin-right: 8px;
+  display: block;
+}
+
+/* Sovereign note */
+.wex-sovereign {
+  background: var(--wex-panel);
+  border: 1px solid var(--wex-hairline);
+  border-radius: var(--wex-radius-panel);
+  padding: clamp(28px, 5vw, 48px);
+}
+
+/* App entries */
+.wex-entries-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+.wex-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--wex-hairline);
+  background: var(--wex-panel);
+  border-radius: 10px;
+  color: var(--wex-text);
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 600;
+}
+.wex-entry:hover {
+  border-color: var(--wex-text-weak);
+}
+.wex-entry:focus-visible {
+  outline: 2px solid var(--wex-pulse);
+  outline-offset: 2px;
+}
+.wex-entry--locked {
+  cursor: default;
+  color: var(--wex-text-weak);
+  border-color: var(--wex-hairline);
+  background: var(--wex-panel);
+}
+.wex-entry--locked:hover {
+  border-color: var(--wex-hairline);
+}
+.wex-entry-desc {
+  font-weight: 400;
+  color: var(--wex-text-weak);
+  font-size: 12px;
+  text-align: right;
+  min-width: 130px;
+}
+
+/* Footer */
+.wex-footer {
+  border-top: 1px solid var(--wex-hairline);
+  padding: clamp(32px, 6vw, 48px) 0;
+  color: var(--wex-text-weak);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.wex-footer a {
+  color: var(--wex-text);
+  text-decoration: none;
+}
+.wex-footer a:hover {
+  color: var(--wex-pulse);
+}

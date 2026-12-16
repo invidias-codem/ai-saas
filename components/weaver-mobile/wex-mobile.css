@@ -1,0 +1,362 @@
+/* components/weaver-mobile/wex-mobile.css */
+/* WEX-PWA-01 Track A A4 — Mobile PWA design tokens & layout (Genesis Discover).
+   Tokens mirror DESIGN_TRACEABILITY.md §5.1 and SIGNATURE_ENGINE_SPEC.md §3.
+   Platform boundary: pure CSS, no DOM assumptions beyond standard iOS Safari. */
+
+/* ── Design tokens ── */
+:root {
+  --wex-surface: #0b0c0e;
+  --wex-panel: #131519;
+  --wex-hairline: #2a2e34;
+  --wex-text: #eaecf0;
+  --wex-text-weak: #8b909a;
+  --wex-pulse: #7c6ef6;
+  --wex-premium-badge: #7c6ef6;
+  --wex-radius-panel: 12px;
+  --wex-radius-sheet: 16px;
+  --wex-radius-pill: 50%;
+  --wex-space-unit: 4px;
+  --wex-duration-fast: 150ms;
+  --wex-pulse-duration: 3000ms;
+  --wex-pulse-easing: ease-in-out;
+  --wex-pulse-scale: 0.92 1 0.92;
+  --wex-pulse-opacity: 0.55 0.9 0.55;
+  --wex-pulse-glow: 0 0 24px rgba(124, 110, 246, 0.35);
+  --wex-pulse-size-sm: 28px;
+  --wex-pulse-size-md: 64px;
+  --wex-pulse-size-lg: 100px;
+  --wex-pulse-size-xl: 140px;
+  --wex-pulse-border-width: 2px;
+  --wex-focus-ring: 2px solid var(--wex-pulse);
+  --wex-focus-offset: 2px;
+  --wex-touch-target: 44px;
+  /* dynamic viewport height fallback, set via JS --wex-dvh */
+  --wex-dvh: 100vh;
+}
+
+/* ── Reset / no horizontal overflow ── */
+html, body {
+  overflow-x: hidden;
+}
+body {
+  margin: 0;
+}
+.wex-shell,
+.wex-shell * {
+  box-sizing: border-box;
+}
+.wex-shell {
+  background: var(--wex-surface);
+  color: var(--wex-text);
+  min-height: var(--wex-dvh);
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  -webkit-tap-highlight-color: transparent;
+  text-size-adjust: 100%;
+}
+
+/* iPhone safe-area insets via CSS env() (viewport-fit=cover set in page head) */
+.wex-safe-top { padding-top: max(env(safe-area-inset-top, 0px), 0.5rem) !important; }
+.wex-safe-bottom { padding-bottom: max(env(safe-area-inset-bottom, 0px), 1rem) !important; }
+.wex-safe-left { padding-left: max(env(safe-area-inset-left, 0px), 1rem) !important; }
+.wex-safe-right { padding-right: max(env(safe-area-inset-right, 0px), 1rem) !important; }
+
+/* Installed standalone mode: hide browser-chrome-only hints, trust web app metrics */
+@media (display-mode: standalone) {
+  .wex-standalone-only { display: block !important; }
+  .wex-browser-only { display: none !important; }
+}
+
+/* Landscape: compact surfaces so nothing overflows the short viewport */
+@media (orientation: landscape) and (max-height: 520px) {
+  .wex-composer { padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.5rem) !important; }
+  .wex-nav { min-height: 48px; }
+  .wex-discover-grid { grid-template-columns: repeat(2, 1fr) !important; }
+}
+
+/* ── Pulse signature (SIGNATURE_ENGINE_SPEC.md §5) ── */
+.wex-pulse-sig {
+  position: relative;
+  width: var(--wex-pulse-size-md);
+  height: var(--wex-pulse-size-md);
+  border-radius: 50%;
+  border: var(--wex-pulse-border-width) solid var(--wex-pulse);
+  background: transparent;
+  display: grid;
+  place-items: center;
+}
+.wex-pulse-sig--sm { width: var(--wex-pulse-size-sm); height: var(--wex-pulse-size-sm); }
+.wex-pulse-sig--lg { width: var(--wex-pulse-size-lg); height: var(--wex-pulse-size-lg); }
+.wex-pulse-sig--xl { width: var(--wex-pulse-size-xl); height: var(--wex-pulse-size-xl); }
+
+.wex-pulse--animate {
+  animation: wex-pulse-idle var(--wex-pulse-duration) var(--wex-pulse-easing) infinite;
+}
+@keyframes wex-pulse-idle {
+  0% { transform: scale(0.92); opacity: 0.55; box-shadow: var(--wex-pulse-glow); }
+  50% { transform: scale(1); opacity: 0.9; box-shadow: 0 0 32px rgba(124, 110, 246, 0.5); }
+  100% { transform: scale(0.92); opacity: 0.55; box-shadow: var(--wex-pulse-glow); }
+}
+.wex-pulse--active {
+  opacity: 0.9;
+  transform: scale(1.05);
+  transition: transform var(--wex-duration-fast) var(--wex-pulse-easing),
+    opacity var(--wex-duration-fast) var(--wex-pulse-easing),
+    box-shadow var(--wex-duration-fast) var(--wex-pulse-easing);
+  box-shadow: 0 0 32px rgba(124, 110, 246, 0.5);
+}
+.wex-pulse--peak {
+  opacity: 1;
+  transform: scale(1.1);
+  transition: transform var(--wex-duration-fast) var(--wex-pulse-easing),
+    opacity var(--wex-duration-fast) var(--wex-pulse-easing),
+    box-shadow var(--wex-duration-fast) var(--wex-pulse-easing);
+  box-shadow: 0 0 40px rgba(124, 110, 246, 0.7);
+}
+
+/* Reduced motion: static mark, no keyframes, 0ms transitions */
+@media (prefers-reduced-motion: reduce) {
+  .wex-pulse--animate { animation: none !important; opacity: 0.7; box-shadow: none; }
+  .wex-pulse--active, .wex-pulse--peak { transition: none !important; animation: none !important; }
+  * { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+  .wex-reduced-motion-off { opacity: 0.7; box-shadow: none; }
+}
+
+/* ── Visually hidden labels (screen-reader) ── */
+.wex-sr-only {
+  position: absolute;
+  width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+/* ── Focus ring ── */
+.wex-focus-visible:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 var(--wex-focus-offset) var(--wex-surface), 0 0 0 2px var(--wex-pulse);
+}
+
+/* ── Touch targets ── */
+.wex-touch {
+  min-height: var(--wex-touch-target);
+  min-width: var(--wex-touch-target);
+}
+.wex-touch:active { opacity: 0.8; } /* active state via opacity, no layout shift */
+
+/* ── Offline banner ── */
+.wex-offline-banner {
+  background: rgba(42, 46, 52, 0.92);
+  border: 1px solid var(--wex-hairline);
+  color: var(--wex-text-weak);
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  text-align: center;
+  letter-spacing: 0.02em;
+}
+
+/* ── Premium entitlement badge ── */
+.wex-premium-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--wex-radius-pill);
+  background: rgba(124, 110, 246, 0.12);
+  color: var(--wex-premium-badge);
+  border: 1px solid rgba(124, 110, 246, 0.35);
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  line-height: 1;
+}
+
+/* ── Navigation ── */
+.wex-nav {
+  display: flex;
+  gap: 0;
+  border-bottom: 1px solid var(--wex-hairline);
+  background: var(--wex-panel);
+  min-height: 56px;
+}
+.wex-nav-scroller {
+  display: flex;
+  gap: 0;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.wex-nav-scroller::-webkit-scrollbar { display: none; }
+.wex-nav-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 72px;
+  min-height: 56px;
+  border: none;
+  background: transparent;
+  color: var(--wex-text-weak);
+  cursor: pointer;
+  text-decoration: none;
+  scroll-snap-align: start;
+  touch-action: manipulation;
+}
+.wex-nav-item:active { background: rgba(124, 110, 246, 0.08); }
+.wex-nav-item--active {
+  color: var(--wex-pulse);
+}
+.wex-nav-item-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.1;
+  margin-top: 4px;
+  white-space: nowrap;
+}
+
+/* ── Genesis Discover ── */
+.wex-main {
+  flex: 1;
+  overflow-y: auto;
+  width: 100%;
+}
+.wex-discover {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  padding: 1rem 1rem 2rem;
+}
+.wex-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--wex-text-weak);
+  border: 1px dashed var(--wex-hairline);
+  border-radius: var(--wex-radius-panel);
+  padding: 6px 10px;
+  width: fit-content;
+  background: rgba(19, 21, 25, 0.4);
+}
+.wex-status-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--wex-text-weak);
+}
+.wex-status-dot--active { background: var(--wex-pulse); box-shadow: 0 0 10px var(--wex-pulse); }
+.wex-status-dot--peak { background: var(--wex-pulse); box-shadow: 0 0 14px var(--wex-pulse); }
+
+.wex-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--wex-hairline);
+  border-radius: var(--wex-radius-panel);
+  background: var(--wex-panel);
+  padding: 10px;
+  width: 100%;
+}
+.wex-composer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.wex-composer input {
+  flex: 1;
+  background: transparent;
+  border: 1px solid var(--wex-hairline);
+  border-radius: var(--wex-radius-pill);
+  color: var(--wex-text);
+  padding: 8px 12px;
+  font-size: 0.95rem;
+  min-height: var(--wex-touch-target);
+}
+.wex-composer input::placeholder { color: var(--wex-text-weak); }
+.wex-composer input:focus { outline: none; border-color: var(--wex-pulse); }
+
+.wex-modes {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+.wex-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  border: 1px solid var(--wex-hairline);
+  border-radius: var(--wex-radius-panel);
+  background: var(--wex-panel);
+  padding: 12px;
+  min-height: var(--wex-touch-target);
+  cursor: pointer;
+  text-decoration: none;
+  color: var(--wex-text);
+  touch-action: manipulation;
+}
+.wex-mode:active { background: rgba(124, 110, 246, 0.08); }
+.wex-mode--active {
+  border-color: var(--wex-pulse);
+  background: rgba(124, 110, 246, 0.14);
+  color: var(--wex-pulse);
+}
+.wex-mode-label { font-weight: 700; font-size: 0.9rem; letter-spacing: 0.02em; }
+.wex-mode-desc { font-size: 0.75rem; color: var(--wex-text-weak); }
+
+.wex-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--wex-hairline);
+  border-radius: var(--wex-radius-panel);
+  background: var(--wex-panel);
+  padding: 14px;
+  width: 100%;
+}
+.wex-entry-title { font-weight: 700; font-size: 0.95rem; letter-spacing: 0.02em; }
+.wex-entry-note { font-size: 0.8rem; color: var(--wex-text-weak); line-height: 1.4; }
+.wex-entry-actions { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+
+.wex-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid var(--wex-hairline);
+  border-radius: var(--wex-radius-panel);
+  background: var(--wex-panel);
+  color: var(--wex-text);
+  padding: 10px 14px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  width: 100%;
+  min-height: var(--wex-touch-target);
+  touch-action: manipulation;
+}
+.wex-btn:active { background: rgba(124, 110, 246, 0.08); }
+.wex-btn--premium {
+  background: rgba(124, 110, 246, 0.12);
+  border-color: rgba(124, 110, 246, 0.35);
+  color: var(--wex-pulse);
+}
+.wex-btn--premium:active { background: rgba(124, 110, 246, 0.2); }
+
+/* ── Unsupported capability / unavailable notices ── */
+.wex-unavailable {
+  font-size: 0.75rem;
+  color: var(--wex-text-weak);
+  border: 1px dashed var(--wex-hairline);
+  border-radius: var(--wex-radius-panel);
+  padding: 10px 12px;
+  background: rgba(19, 21, 25, 0.3);
+  width: fit-content;
+}
+
+/* ── Portrait default: single column modes; landscape handled above ── */
+.wex-discover-grid { grid-template-columns: 1fr; }

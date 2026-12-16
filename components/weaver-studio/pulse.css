@@ -1,0 +1,29 @@
+/* Weaver Studio pulse preview — one mark per SIGNATURE_ENGINE_SPEC §5.
+   Idle loop: ease-in-out, opacity + transform only; duration set inline
+   from the configured pulse rate and motion speed. */
+@keyframes wex-pulse-idle {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+}
+
+.wex-pulse--animate {
+  animation: wex-pulse-idle ease-in-out infinite;
+  transform-origin: center;
+}
+
+/* Reduced motion: static mark, zero keyframes, instant transitions. */
+@media (prefers-reduced-motion: reduce) {
+  .wex-pulse--animate {
+    animation: none;
+  }
+}

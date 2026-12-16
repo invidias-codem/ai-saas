@@ -1,0 +1,41 @@
+{
+  "id": "wex-pwa-01-playful-004",
+  "intent": "playful",
+  "seed": "a40ad6a2ba79e7883009d21a7d2f17be",
+  "personalization_version": 1,
+  "algorithm": "weaver-sig/v1",
+  "test_vector_version": 1,
+  "expected": {
+    "digest": "8c2184bc92c27582fa0090c5769eb5de1de12afc00f06aeb00b5f4197b6eac6d",
+    "derived": {
+      "pulse": {
+        "rate": 0.7229114213778897,
+        "intensity": 0.5155260547798886,
+        "color_hex": "#bdb1f7"
+      },
+      "sound": {
+        "oscillator": "triangle",
+        "frequency_hz": 619.159227893492,
+        "duration_ms": 966.138704509041,
+        "attack_ms": 101.26192111085679,
+        "decay_ms": 212.83131151293202,
+        "gain": 0.23637750820172426
+      },
+      "theme": {
+        "accent_hex": "#065bfb",
+        "surface_hex": "#45566c"
+      },
+      "motion": {
+        "rhythm": 0.01846341649500267,
+        "easing": "ease-out",
+        "loop": false
+      },
+      "feedback": {
+        "haptics": false,
+        "auditory_character": "soft"
+      }
+    }
+  },
+  "created_at": "2026-12-06T00:00:00Z",
+  "updated_at": "2026-12-06T00:00:00Z"
+}
