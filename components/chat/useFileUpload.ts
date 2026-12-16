@@ -1,5 +1,6 @@
 "use client";
 
+import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import axios from "axios";
 import { compressBase64Payload, type FileUploadPayload } from "@/lib/uploadCompression";
@@ -41,7 +42,7 @@ function readFileAsBase64(file: File): Promise<string> {
  * photo may use the existing inline path; every additional photo uses GCS so
  * mobile/serverless request-body limits cannot be exceeded.
  */
-export function useFileUpload(onError: (msg: string | null) => void) {
+export function useFileUpload(onError: (msg: string | null) => void, weaver = false) {
   const [selectedFiles, setSelectedFiles] = useState<SelectedFile[]>([]);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -89,7 +90,8 @@ export function useFileUpload(onError: (msg: string | null) => void) {
       if (storeInGcs) {
         failureMessage = "Couldn’t upload this file. Check your connection and retry.";
         const { data: { uploadUrl, fileUri } } = await axios.post<{ uploadUrl: string; fileUri: string }>(
-          "/api/storage/sign", { filename: prepared.name, contentType: mimeType }, { signal }
+          weaver ? conversationEndpoint : "/api/storage/sign", { filename: prepared.name, contentType: mimeType },
+          { signal, headers: weaver ? operationHeaders("sign") : undefined }
         );
         const response = await fetch(uploadUrl, {
           method: "PUT",

@@ -66,6 +66,8 @@ export default async function RootLayout({
     <html lang={locale} suppressHydrationWarning={true}>
       <body className={`${inter.variable} font-sans`} suppressHydrationWarning={true}>
         <ClerkProvider
+          signInFallbackRedirectUrl={'/' + locale + '/weaver/genesis'}
+          signUpFallbackRedirectUrl={'/' + locale + '/weaver/genesis'}
           publishableKey={env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || "pk_test_Y2xlcmsuZXhhbXBsZS5jb20k"}
           appearance={{
             variables: {

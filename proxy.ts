@@ -223,6 +223,12 @@ export default clerkMiddleware(async (auth, req) => {
     } else {
         const { userId, redirectToSignIn } = await auth();
         if (!userId) return redirectToSignIn();
+        // Resolve old bookmarks before the dashboard layout fetches its sidebar.
+        if (/^\/(?:[a-z]{2}\/)?dashboard\/?$/.test(req.nextUrl.pathname)) {
+            const home = req.nextUrl.clone();
+            home.pathname = home.pathname.replace(/dashboard\/?$/, 'weaver/genesis');
+            return NextResponse.redirect(home);
+        }
         res = intlMiddleware(req) as NextResponse;
     }
 

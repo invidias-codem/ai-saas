@@ -1,5 +1,7 @@
 "use client";
 
+import { resolveStyle, type Style } from "@/lib/ucol/routing/weaverStyle";
+import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
 import { useRef, useState } from "react";
 import { Source } from "@/components/chat/SourceDisplay";
 import type { SelectedFile, FilePayload } from "./useFileUpload";
@@ -48,6 +50,9 @@ export interface StreamMessage {
 }
 
 interface UseChatStreamOptions {
+  weaver?: boolean;
+  styleChoice?: Style;
+  reviewGeneration?: (prompt: string) => boolean;
   conversationId: string;
   userId: string;
   agentMode: string | undefined;
@@ -78,6 +83,9 @@ interface UseChatStreamOptions {
  * hook reads it and appends through `setMessages`.
  */
 export function useChatStream({
+  weaver = false,
+  styleChoice = "Auto",
+  reviewGeneration,
   conversationId,
   userId,
   agentMode,
@@ -101,14 +109,16 @@ export function useChatStream({
   const [streaming, setStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState("");
 
+  const responseStyle = weaver ? resolveStyle(styleChoice, userInput, messages) : "Standard";
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setUserInput(e.target.value);
   };
 
-  const handleSendMessage = async () => {
+  const handleSendMessage = async (chatOnly = false) => {
     if (sending.current) return;
     const trimmedInput = userInput.trim();
     if (!trimmedInput && selectedFiles.length === 0 && uploadedDocs.length === 0) return;
+    if (!chatOnly && !selectedFiles.length && !uploadedDocs.length && reviewGeneration?.(trimmedInput)) return;
     const filePayloads = buildFilePayloads();
     if (selectedFiles.length > 0 && !filePayloads) return;
     const hasFiles = Boolean(filePayloads?.length);
@@ -130,14 +140,16 @@ export function useChatStream({
 
     const userMessage: StreamMessage = { text: messageText, role: "user", timestamp: new Date() };
     const newMessages = [...messages, userMessage];
-    if (!hasFiles) {
+    if (!hasFiles && !weaver) {
       setMessages(newMessages);
       setUserInput("");
     }
     setStreaming(true);
     setStreamingContent("");
 
-    const endpoint = hasFiles ? "/api/analyze-upload" : "/api/chat";
+    const endpoint = weaver
+      ? conversationEndpoint
+      : (hasFiles ? "/api/analyze-upload" : "/api/chat");
 
     try {
       // Dispatcher Call (Fetch with Streaming)
@@ -145,6 +157,7 @@ export function useChatStream({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(weaver ? { ...operationHeaders(hasFiles ? "attach" : "chat"), "X-Weaver-Style": responseStyle ?? "Standard" } : {}),
         },
         body: JSON.stringify({
           conversationId,
@@ -153,7 +166,8 @@ export function useChatStream({
           fileData: filePayloads?.length === 1 ? filePayloads[0] : undefined,
           fileDataList: filePayloads && filePayloads.length > 1 ? filePayloads : undefined,
           documentIds: uploadedDocs.map((d) => d.id), // Send the document IDs reference
-          messages: newMessages.map((m) => ({ role: m.role, text: m.text })), // Send history for context
+          // Chat adds the current prompt server-side. Upload analysis expects it in history.
+          messages: (weaver ? (hasFiles ? newMessages : messages).slice(-90) : newMessages).map((m) => ({ role: m.role, text: m.text })), // Send history for context
           mode: agentMode, // Pass the active agent mode
         }),
       });
@@ -168,6 +182,10 @@ export function useChatStream({
           window.location.href = "/sign-in?redirect_url=" + encodeURIComponent(window.location.pathname);
           return;
         }
+        if (weaver && response.headers.get("X-Weaver-Access") === "premium-required") {
+          openPricingModal();
+          throw new Error("Weaver Premium is required. Your message was not sent.");
+        }
         if (hasFiles) {
           const failure = await response.json().catch(() => null);
           throw new Error(failure?.message || "Couldn’t analyze the attachment. Try sending it again.");
@@ -175,10 +193,10 @@ export function useChatStream({
         throw new Error(`HTTP error! status: ${response.status}`);
       }
 
-      if (hasFiles) {
+      if (hasFiles || weaver) {
         setMessages(newMessages);
-        setUserInput("");
-        clearFile();
+        setUserInput(previous => previous === userInput ? "" : previous);
+        if (hasFiles) clearFile();
       }
 
       const reader = response.body?.getReader();
@@ -328,6 +346,7 @@ export function useChatStream({
   };
 
   return {
+    responseStyle,
     userInput,
     setUserInput,
     loading,
