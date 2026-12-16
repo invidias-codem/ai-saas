@@ -122,3 +122,32 @@ it.failing('never lets the desktop flag bypass protected APIs in production', as
   expect((await request('/api/admin')).status).toBe(401);
   expect(auth).toHaveBeenCalledTimes(1);
 });
+
+describe('machine readiness probe', () => {
+  function probe(method: string, path: string, authorization?: string) {
+    const req = new NextRequest(`https://app.example${path}`, {
+      method,
+      headers: authorization ? { authorization } : {},
+    });
+    return runProxy(auth, req);
+  }
+
+  it('delegates bearer validation to the GET handler without a Clerk session or guest cookie', async () => {
+    const response = await probe('GET', '/api/preflight', 'Bearer synthetic-probe');
+    expect(response.headers.get('x-middleware-next')).toBe('1');
+    expect(response.cookies.get('guest_id')).toBeUndefined();
+    expect(auth).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['GET', '/api/preflight', undefined],
+    ['GET', '/api/preflight?secret=synthetic-probe', undefined],
+    ['GET', '/api/preflight', 'Basic synthetic-probe'],
+    ['POST', '/api/preflight', 'Bearer synthetic-probe'],
+    ['GET', '/api/preflight/private', 'Bearer synthetic-probe'],
+    ['GET', '/api/preflight-admin', 'Bearer synthetic-probe'],
+  ] as const)('keeps Clerk for %s %s without a matching machine request', async (method, path, header) => {
+    expect((await probe(method, path, header)).status).toBe(401);
+    expect(auth).toHaveBeenCalledTimes(1);
+  });
+});
