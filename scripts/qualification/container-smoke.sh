@@ -80,7 +80,7 @@ qualify() {
   test "$(docker inspect --format '{{json .Config.Healthcheck.Test}}' "$id")" = '["CMD","node","/app/preflight-healthcheck.cjs"]'
   docker exec "$id" test -r /app/preflight-healthcheck.cjs
   docker cp "$fixture/mock.cjs" "$id:/tmp/lattice-qa-mock.cjs"
-  docker exec -d "$id" node /tmp/lattice-qa-mock.cjs"
+  docker exec -d "$id" node /tmp/lattice-qa-mock.cjs
   # Wait for the real Next.js server to listen, not merely for container startup.
   local ready=0
   for i in $(seq 1 60); do
