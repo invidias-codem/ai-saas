@@ -43,20 +43,21 @@ def check_compose(root):
       retries: 6
 """)
     values = {"PREFLIGHT_SECRET": secrets.token_urlsafe(), "CRON_SECRET": secrets.token_urlsafe()}
-    # Compare digests, never print the generated values or put them in the fixture.
-    expected = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in values.items()}
-    check = """const hash = key => require('node:crypto').createHash('sha256')
-      .update(process.env[key] || '').digest('hex');
+    # The scripts are static. Compare the injected process environment with
+    # the mounted secrets, then independently verify their hashes from the host.
+    check = """
+      function verify(key, file) {
+        const value = require('node:fs').readFileSync('/run/secrets/' + file, 'utf8');
+        if (!value || process.env[key] !== value) process.exit(1);
+      }
+      verify('PREFLIGHT_SECRET', 'lattice_preflight');
     """
     (root / "server.js").write_text(check + """
       if (process.env.INSTANCE_MARKER !== 'fixture') process.exit(1);
-      for (const [key, digest] of Object.entries(%s)) {
-        if (hash(key) !== digest) process.exit(1);
-      }
+      verify('CRON_SECRET', 'lattice_cron');
       setInterval(() => {}, 10000);
-    """ % json.dumps(expected))
-    (root / "preflight-healthcheck.cjs").write_text(check +
-        "process.exit(hash('PREFLIGHT_SECRET') === '%s' ? 0 : 1);" % expected["PREFLIGHT_SECRET"])
+    """)
+    (root / "preflight-healthcheck.cjs").write_text(check)
     (root / ".env").touch()  # empty base config for compose down
     try:
         if not docker_ops.compose_up(str(compose), str(env_file), project, env=values):
@@ -79,6 +80,12 @@ def check_compose(root):
                 time.sleep(1)
             else:
                 raise RuntimeError("Credential probe did not become healthy")
+            for kind in ("preflight", "cron"):
+                digest = subprocess.check_output([
+                    "docker", "exec", container, "sha256sum", "/run/secrets/lattice_" + kind
+                ], text=True).split()[0]
+                if digest != hashlib.sha256(values[kind.upper() + "_SECRET"].encode()).hexdigest():
+                    raise RuntimeError("Mounted credential differs from the supplied value")
         print("Non-root Compose app and health probe passed before and after restart")
     finally:
         subprocess.run(["docker", "compose", "-p", project, "down", "--remove-orphans"],
