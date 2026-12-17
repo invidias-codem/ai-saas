@@ -28,6 +28,10 @@ import { useFileUpload } from "@/components/chat/useFileUpload";
 import { useSessionSync } from "@/components/chat/useSessionSync";
 import { useMemoryInsights } from "@/components/chat/useMemoryInsights";
 import { MemoryInsights } from "@/components/chat/MemoryInsights";
+import { GenerationReview, type Draft } from "@/components/weaver-genesis/GenerationReview";
+import { suggestFormat } from "@/lib/ucol/routing/generation";
+import { StylePicker, useNoteStyle } from "@/components/weaver-genesis/NoteTools";
+import { ThreadIdentity } from "@/components/weaver-genesis/ThreadIdentity";
 import { useChatStream } from "@/components/chat/useChatStream";
 import { Composer } from "@/components/chat/Composer";
 import { RuntimeStatusBar } from "@/components/chat/RuntimeStatusBar";
@@ -205,11 +209,13 @@ function ConversationPageGlobalWrapper({
   initialMessages = [],
   conversationContext,
   initialConsultantGreeting,
+  weaverHome,
 }: {
   conversationId: string;
   initialMessages?: any[];
   conversationContext: ConversationContext;
   initialConsultantGreeting?: string | null;
+  weaverHome?: string;
 }) {
   return (
     <ModelProvider>
@@ -218,6 +224,7 @@ function ConversationPageGlobalWrapper({
         initialMessages={initialMessages}
         conversationContext={conversationContext}
         initialConsultantGreeting={initialConsultantGreeting}
+        weaverHome={weaverHome}
       />
     </ModelProvider>
   )
@@ -229,11 +236,13 @@ function ConversationPage({
   initialMessages,
   conversationContext,
   initialConsultantGreeting,
+  weaverHome,
 }: {
   conversationId: string;
   initialMessages: any[];
   conversationContext: ConversationContext;
   initialConsultantGreeting?: string | null;
+  weaverHome?: string;
 }) {
   const t = useTranslations("Conversation");
 
@@ -244,7 +253,12 @@ function ConversationPage({
     timestamp: new Date(msg.timestamp),
     sources: msg.sources
   })), [initialMessages]);
-  const { messages: supabaseMessages } = useSupabaseChat(conversationId, convertedInitialMessages);
+  // Weaver history is server-prefetched behind a fresh plan check. Avoid a
+  // second, ungated realtime feed that would also discard media metadata.
+  const { messages: supabaseMessages } = useSupabaseChat(weaverHome ? "" : conversationId, convertedInitialMessages);
+  const style = useNoteStyle(Boolean(weaverHome));
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [generating, setGenerating] = useState(false);
   const { agentMode } = useModel(); // Use Agentic Mode Context
   const [messages, setMessages] = useState<Message[]>(() => 
     initialMessages.map(msg => ({
@@ -259,7 +273,7 @@ function ConversationPage({
   const [error, setError] = useState<string | null>(null);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [showContextSheet, setShowContextSheet] = useState(false);
-  const [showGreeting, setShowGreeting] = useState<boolean>(() => Boolean(initialConsultantGreeting));
+  const [showGreeting, setShowGreeting] = useState<boolean>(() => Boolean(initialConsultantGreeting || (weaverHome && !initialMessages.length)));
   const [uploadedDocs, setUploadedDocs] = useState<UploadedDoc[]>([]);
   const [showFileGateNudge, setShowFileGateNudge] = useState(false);
   const { open: openPricingModal } = usePricingModal();
@@ -267,7 +281,7 @@ function ConversationPage({
   // Sync Supabase messages to local state with deduplication.
   // Genuine external-state synchronization (external store → local state).
   useEffect(() => {
-    if (supabaseMessages && supabaseMessages.length > 0) {
+    if (!weaverHome && supabaseMessages && supabaseMessages.length > 0) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setMessages(prev => {
         // Merge: keep optimistic user messages not yet in Supabase
@@ -277,10 +291,9 @@ function ConversationPage({
         );
         return [...supabaseMessages, ...pendingOptimistic];
       });
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setShowGreeting(false);
     }
-  }, [supabaseMessages]);
+  }, [supabaseMessages, weaverHome]);
 
   // File attachment lifecycle (T2): upload state transitions + GCS/base64 logic.
   const {
@@ -294,7 +307,7 @@ function ConversationPage({
     retryFile,
     clearFile,
     buildFilePayloads,
-  } = useFileUpload(setError);
+  } = useFileUpload(setError, Boolean(weaverHome));
   const [userId, setUserId] = useState("");
   const [debugExecutionMode, setDebugExecutionMode] = useState<string | undefined>(undefined);
   const [debugIntent, setDebugIntent] = useState<string | undefined>(undefined);
@@ -320,6 +333,22 @@ function ConversationPage({
     window.location.href = "/api/integrations/github/auth"; // Trigger OAuth
   };
 
+  const startChat = async () => {
+    if (weaverHome && conversationContext.workspaceId) {
+      const url = new URL(weaverHome, window.location.origin);
+      url.pathname = url.pathname.replace(/\/weaver\/genesis$/, "/conversation/new");
+      url.searchParams.set("workspaceId", conversationContext.workspaceId);
+      url.searchParams.set("surface", "weaver");
+      window.location.assign(url);
+      return;
+    }
+    const newConv = await createNewConversation();
+    if (newConv) {
+      clearSessionMemoryStorage(conversationId);
+      window.location.href = `/conversation/${newConv.id}`;
+    }
+  };
+
   // Refs
   useSessionCleanup();
 
@@ -343,6 +372,7 @@ function ConversationPage({
     multiDeviceStatus,
     sessionRestored,
   } = useSessionSync({
+    enabled: !weaverHome,
     conversationId,
     userId,
     messages,
@@ -353,6 +383,7 @@ function ConversationPage({
 
   // --- Core streaming pipeline (T6): input + submit + stream parsing ---
   const {
+    responseStyle,
     userInput,
     setUserInput,
     loading,
@@ -362,6 +393,13 @@ function ConversationPage({
     handleSendMessage,
     handleKeyPress,
   } = useChatStream({
+    weaver: Boolean(weaverHome),
+    styleChoice: style.choice,
+    reviewGeneration: weaverHome ? prompt => {
+      const format = suggestFormat(prompt);
+      if (format) setDraft({ format, prompt });
+      return Boolean(format);
+    } : undefined,
     conversationId,
     userId,
     agentMode,
@@ -403,12 +441,22 @@ function ConversationPage({
 
       {/* Header - Compact: structural nav + overflow menu */}
       <header className="flex-none px-3 py-2 sm:px-4 sm:py-3 border-b border-border bg-card z-20 flex items-center justify-between sticky top-0">
+        {weaverHome ? (
+          <ThreadIdentity
+            home={weaverHome}
+            busy={loading || streaming || generating}
+            responding={Boolean(streamingContent)}
+            error={Boolean(error)}
+          />
+        ) : (
         <div className="flex items-center gap-2 min-w-0">
           <div className="h-8 w-8 rounded-lg bg-accent flex items-center justify-center shrink-0">
             <ChatBubbleIcon className="h-4 w-4 text-primary" />
           </div>
           <h1 className="text-sm font-semibold leading-tight truncate">Weaver</h1>
         </div>
+
+        )}
 
         {/* Desktop-only indicators */}
         <div className="hidden lg:flex items-center gap-2">
@@ -437,13 +485,7 @@ function ConversationPage({
             variant="outline"
             size="sm"
             className="h-7 text-xs gap-1"
-            onClick={async () => {
-              const newConv = await createNewConversation();
-              if (newConv) {
-                clearSessionMemoryStorage(conversationId);
-                window.location.href = `/conversation/${newConv.id}`;
-              }
-            }}
+            onClick={startChat}
           >
             <Plus className="h-3 w-3" />
             New Chat
@@ -496,13 +538,7 @@ function ConversationPage({
                 variant="outline"
                 size="sm"
                 className="w-full justify-start gap-2"
-                onClick={async () => {
-                  const newConv = await createNewConversation();
-                  if (newConv) {
-                    clearSessionMemoryStorage(conversationId);
-                    window.location.href = `/conversation/${newConv.id}`;
-                  }
-                }}
+                onClick={startChat}
               >
                 <Plus className="h-4 w-4" />
                 New Chat
@@ -521,12 +557,13 @@ function ConversationPage({
         </Sheet>
       </header>
 
+      {weaverHome && <StylePicker {...style} resolved={responseStyle} />}
       {/* Main Chat Area - Flex grow with native scroll for better mobile feel */}
       <div ref={chatContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden w-full motion-safe:scroll-smooth">
         <div className="max-w-3xl mx-auto w-full px-4 py-6 md:px-6 min-h-0">
 
           {/* Context Summary Chip — collapsed on mobile, expanded on desktop */}
-          {(conversationContext.workspaceName || conversationContext.operatingProfileName) && (
+          {!weaverHome && (conversationContext.workspaceName || conversationContext.operatingProfileName) && (
             <div className="mb-4">
               <Sheet open={showContextSheet} onOpenChange={setShowContextSheet}>
                 <SheetTrigger asChild>
@@ -590,10 +627,10 @@ function ConversationPage({
             </div>
           )}
 
-          <ContextualNudge 
+          {!weaverHome && <ContextualNudge 
             className="mb-6 animate-in fade-in slide-in-from-top-2 duration-500" 
             actionIntended={agentMode === 'agentic' ? 'agentic execution' : undefined} 
-          />
+          />}
 
           {/* Greeting / Empty State */}
           {showGreeting && (
@@ -603,22 +640,27 @@ function ConversationPage({
               </div>
               <div className="space-y-2 max-w-xl mb-6">
                 <h2 className="text-2xl md:text-3xl font-semibold tracking-tight text-foreground">
-                  {initialConsultantGreeting ? 'Your consultant is ready' : 'What would you like to explore?'}
+                  {weaverHome ? 'What’s on your mind?' : initialConsultantGreeting ? 'Your consultant is ready' : 'What would you like to explore?'}
                 </h2>
                 <p className="text-muted-foreground text-sm md:text-base leading-relaxed">
-                  {initialConsultantGreeting
+                  {weaverHome ? 'Talk something through, research a question or start a project. Auto adapts to your recent messages in this note.' : initialConsultantGreeting
                     ? initialConsultantGreeting
                     : 'Start a conversation, attach a file, or choose a prompt below to see Lattice in action.'}
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-2xl">
-                {[
+                {(weaverHome ? [
+                  'Help me research a question and check the sources',
+                  'I want to talk about my day. Just listen for now.',
+                  'Turn my ideas into a plan with next steps',
+                  'Make a funny reaction GIF',
+                ] : [
                   'Help me think through an architecture decision',
                   'Review this code and suggest improvements',
                   'Research a topic and summarize what you find',
                   'Generate an image from a short description',
-                ].map((suggestion) => (
+                ]).map((suggestion) => (
                   <button
                     key={suggestion}
                     onClick={() => setUserInput(suggestion)}
@@ -789,6 +831,7 @@ function ConversationPage({
                       )}
                       {msg.approvalRequest && (
                         <MediaApprovalCard
+                          weaver={Boolean(weaverHome)}
                           approvalRequest={msg.approvalRequest}
                           onResolved={(media) => {
                             setMessages((prev) =>
@@ -804,7 +847,7 @@ function ConversationPage({
                       {msg.media && msg.media.length > 0 && (
                         <div className="mt-3">
                           {msg.media.map((env, i) => (
-                            <InlineMediaCard key={`${msg.timestamp.getTime()}-media-${i}`} envelope={env} />
+                            <InlineMediaCard allowGif={Boolean(weaverHome)} key={`${msg.timestamp.getTime()}-media-${i}`} envelope={env} />
                           ))}
                         </div>
                       )}
@@ -855,7 +898,33 @@ function ConversationPage({
       {showScrollButton && <ScrollToBottom onClick={scrollToBottom} />}
 
       {/* Input Area - Floating & Glassmorphism */}
-      <Composer
+      {weaverHome && draft ? (
+        <GenerationReview
+          draft={draft}
+          context={messages.slice(-2).map(m => m.text.slice(0, 320)).join("\n")}
+          conversationId={conversationId}
+          setBusy={setGenerating}
+          upgrade={openPricingModal}
+          close={() => setDraft(null)}
+          chatOnly={() => { setDraft(null); void handleSendMessage(true); }}
+          complete={(prompt, text, media) => {
+            setShowGreeting(false);
+            setMessages(previous => [...previous,
+              { text: prompt, role: "user", timestamp: new Date() },
+              { text, role: "bot", timestamp: new Date(), media },
+            ]);
+            setUserInput("");
+            setDraft(null);
+            requestAnimationFrame(() => bottomRef.current?.scrollIntoView());
+          }}
+        />
+      ) : <Composer
+        useLocalNote={weaverHome ? (text, replace) => setUserInput(previous => !replace && previous && previous !== text
+          ? previous + "\n" + text : text) : undefined}
+        create={weaverHome && !selectedFiles.length ? () => setDraft({
+          format: suggestFormat(userInput) ?? 'image', prompt: userInput,
+        }) : undefined}
+        archivalEnabled={!weaverHome}
         workspaceId={conversationContext.workspaceId}
         userInput={userInput}
         loading={loading}
@@ -867,14 +936,14 @@ function ConversationPage({
         uploadedDocs={uploadedDocs}
         setUploadedDocs={setUploadedDocs}
         handleInputChange={handleInputChange}
-        handleSendMessage={handleSendMessage}
+        handleSendMessage={() => void handleSendMessage()}
         handleKeyPress={handleKeyPress}
         handleFileChange={handleFileChange}
         attachFiles={attachFiles}
         togglePreview={togglePreview}
         removeFile={removeFile}
         retryFile={retryFile}
-      />
+      />}
     </div>
   );
 }

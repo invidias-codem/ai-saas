@@ -1,3 +1,4 @@
+import { AuthorizedConversation } from '@/lib/ucol/routing/authorizedConversation';
 import { NextResponse } from 'next/server';
 import { ConversationRequestSchema, generateConversationReply } from '@/lib/llm/conversationEngine';
 import { requireAuth, handleAuthError } from '@/lib/security/apiAuth';
@@ -79,8 +80,11 @@ export async function POST(req: Request) {
       console.warn('[Analyze] Payload flagged as compressed but no base64Data present.');
     }
 
+    const scope = req instanceof AuthorizedConversation ? req.scope : null;
+    if (scope && scope.owner !== user.userId) return NextResponse.json({ error: 'Conversation unavailable' }, { status: 404 });
     const normalized = {
       ...body,
+      workspaceId: scope?.workspaceId ?? body.workspaceId,
       mode: (body.fileData || hasMultiImageField) ? 'quality' : (body.mode || 'quality'),
       fileData: body.fileData ? decompressLzStringPayload(body.fileData) : undefined,
       fileDataList: hasMultiImageField ? body.fileDataList : undefined,
@@ -150,9 +154,12 @@ export async function POST(req: Request) {
     const resolved = await resolveRuntimeContext({
       userId: user.userId,
       surface: 'web',
-      conversationId: null,
-      strictValidation: false,
+      conversationId: scope?.conversationId ?? null,
+      workspaceId: scope?.workspaceId,
+      operatingProfileId: scope?.profileId,
+      strictValidation: Boolean(scope),
     });
+    if (scope && resolved.error) return NextResponse.json({ error: 'Context unavailable' }, { status: resolved.error.status });
 
     const routingDecision = buildInitialRoutingDecision({
       request: {
@@ -212,13 +219,14 @@ export async function POST(req: Request) {
         userId: user.userId,
         clerkUser,
         request: validationResult.data,
-        conversationId: null,
+        conversationId: scope?.conversationId ?? null,
       },
       {
         mode: normalized.mode,
         signal: req.signal,
         memoryPlan: routingDecision.memoryPlan,
         personaSession,
+        responseStyle: req instanceof AuthorizedConversation ? req.style : undefined,
       }
     );
 

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Image from "next/image";
 import { MediaEnvelope } from "@/lib/media/envelope";
 import { GenerationLoading, GenerationError, GenerationEmpty } from "@/components/media/GenerationStates";
+import { GifExport } from "@/components/weaver-genesis/GifExport";
 import { VideoResult } from '@/components/media/VideoResult';
 
 interface PolledPrediction {
@@ -26,12 +27,12 @@ function singleOutput(p: PolledPrediction): string | null {
  * Reuses `useMediaGeneration`'s status lifecycle implicitly via the same
  * Replicate status contract, and `GenerationStates` for loading/error/empty UI.
  */
-export function InlineMediaCard({ envelope }: { envelope: MediaEnvelope }) {
+export function InlineMediaCard({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?: boolean }) {
   if (envelope.type === "image") {
     return <ImageGrid urls={envelope.urls ?? []} />;
   }
 
-  return <AsyncMedia envelope={envelope} />;
+  return <AsyncMedia allowGif={allowGif} envelope={envelope} />;
 }
 
 function ImageGrid({ urls }: { urls: string[] }) {
@@ -42,14 +43,14 @@ function ImageGrid({ urls }: { urls: string[] }) {
     <div className="grid grid-cols-2 gap-2 mt-2">
       {urls.map((url) => (
         <div key={url} className="relative aspect-square rounded-xl overflow-hidden border border-border/50">
-          <Image alt="Generated" fill unoptimized src={url} className="object-cover" />
+          <Image alt="Generated" fill unoptimized src={url} className="object-contain" />
         </div>
       ))}
     </div>
   );
 }
 
-function AsyncMedia({ envelope }: { envelope: MediaEnvelope }) {
+function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?: boolean }) {
   const [status, setStatus] = useState<"processing" | "succeeded" | "failed">(
     envelope.pollUrl ? "processing" : "failed"
   );
@@ -110,6 +111,7 @@ function AsyncMedia({ envelope }: { envelope: MediaEnvelope }) {
 
   if (status === "succeeded" && url) {
     return envelope.type === "video" ? (
+      <>
       <VideoResult
         previewUrl={url}
         downloadUrl={downloadUrl}
@@ -119,6 +121,8 @@ function AsyncMedia({ envelope }: { envelope: MediaEnvelope }) {
         onPlaybackReady={() => setPlaybackError(null)}
         onRetry={() => { setPlaybackError(null); setPreviewAttempt(attempt => attempt + 1); }}
       />
+      {allowGif && <GifExport src={url} />}
+      </>
     ) : (
       <audio controls className="w-full rounded-xl mt-2" src={url} />
     );
