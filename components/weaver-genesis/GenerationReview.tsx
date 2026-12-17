@@ -1,6 +1,9 @@
 'use client';
 
-import { useRef, useState, type FormEvent } from 'react';
+import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
+import { adaptiveRequest, adaptiveTask, planGeneration } from '@/lib/ucol/routing/adaptiveGeneration';
+import { GenerationPricing } from './ThreadIdentity';
+import { useContext, useRef, useState, type FormEvent } from 'react';
 import { formats, generationRequest, type Format } from '@/lib/ucol/routing/generation';
 import type { MediaEnvelope } from '@/lib/media/envelope';
 import {
@@ -13,13 +16,29 @@ export type Draft = { prompt: string; format: Format };
 const labels = { image: 'Image', video: 'Video', meme: 'Video meme', gif: 'GIF', code: 'Code Builder', music: 'Music' };
 const imageUses = {
   'My own style': '',
-  Work: 'Use a professional layout with a clear focal point and room for a headline.',
+  Work: 'Use a professional layout with a clear focal point and a clean composition.',
   Education: 'Show the main idea clearly with a simple, uncluttered illustration.',
   Fun: 'Use a playful composition with a surprising visual detail.',
 };
 const direction: Partial<Record<Format, string>> = {
   gif: 'Make a short, silent reaction with a seamless loop.',
   meme: 'Make a video meme with a quick setup and an expressive punchline.',
+};
+
+function initialOptions(format: Format, prompt: string): Record<string, string> {
+  switch (format) {
+    case 'image': return { design: 'auto', amount: '1', resolution: /\b(poster|flyer|invitation)\b/i.test(prompt) ? '3:4' : '1:1' };
+    case 'music': return { duration: '30' };
+    case 'gif':
+    case 'meme': return { aspectRatio: '9:16', resolution: '480p' };
+    case 'video': return { aspectRatio: '16:9', duration: '4', resolution: '720p', audio: 'sound' };
+    case 'code': return {};
+  }
+}
+
+const descriptions = {
+  flux: 'Everyday image', poster: 'Text and layout', reaction: 'Silent reaction · about 5 seconds',
+  clip: 'Cinematic video', music: 'Instrumental · 30 seconds',
 };
 
 function Choice({ name, title, options, initial }: {
@@ -54,16 +73,45 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
   const [error, setError] = useState('');
   const [archive, setArchive] = useState<Blob>();
   const locked = useRef(false);
+  const pricing = useContext(GenerationPricing);
+  const adaptive = !!pricing && format !== 'code';
+  const [options, setOptions] = useState(() => initialOptions(draft.format, draft.prompt));
+  const submission = useRef<{ key: string; id: string } | null>(null);
   const video = format === 'gif' || format === 'meme' || format === 'video';
   const guidance = format === 'image' ? imageUses[purpose] : direction[format];
   const finalPrompt = [prompt.trim(), guidance].filter(Boolean).join('\n');
+  const reviewed = adaptiveTask.safeParse({ ...options, format, prompt: finalPrompt });
+  const plan = adaptive && pricing && pricing !== 'unavailable' && reviewed.success && prompt.trim()
+    ? planGeneration(reviewed.data, pricing) : null;
+
+  function select(name: string, title: string, values: MediaOption[]) {
+    return <label>{title}
+      <select value={options[name]} onChange={event => {
+        const value = event.target.value;
+        setOptions(previous => ({ ...previous, [name]: value,
+          ...(format === 'video' && name === 'resolution' && value === '1080p' ? { duration: '8' } : {}),
+        }));
+        setError('');
+      }}>
+        {values.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    </label>;
+  }
   const limit = format === 'music' ? 1000 : 5000;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (locked.current) return;
     const fields = Object.fromEntries(new FormData(event.currentTarget));
-    const parsed = generationRequest.safeParse({
+    if (adaptive && !plan) return;
+    if (plan && reviewed.success) {
+      const key = JSON.stringify([conversationId, reviewed.data, plan.quote]);
+      if (submission.current?.key !== key) submission.current = { key, id: crypto.randomUUID() };
+    }
+    const parsed = plan && reviewed.success
+      ? adaptiveRequest.safeParse({ conversationId, confirmed: true, task: reviewed.data,
+        quote: plan.quote, requestId: submission.current?.id })
+      : generationRequest.safeParse({
       conversationId, confirmed: true, task: { ...fields, format, prompt: finalPrompt },
     });
     if (!parsed.success || !prompt.trim()) {
@@ -75,12 +123,14 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
     setPending(true);
     setError('');
     try {
-      const response = await fetch('/api/weaver/conversation/generate', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(parsed.data),
+      const response = await fetch(conversationEndpoint, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...operationHeaders('generate') }, body: JSON.stringify(parsed.data),
       });
       if (!response.ok) {
         if (response.headers.get('X-Weaver-Access') === 'premium-required') upgrade();
-        setError(response.status === 402 ? 'You need more credits for this request.' :
+        if (response.status === 402 || response.status === 429) submission.current = null;
+        setError(response.status === 409 ? 'This request was submitted or the price changed. Check history before starting a new request.' :
+          response.status === 402 ? 'You need more credits for this request.' :
           response.status === 429 ? 'Too many requests. Wait a moment and try again.' :
           response.status === 403 ? 'Your plan does not allow this request.' :
           'Could not verify this request. Check your history before trying again.');
@@ -128,7 +178,7 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
       </div>
       <div className="review-options">
         {formats.map(item => <button key={item} type="button" aria-pressed={item === format}
-          onClick={() => { setFormat(item); setError(''); }}>{labels[item]}</button>)}
+          onClick={() => { setFormat(item); setOptions(initialOptions(item, prompt)); setError(''); }}>{labels[item]}</button>)}
       </div>
       <label>Description
         <textarea rows={3} autoFocus value={prompt} required placeholder="Tell me what you have in mind…"
@@ -145,25 +195,48 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
               {Object.keys(imageUses).map(option => <option key={option}>{option}</option>)}
             </select>
           </label>
-          <Choice title="Shape" name="resolution" options={imageResolutionOptions}
-            initial={/\b(poster|flyer)\b/i.test(prompt) ? '3:4' : '1:1'} />
-          <Choice title="Images" name="amount" options={imageAmountOptions} />
-          <Choice title="Model" name="model" options={imageModelOptions} />
+          {adaptive ? <>
+            {select('resolution', 'Shape', imageResolutionOptions)}
+            {select('amount', 'Images', imageAmountOptions)}
+            {select('design', 'Focus', [
+              { value: 'auto', label: 'Auto' }, { value: 'illustration', label: 'Illustration' },
+              { value: 'typography', label: 'Text and layout' },
+            ])}
+          </> : <>
+            <Choice title="Shape" name="resolution" options={imageResolutionOptions}
+              initial={/\b(poster|flyer)\b/i.test(prompt) ? '3:4' : '1:1'} />
+            <Choice title="Images" name="amount" options={imageAmountOptions} />
+            <Choice title="Model" name="model" options={imageModelOptions} />
+          </>}
         </>}
-        {video && <>
+        {adaptive && video && <>
+          {select('aspectRatio', 'Shape', videoAspectRatioOptions.filter(item => item.value !== '1:1'))}
+          {format === 'video' ? <>
+            {select('resolution', 'Quality', videoResolutionOptions)}
+            {select('duration', 'Length', videoDurationOptions.filter(item => options.resolution !== '1080p' || item.value === '8'))}
+            {select('audio', 'Audio', [{ value: 'sound', label: 'With sound' }, { value: 'silent', label: 'Silent' }])}
+          </> : select('resolution', 'Quality', [{ value: '480p', label: '480p' }, { value: '720p', label: '720p' }])}
+        </>}
+        {!adaptive && video && <>
           <Choice title="Shape" name="aspectRatio" options={videoAspectRatioOptions} initial={format === 'video' ? '16:9' : '9:16'} />
           <Choice title="Length" name="duration" options={videoDurationOptions} />
           <Choice title="Quality" name="resolution" options={videoResolutionOptions} />
         </>}
-        {format === 'music' && <Choice title="Length" name="duration"
+        {!adaptive && format === 'music' && <Choice title="Length" name="duration"
           options={['8', '15', '30'].map(value => ({ value, label: value + ' seconds' }))} />}
         {format === 'code' && <Choice title="Build mode" name="mode"
           options={[{ value: 'fast', label: 'Fast · single pass' }, { value: 'full', label: 'Full · review loop' }]} />}
       </div>
+      {adaptive && <p role="status" aria-live="polite">
+        {pricing === 'unavailable' ? 'Generation pricing is unavailable. Please try later.' :
+          plan ? <>{descriptions[plan.route]} · {plan.quote.credits === 0 ? 'Included with your plan'
+            : plan.quote.credits + (plan.quote.credits === 1 ? ' credit' : ' credits')}</>
+          : !prompt.trim() ? 'Enter a description to see your cost.' : 'Check your settings and description length.'}
+      </p>}
       {error && <p role="alert">{error}</p>}
       <div className="review-actions">
         {draft.prompt.trim() && <button type="button" onClick={chatOnly}>Send original as chat</button>}
-        <button className="confirm" type="submit" disabled={!prompt.trim()}>
+        <button className="confirm" type="submit" disabled={!prompt.trim() || (adaptive && !plan)}>
           {pending ? 'Creating…' : 'Generate ' + labels[format]}
         </button>
       </div>

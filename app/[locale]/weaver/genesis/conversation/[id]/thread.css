@@ -65,3 +65,31 @@
   .generation-review .review-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .generation-review .review-fields > label:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
+.weaver-thread .note-style, .weaver-thread .note-style label,
+.weaver-thread .note-actions, .weaver-thread .local-actions {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+}
+.weaver-thread .note-style {
+  width: min(100%, 770px); margin: 0 auto; padding: 6px 15px;
+  color: #e4d7e1; font-size: .85rem;
+}
+.weaver-thread .note-style select {
+  min-height: 44px; color: #ffd1ae; padding: 0 12px;
+  background: #231d2a; border: 1px solid #ffffff26; border-radius: 18px;
+}
+.weaver-thread .note-actions { max-width: 100%; }
+.weaver-thread .note-actions button, .weaver-thread .local-actions button { display: inline-flex; align-items: center; gap: 6px; }
+.weaver-thread .device-notes {
+  width: min(96%, 510px); max-height: 84dvh; padding: 20px; margin: auto; overflow-y: auto;
+  background: #211c27; color: #fff9f3; border: 1px solid #ffffff29; border-radius: 24px;
+}
+.weaver-thread .device-notes::backdrop { background: #100e19ab; backdrop-filter: blur(8px); }
+.weaver-thread .device-notes .note-style { padding: 0; }
+.weaver-thread .device-notes h2 { font: 1.65rem Georgia,serif; }
+.weaver-thread .device-notes p { font-size: .9rem; color: #d9cddb; margin: 12px 0; }
+.weaver-thread .device-notes textarea { width: 100%; padding: 12px; color: inherit; background: #17131e; border-radius: 14px; }
+.weaver-thread .device-notes button { color: #ffd1ae; font-size: .9rem; min-height: 44px; }
+.weaver-thread .device-notes button:disabled { opacity: .5; }
+.weaver-thread .device-entry { width: 100%; text-align: left; border-top: 1px solid #ffffff24; overflow-wrap: anywhere; }
+.weaver-thread .note-tasks label { display: flex; gap: 10px; align-items: center; min-height: 44px; overflow-wrap: anywhere; }
+.weaver-thread .note-tasks input { width: 20px; height: 20px; flex-shrink: 0; accent-color: #ffd1ae; }

@@ -1,5 +1,6 @@
 "use client";
 
+import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
 import { useState } from "react";
 import { Check, X } from "lucide-react";
 import { ApprovalEnvelope, MediaEnvelope } from "@/lib/media/envelope";
@@ -41,9 +42,9 @@ export function MediaApprovalCard({ weaver, approvalRequest, onResolved }: Media
   const resolve = async (approved: boolean) => {
     setState("resolving");
     try {
-      const res = await fetch(weaver ? "/api/weaver/conversation/approval" : "/api/approval/resume", {
+      const res = await fetch(weaver ? conversationEndpoint : "/api/approval/resume", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(weaver ? operationHeaders("approval") : {}) },
         body: JSON.stringify({ approvalId: approvalRequest.approvalId, approved }),
       });
       const data = await res.json().catch(() => ({}));

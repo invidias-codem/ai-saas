@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { auth } from '@clerk/nextjs/server';
 import { supabaseAdmin } from '@/lib/supabaseClient';
 import { requireCreationPlan, PlanAuthorizationError } from '@/lib/security/creationPlan';
+import { ensureDefaultOperatingProfile } from '@/lib/workspaces/operatingProfiles';
 import { getDefaultWorkspace } from '@/lib/workspaces/defaultWorkspace';
 import { resolveWorkspaceForNewConversation } from '@/lib/conversations/routing';
 
@@ -58,7 +59,7 @@ export async function GET(req: Request, { params }: RouteContext) {
   }
 
   // An expired workspace selection must never silently switch a Weaver chat.
-  if (weaver && !requestedWorkspaceOwned) redirect(`/${locale}/weaver/genesis#history`);
+  if (weaver && requestedWorkspaceId !== null && !requestedWorkspaceOwned) redirect(`/${locale}/weaver/genesis#history`);
   const defaultWorkspace = requestedWorkspaceOwned
     ? null
     : await getDefaultWorkspace(userId);
@@ -73,13 +74,15 @@ export async function GET(req: Request, { params }: RouteContext) {
     redirect(`/${locale}/onboarding`);
   }
 
+  const profileId = workspace.default_operating_profile_id ||
+    (weaver ? (await ensureDefaultOperatingProfile(userId)).id : null);
   const { data: conversation, error } = await supabaseAdmin
     .from('conversations')
     .insert({
       user_id: userId,
       workspace_id: workspace.id,
-      operating_profile_id: workspace.default_operating_profile_id || null,
-      title: 'New Conversation',
+      operating_profile_id: profileId,
+      title: weaver ? 'New note' : 'New Conversation',
       is_deleted: false,
       is_archived: false,
     })

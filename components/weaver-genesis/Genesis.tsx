@@ -1,6 +1,6 @@
 'use client';
 
-import { useAuth, useUser } from '@clerk/nextjs';
+import { UserButton, useAuth, useUser } from '@clerk/nextjs';
 import {
   AudioLines, CircleDashed, CircleDot, CircleHelp, CirclePlay, Compass,
   LayoutGrid, LockKeyhole, MoveHorizontal, Scan, SlidersVertical,
@@ -33,7 +33,7 @@ export function Genesis({ locale, access, owner, organization }: {
   owner: string;
   organization: string | null;
 }) {
-  const dashboardHref = '/' + locale + '/dashboard';
+  const dashboardHref = '/' + locale + '/weaver/genesis';
   const { isLoaded, userId, orgId } = useAuth();
   const { user } = useUser();
   const hydrated = useSyncExternalStore(subscribe, client, server);
@@ -61,6 +61,7 @@ function GenesisShell({ scope, initials, dashboardHref, access, base }: {
   const [view, setView] = useState<View>(() => viewFor(location.hash));
   const [draft, setDraft] = useState(state.data.settings);
   const premium = access.kind === 'premium';
+  const [workspace, setWorkspace] = useState(() => premium ? access.history.workspaces[0]?.id ?? '' : '');
   const [progress, setProgress] = useState(() => readProgress(scope));
   const [panel, setPanel] = useState<Panel | null>(() => location.hash === '#history' ? 'History' : null);
   const invite = access.kind === 'free' && showInvitation(progress, premium);
@@ -166,7 +167,7 @@ function GenesisShell({ scope, initials, dashboardHref, access, base }: {
   };
   const title = panel === 'Conversation' || panel === 'History'
     ? premium ? 'Conversations' : access.kind === 'free' ? 'Your next chapter' : 'Access unavailable'
-    : panel === 'Edit' ? notes[editIndex]?.title ?? 'New note'
+    : panel === 'Edit' ? notes[editIndex]?.title ?? 'New local note'
     : panel === 'Guide' ? 'Meet your pulse'
     : panel === 'Reset' ? 'Reset your pulse?'
     : panel === 'Delete' ? 'Delete this item?' : panel;
@@ -174,7 +175,7 @@ function GenesisShell({ scope, initials, dashboardHref, access, base }: {
   return (
     <div lang="en" className={'weaver-genesis ' + view.toLowerCase()}>
       <header>
-        <a className="brand" href={dashboardHref} aria-label="Lattice OS dashboard">
+        <a className="brand" href={dashboardHref} aria-label="Weaver home">
           <svg width="36" height="38" viewBox="0 0 36 38" fill="none" stroke="currentColor"
             strokeWidth="1.55" strokeLinejoin="round" aria-hidden="true">
             <path d="M18 2 34 11 18 20 2 11Z M18 10 34 19 18 28 2 19Z M18 18 34 27 18 36 2 27Z" />
@@ -245,7 +246,7 @@ function GenesisShell({ scope, initials, dashboardHref, access, base }: {
         )}
 
         {view === 'Workspace' && (
-          <Workspace notes={notes} premium={premium} conversations={() => setPanel('History')}
+          <Workspace workspace={workspace} setWorkspace={setWorkspace} notes={notes} access={access} base={base} conversations={() => setPanel('History')}
             edit={index => { setEditIndex(index); setPanel('Edit'); }}
             remove={index => { setEditIndex(index); setPanel('Delete'); }} />
         )}
@@ -255,20 +256,21 @@ function GenesisShell({ scope, initials, dashboardHref, access, base }: {
             <div className="kicker">Weaver</div>
             <h1>Profile</h1>
             <div className="panel">
+              <div className="row">Account<UserButton afterSignOutUrl={base} /></div>
               <div className="row">Companion<a className="link" href="#studio"><SlidersVertical size={20} />{settings.name}</a></div>
               <div className="row">Saved items<a className="link" href="#workspace">Workspace ({notes.length})</a></div>
               <div className="row">Storage<span>{state.sessionOnly ? 'Session only' : 'This browser'}</span></div>
-              <div className="row">Notes sync<span>Off</span></div>
+              <div className="row">Local note sync<span>Off</span></div>
               <div className="row">Weaver
                 <button className="link" onClick={() => setPanel('Conversation')}>
                   {premium ? 'Premium · Conversations' : access.kind === 'free' ? 'Explore Premium' : 'Check access'}
                 </button>
               </div>
-              <p className="note">Weaver notes and settings stay in this browser. Clearing site data removes them.
+              <p className="note">Local notes and settings stay in this browser. Clearing site data removes them.
                 Discovery prompts are prewritten. Premium conversations use your account and are separate from local notes.</p>
               <div className="actions">
                 <button className="pill" onClick={() => setPanel('Reset')}>Reset pulse settings</button>
-                <a className="pill" href={dashboardHref}>Dashboard</a>
+                <a className="pill" href="#workspace">Open notes</a>
               </div>
             </div>
           </section>
@@ -283,7 +285,7 @@ function GenesisShell({ scope, initials, dashboardHref, access, base }: {
       {panel && title && (
         <Dialog title={title} close={close} sheet={panel === 'History' || panel === 'Conversation'}>
           {(panel === 'History' || panel === 'Conversation') && (
-            access.kind === 'premium' ? <Continuity history={access.history} base={base} search={panel === 'History'} />
+            access.kind === 'premium' ? <Continuity workspace={workspace} setWorkspace={setWorkspace} history={access.history} base={base} search={panel === 'History'} />
               : access.kind === 'free' ? <NextChapter name={settings.name} base={base} close={close} />
                 : <><p>We couldn’t load your conversations. Discovery and Studio are still available.</p>
                   <button className="pill" onClick={() => location.reload()}>Retry</button></>

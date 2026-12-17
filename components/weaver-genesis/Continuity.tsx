@@ -27,22 +27,18 @@ export function NextChapter({ name, base, close }: { name: string; base: string;
   );
 }
 
-export function Continuity({ history, base, search }: {
+export function Continuity({ history, base, search, workspace, setWorkspace }: {
+  workspace: string;
+  setWorkspace: (id: string) => void;
   history: ContinuityData;
   base: string;
   search: boolean;
 }) {
-  const [workspace, setWorkspace] = useState(history.workspaces[0]?.id ?? '');
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState(false);
   const submitted = useRef(false);
   const items = history.conversations.filter(item => item.workspaceId === workspace &&
     item.title.toLowerCase().includes(query.trim().toLowerCase()));
-
-  if (!workspace) return <>
-    <p>Choose a workspace to start your first conversation.</p>
-    <a className="pill primary" href={base + '/dashboard'}>Set up workspace</a>
-  </>;
 
   return (
     <>
@@ -52,16 +48,16 @@ export function Continuity({ history, base, search }: {
         setPending(true);
       }}>
         <input type="hidden" name="surface" value="weaver" />
-        <label>Workspace
+        {workspace && <label>Workspace
           <select name="workspaceId" value={workspace} onChange={e => {
             setWorkspace(e.target.value);
             setQuery('');
           }}>
             {history.workspaces.map(w => <option value={w.id} key={w.id}>{w.name}</option>)}
           </select>
-        </label>
+        </label>}
         <button className="primary pill begin" type="submit" disabled={pending}>
-          <Plus size={18} aria-hidden />{pending ? 'Opening…' : 'New conversation'}
+          <Plus size={18} aria-hidden />{pending ? 'Opening…' : 'New note'}
         </button>
       </form>
       <label>Recent conversations

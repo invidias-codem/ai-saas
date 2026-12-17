@@ -123,6 +123,13 @@ async function getOrCreateGuestId(req: Request): Promise<string> {
 }
 
 export default clerkMiddleware(async (auth, req) => {
+    // The container has no Clerk session. Only this exact GET delegates to
+    // the route's mandatory PREFLIGHT_SECRET check before any database access.
+    if (req.method === 'GET' && req.nextUrl.pathname === '/api/preflight'
+        && req.headers.get('authorization')?.startsWith('Bearer ')) {
+        return NextResponse.next();
+    }
+
     // ─── GUEST SESSION COOKIE ─────────────────────
     // Generate/refresh guest_id before any routing so downstream
     // server components and API handlers can read it instantly.
@@ -223,6 +230,12 @@ export default clerkMiddleware(async (auth, req) => {
     } else {
         const { userId, redirectToSignIn } = await auth();
         if (!userId) return redirectToSignIn();
+        // Resolve old bookmarks before the dashboard layout fetches its sidebar.
+        if (/^\/(?:[a-z]{2}\/)?dashboard\/?$/.test(req.nextUrl.pathname)) {
+            const home = req.nextUrl.clone();
+            home.pathname = home.pathname.replace(/dashboard\/?$/, 'weaver/genesis');
+            return NextResponse.redirect(home);
+        }
         res = intlMiddleware(req) as NextResponse;
     }
 

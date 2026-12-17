@@ -412,3 +412,8 @@
   .weaver-genesis .genesis-sheet[open] { animation: weaver-sheet-in .24s ease-out; }
 }
 @keyframes weaver-sheet-in { from { opacity: 0; transform: translateY(28px); } }
+.weaver-genesis .note-thread { justify-content: flex-start; gap: 12px; }
+.weaver-genesis .note-thread span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.weaver-genesis .note-thread svg { color: var(--warm); flex-shrink: 0; }
+.weaver-genesis .note-tasks label { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; overflow-wrap: anywhere; }
+.weaver-genesis .note-tasks input { flex-shrink: 0; }

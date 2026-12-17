@@ -2,22 +2,32 @@
 
 import { useAuth } from '@clerk/nextjs';
 import { History, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Pricing } from '@/lib/ucol/routing/adaptiveGeneration';
+import { createContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { defaults, readSnapshot, storageKey } from './model';
 import { mountPulse } from './renderer';
 
-export function ThreadBoundary({ owner, organization, home, children }: {
+const subscribe = () => () => {};
+const client = () => true;
+const server = () => false;
+
+type ReviewPricing = Pricing | 'unavailable' | null;
+export const GenerationPricing = createContext<ReviewPricing>(null);
+
+export function ThreadBoundary({ owner, organization, home, children, pricing = null }: {
+  pricing?: ReviewPricing;
   owner: string;
   organization: string | null;
   home: string;
   children: ReactNode;
 }) {
   const { isLoaded, userId, orgId } = useAuth();
-  if (!isLoaded) return <p role="status">Opening conversation…</p>;
+  const hydrated = useSyncExternalStore(subscribe, client, server);
+  if (!hydrated || !isLoaded) return <p role="status">Opening conversation…</p>;
   if (owner !== userId || (orgId ?? null) !== organization) {
     return <a href={home}>Return to Weaver</a>;
   }
-  return <main className="weaver-thread dark">{children}</main>;
+  return <GenerationPricing.Provider value={pricing}><main className="weaver-thread dark">{children}</main></GenerationPricing.Provider>;
 }
 
 export function ThreadIdentity({ home, busy, responding, error }: {
@@ -42,7 +52,7 @@ export function ThreadIdentity({ home, busy, responding, error }: {
 
   return (
     <div className="thread-identity">
-      <a href={home} aria-label="Return to Discover"><X size={20} /></a>
+      <a href={home + '#workspace'} aria-label="Return to notes"><X size={20} /></a>
       <canvas ref={canvas} aria-hidden />
       <div>
         <h1>{settings.name}</h1>

@@ -1,4 +1,6 @@
-import { POST } from '@/app/api/weaver/conversation/[operation]/route';
+import { executeAdaptive } from '@/lib/ucol/routing/executeAdaptive';
+import { planGeneration } from '@/lib/ucol/routing/adaptiveGeneration';
+import { POST } from '@/app/api/weaver/conversation/route';
 import { GET as start } from '@/app/[locale]/(dashboard)/(routes)/conversation/new/route';
 import { weaverAccess } from '@/lib/conversations/weaver';
 import { supabaseAdmin } from '@/lib/supabaseClient';
@@ -10,6 +12,7 @@ import { POST as music } from '@/app/api/music/route';
 import { POST as chat } from '@/app/api/chat/route';
 import { GET as code } from '@/app/api/code-builder/stream/route';
 
+jest.mock('@/lib/ucol/routing/executeAdaptive', () => ({ executeAdaptive: jest.fn() }));
 jest.mock('@/lib/credits', () => ({ hasUnlimitedUsageAccess: jest.fn() }));
 jest.mock('@/lib/supabaseClient', () => ({ supabaseAdmin: { from: jest.fn() } }));
 jest.mock('@/lib/security/apiAuth', () => ({
@@ -34,12 +37,12 @@ const plan = hasUnlimitedUsageAccess as jest.Mock;
 function query(data: unknown, error: unknown = null) {
   const chain = () => jest.fn().mockReturnThis();
   return { data, error, select: chain(), eq: chain(), maybeSingle: chain(), order: chain(),
-    limit: chain(), insert: chain(), single: chain(), upsert: chain() };
+    limit: chain(), insert: chain(), update: chain(), single: chain(), upsert: chain() };
 }
 function request(operation: string, changes = {}) {
-  return POST(new Request('https://local.test/api/weaver/conversation/' + operation + '?mode=full', {
-    method: 'POST', body: JSON.stringify({ conversationId: id, ...changes }),
-  }), { params: Promise.resolve({ operation }) });
+  return POST(new Request('https://local.test/api/weaver/conversation?mode=full', {
+    method: 'POST', headers: { 'X-Weaver-Operation': operation }, body: JSON.stringify({ conversationId: id, ...changes }),
+  }));
 }
 function open() {
   return start(new Request('https://local.test/en/conversation/new?surface=weaver&workspaceId=w'),
@@ -48,14 +51,14 @@ function open() {
 function owned() {
   const thread = query({ id, workspace_id: 'w' });
   const workspace = query({ id: 'w', name: 'Private' });
-  from.mockReturnValueOnce(thread).mockReturnValueOnce(workspace);
+  from.mockReturnValueOnce(thread).mockReturnValueOnce(workspace).mockReturnValue(query(null));
   return { thread, workspace };
 }
 
 const originalEnv = process.env;
 afterEach(() => { process.env = originalEnv; });
 beforeEach(() => {
-  process.env = { ...originalEnv, STRIPE_EXPERT_PRICE_ID: '' };
+  process.env = { ...originalEnv, STRIPE_EXPERT_PRICE_ID: '', WEAVER_ADAPTIVE_GENERATION: 'false' };
   jest.resetAllMocks();
   (requireAuth as jest.Mock).mockResolvedValue({ userId: 'owner' });
   plan.mockResolvedValue(true);
@@ -154,4 +157,91 @@ test('do not retry a provider after a transcript failure or lose a credit denial
   expect(music).toHaveBeenCalledTimes(1);
   owned();
   expect((await request('generate', body)).status).toBe(402);
+});
+
+test('a new note creates one owned, profiled conversation and enters Weaver', async () => {
+  const workspace = query({ id: 'w', default_operating_profile_id: 'p' });
+  const conversation = query({ id });
+  from.mockReturnValueOnce(workspace).mockReturnValueOnce(conversation).mockReturnValueOnce(query(null));
+  await expect(open()).rejects.toThrow('/en/weaver/genesis/conversation/' + id);
+  expect(workspace.eq).toHaveBeenCalledWith('user_id', 'owner');
+  expect(conversation.insert).toHaveBeenCalledTimes(1);
+  expect(conversation.insert).toHaveBeenCalledWith(expect.objectContaining({
+    user_id: 'owner', workspace_id: 'w', operating_profile_id: 'p', title: 'New note',
+  }));
+});
+
+test('new accounts resolve their workspace only on explicit note creation', async () => {
+  const { getDefaultWorkspace } = await import('@/lib/workspaces/defaultWorkspace');
+  (getDefaultWorkspace as jest.Mock).mockResolvedValue({ id: 'w', default_operating_profile_id: 'p' });
+  from.mockReturnValueOnce(query({ id })).mockReturnValueOnce(query(null));
+  await expect(start(new Request('https://local.test/es/conversation/new?surface=weaver'),
+    { params: Promise.resolve({ locale: 'es' }) })).rejects.toThrow('/es/weaver/genesis/conversation/' + id);
+  expect(getDefaultWorkspace).toHaveBeenCalledWith('owner');
+});
+
+test('legacy dashboard entry goes directly to localized Weaver without a database write', async () => {
+  const { default: dashboard } = await import('@/app/[locale]/(dashboard)/(routes)/dashboard/page');
+  await expect(dashboard({ params: Promise.resolve({ locale: 'fr' }) })).rejects.toThrow('/fr/weaver/genesis');
+  expect(from).not.toHaveBeenCalled();
+});
+
+test('one authorized request binds upload context and reply style to this note', async () => {
+  const { POST: analyze } = await import('@/app/api/analyze-upload/route');
+  const { AuthorizedConversation } = await import('@/lib/ucol/routing/authorizedConversation');
+  owned();
+  const record = query(null);
+  from.mockReturnValueOnce(record);
+  (analyze as jest.Mock).mockResolvedValue(new Response('stream'));
+  const res = await POST(new Request('https://local.test/api/weaver/conversation', {
+    method: 'POST', headers: { 'X-Weaver-Operation': 'attach', 'X-Weaver-Style': 'Research' },
+    body: JSON.stringify({ conversationId: id, workspaceId: 'foreign', userId: 'other', fileData: { name: 'a' } }),
+  }));
+  expect(await res.text()).toBe('stream');
+  const delegated = (analyze as jest.Mock).mock.calls[0][0];
+  expect(delegated).toBeInstanceOf(AuthorizedConversation);
+  expect(delegated.scope).toMatchObject({ workspaceId: 'w', conversationId: id, owner: 'owner' });
+  expect(delegated.style).toBe('Research');
+  expect(chat).not.toHaveBeenCalled();
+  expect(record.eq).toHaveBeenCalledWith('user_id', 'owner');
+});
+
+test('reject an unknown operation before any work', async () => {
+  expect((await request('execute')).status).toBe(404);
+  expect(from).not.toHaveBeenCalled();
+  expect(chat).not.toHaveBeenCalled();
+});
+
+test('a first prompt labels only the owned note, respecting a concurrent rename', async () => {
+  const { touchNote } = await import('@/lib/conversations/weaver');
+  const record = query(null);
+  from.mockReturnValueOnce(record);
+  await touchNote('owner', { id, title: 'New note' }, '  Research   a topic ');
+  expect(record.update).toHaveBeenCalledWith(expect.objectContaining({ title: 'Research a topic' }));
+  expect(record.eq).toHaveBeenCalledWith('title', 'New note');
+  expect(record.eq).toHaveBeenCalledWith('user_id', 'owner');
+  expect(record.eq).toHaveBeenCalledWith('id', id);
+});
+
+test('adaptive media requires premium, ownership, a quote and explicit confirmation', async () => {
+  process.env.WEAVER_ADAPTIVE_GENERATION = 'true';
+  const task = { format: 'music', duration: '30', prompt: 'piano' } as const;
+  const quote = planGeneration(task, { creditsPerDollar: 100, included: true }).quote;
+  const body = { confirmed: true, requestId: id, task, quote };
+  plan.mockResolvedValueOnce(false);
+  expect((await request('generate', body)).status).toBe(403);
+  from.mockReturnValueOnce(query(null));
+  expect((await request('generate', body)).status).toBe(404);
+  owned();
+  expect((await request('generate', { task, confirmed: true })).status).toBe(400);
+  owned();
+  expect((await request('generate', { ...body, confirmed: false })).status).toBe(400);
+  expect(executeAdaptive).not.toHaveBeenCalled();
+  owned();
+  (executeAdaptive as jest.Mock).mockResolvedValue(new Response('accepted'));
+  expect((await request('generate', body)).status).toBe(200);
+  expect(executeAdaptive).toHaveBeenCalledTimes(1);
+  expect(executeAdaptive).toHaveBeenCalledWith(expect.any(Request), 'owner', { conversationId: id, ...body });
+  expect(music).not.toHaveBeenCalled();
+  expect(chat).not.toHaveBeenCalled();
 });

@@ -10,7 +10,10 @@ import { FileAttachmentPanel } from "@/components/chat/FileAttachmentPanel";
 import type { SelectedFile } from "@/components/chat/useFileUpload";
 import { getChatImageMimeType } from "@/lib/utils/chatImage";
 
+import { DeviceNotes } from "@/components/weaver-genesis/NoteTools";
+
 interface ComposerProps {
+  useLocalNote?: (text: string, replace: boolean) => void;
   create?: () => void;
   archivalEnabled?: boolean;
   workspaceId: string | null;
@@ -39,6 +42,7 @@ interface ComposerProps {
  * all state and handlers arrive as props from `useChatStream`/`useFileUpload`.
  */
 export function Composer({
+  useLocalNote,
   create,
   archivalEnabled = true,
   workspaceId,
@@ -94,9 +98,12 @@ export function Composer({
       onDragOver={handleDragOver}
     >
       <div className="max-w-3xl mx-auto relative">
-        {create && <button type="button" className="weaver-create" disabled={loading} onClick={create}>
-          + Create media or code
-        </button>}
+        {useLocalNote && <div className="note-actions">
+          <DeviceNotes draft={userInput} insert={useLocalNote} />
+          {create && <button type="button" className="weaver-create" disabled={loading} onClick={create}>
+            + Create media or code
+          </button>}
+        </div>}
         {/* File Preview Pill + expandable rich preview */}
         <FileAttachmentPanel
           selectedFiles={selectedFiles}
@@ -148,7 +155,7 @@ export function Composer({
             readOnly={loading && selectedFiles.length > 0}
             aria-label="Message Weaver"
             placeholder={
-              swarmSuggestion ||
+              useLocalNote ? "Message Weaver…" : swarmSuggestion ||
               (agentMode === "agentic"
                 ? t("placeholderAgentic")
                 : agentMode === "quality"

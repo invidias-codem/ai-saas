@@ -1,3 +1,4 @@
+import { adaptiveEnabled, generationPricing } from '@/lib/ucol/routing/generationPolicy';
 import { auth } from '@clerk/nextjs/server';
 import { notFound, redirect } from 'next/navigation';
 import ChatClient from '@/app/[locale]/(dashboard)/(routes)/conversation/[id]/client';
@@ -23,9 +24,12 @@ export default async function ThreadPage({ params }: {
   });
   const thread = await findOwnedWeaverThread(userId, id);
   if (!thread || !supabaseAdmin) notFound();
-  const { data, error } = await supabaseAdmin.from('messages')
+  const [pricing, { data, error }] = await Promise.all([
+    adaptiveEnabled() ? generationPricing(userId).then(value => value ?? 'unavailable' as const).catch(() => 'unavailable' as const) : null,
+    supabaseAdmin.from('messages')
     .select('id, role, content, created_at, metadata').eq('conversation_id', thread.id)
-    .order('created_at', { ascending: true });
+    .order('created_at', { ascending: true }),
+  ]);
   if (error) throw new Error('Could not load conversation history');
   const profile = thread.profileId ? (await supabaseAdmin.from('operating_profiles')
     .select('name, mode').eq('id', thread.profileId).eq('user_id', userId).maybeSingle()).data : null;
@@ -38,7 +42,7 @@ export default async function ThreadPage({ params }: {
     media: message.role === 'bot' ? [restoreMedia(message.metadata?.weaverMedia)].filter(Boolean) : undefined,
   }));
   return (
-    <ThreadBoundary key={thread.id} owner={userId} organization={orgId ?? null} home={home}>
+    <ThreadBoundary pricing={pricing} key={thread.id} owner={userId} organization={orgId ?? null} home={home}>
       <ChatClient
         weaverHome={home}
         conversationId={thread.id}

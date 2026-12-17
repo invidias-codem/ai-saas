@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Checklist, toChecklist } from './Checklist';
 import { X } from 'lucide-react';
 import { colors, prompts, type Entry, type Mode, type Preferences } from './model';
 import type { useSound } from './useSound';
@@ -38,13 +39,16 @@ export function Editor({ entry, save }: { entry?: Entry; save: (entry: Entry) =>
   return (
     <form onSubmit={event => {
       event.preventDefault();
-      if (text.trim()) save({ title: entry?.title ?? 'Note', text: text.trim(), date: Date.now() });
+      if (text.trim() && text.length <= 2000) save({ title: entry?.title ?? 'Note', text: text.trim(), date: Date.now() });
     }}>
       <label>Note
         <textarea maxLength={2000} required value={text} onChange={event => setText(event.target.value)} />
       </label>
+      <Checklist text={text} change={setText} />
+      {text.length > 2000 && <p role="alert">Shorten to 2,000 characters to save.</p>}
       <div className="actions">
-        <button className="primary pill" disabled={!text.trim()}>Save note</button>
+        <button type="button" className="pill" disabled={!text.trim()} onClick={() => setText(toChecklist(text))}>Make checklist</button>
+        <button className="primary pill" disabled={!text.trim() || text.length > 2000}>Save note</button>
       </div>
     </form>
   );

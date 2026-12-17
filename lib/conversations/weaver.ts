@@ -33,7 +33,7 @@ export async function findOwnedWeaverThread(userId: string, id: string) {
   if (!filter || !id) return null;
   if (!supabaseAdmin) throw new Error('Conversation service unavailable');
   const { data, error } = await supabaseAdmin.from('conversations')
-    .select('id, workspace_id, operating_profile_id')
+    .select('id, title, workspace_id, operating_profile_id')
     .eq('id', filter.id).eq('user_id', filter.user_id)
     .eq('is_deleted', false).eq('is_archived', false).maybeSingle();
   if (error) throw new Error('Conversation lookup failed');
@@ -42,5 +42,23 @@ export async function findOwnedWeaverThread(userId: string, id: string) {
     .eq('id', data.workspace_id).eq('user_id', userId).maybeSingle();
   if (space.error) throw new Error('Workspace lookup failed');
   if (!space.data) return null;
-  return { id: data.id, workspace: space.data, profileId: data.operating_profile_id ?? space.data.default_operating_profile_id };
+  return { id: data.id, title: data.title, workspace: space.data, profileId: data.operating_profile_id ?? space.data.default_operating_profile_id };
+}
+
+// A failed title write cannot turn an accepted provider call into a retry.
+export async function touchNote(owner: string, thread: { id: string; title: string | null }, prompt: unknown) {
+  const filter = conversationAccessFilter(thread.id, owner);
+  if (!filter || !supabaseAdmin) return;
+  const title = thread.title === 'New note' && typeof prompt === 'string'
+    ? Array.from(prompt.replace(/\s+/g, ' ').trim()).slice(0, 72).join('') : '';
+  try {
+    const update = supabaseAdmin.from('conversations')
+      .update({ updated_at: new Date().toISOString(), ...(title ? { title } : {}) })
+      .eq('id', filter.id).eq('user_id', filter.user_id).eq('is_deleted', false).eq('is_archived', false);
+    // Never overwrite a concurrent rename.
+    const { error } = await (title ? update.eq('title', 'New note') : update);
+    if (error) console.warn('[Weaver] Note listing could not be refreshed');
+  } catch {
+    console.warn('[Weaver] Note listing could not be refreshed');
+  }
 }

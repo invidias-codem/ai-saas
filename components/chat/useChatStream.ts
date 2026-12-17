@@ -1,5 +1,7 @@
 "use client";
 
+import { resolveStyle, type Style } from "@/lib/ucol/routing/weaverStyle";
+import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
 import { useRef, useState } from "react";
 import { Source } from "@/components/chat/SourceDisplay";
 import type { SelectedFile, FilePayload } from "./useFileUpload";
@@ -49,6 +51,7 @@ export interface StreamMessage {
 
 interface UseChatStreamOptions {
   weaver?: boolean;
+  styleChoice?: Style;
   reviewGeneration?: (prompt: string) => boolean;
   conversationId: string;
   userId: string;
@@ -81,6 +84,7 @@ interface UseChatStreamOptions {
  */
 export function useChatStream({
   weaver = false,
+  styleChoice = "Auto",
   reviewGeneration,
   conversationId,
   userId,
@@ -105,6 +109,7 @@ export function useChatStream({
   const [streaming, setStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState("");
 
+  const responseStyle = weaver ? resolveStyle(styleChoice, userInput, messages) : "Standard";
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setUserInput(e.target.value);
   };
@@ -143,7 +148,7 @@ export function useChatStream({
     setStreamingContent("");
 
     const endpoint = weaver
-      ? (hasFiles ? "/api/weaver/conversation/attach" : "/api/weaver/conversation/chat")
+      ? conversationEndpoint
       : (hasFiles ? "/api/analyze-upload" : "/api/chat");
 
     try {
@@ -152,6 +157,7 @@ export function useChatStream({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(weaver ? { ...operationHeaders(hasFiles ? "attach" : "chat"), "X-Weaver-Style": responseStyle ?? "Standard" } : {}),
         },
         body: JSON.stringify({
           conversationId,
@@ -160,7 +166,8 @@ export function useChatStream({
           fileData: filePayloads?.length === 1 ? filePayloads[0] : undefined,
           fileDataList: filePayloads && filePayloads.length > 1 ? filePayloads : undefined,
           documentIds: uploadedDocs.map((d) => d.id), // Send the document IDs reference
-          messages: newMessages.map((m) => ({ role: m.role, text: m.text })), // Send history for context
+          // Chat adds the current prompt server-side. Upload analysis expects it in history.
+          messages: (weaver ? (hasFiles ? newMessages : messages).slice(-90) : newMessages).map((m) => ({ role: m.role, text: m.text })), // Send history for context
           mode: agentMode, // Pass the active agent mode
         }),
       });
@@ -339,6 +346,7 @@ export function useChatStream({
   };
 
   return {
+    responseStyle,
     userInput,
     setUserInput,
     loading,

@@ -30,6 +30,7 @@ import { useMemoryInsights } from "@/components/chat/useMemoryInsights";
 import { MemoryInsights } from "@/components/chat/MemoryInsights";
 import { GenerationReview, type Draft } from "@/components/weaver-genesis/GenerationReview";
 import { suggestFormat } from "@/lib/ucol/routing/generation";
+import { StylePicker, useNoteStyle } from "@/components/weaver-genesis/NoteTools";
 import { ThreadIdentity } from "@/components/weaver-genesis/ThreadIdentity";
 import { useChatStream } from "@/components/chat/useChatStream";
 import { Composer } from "@/components/chat/Composer";
@@ -255,6 +256,7 @@ function ConversationPage({
   // Weaver history is server-prefetched behind a fresh plan check. Avoid a
   // second, ungated realtime feed that would also discard media metadata.
   const { messages: supabaseMessages } = useSupabaseChat(weaverHome ? "" : conversationId, convertedInitialMessages);
+  const style = useNoteStyle(Boolean(weaverHome));
   const [draft, setDraft] = useState<Draft | null>(null);
   const [generating, setGenerating] = useState(false);
   const { agentMode } = useModel(); // Use Agentic Mode Context
@@ -271,7 +273,7 @@ function ConversationPage({
   const [error, setError] = useState<string | null>(null);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [showContextSheet, setShowContextSheet] = useState(false);
-  const [showGreeting, setShowGreeting] = useState<boolean>(() => Boolean(initialConsultantGreeting));
+  const [showGreeting, setShowGreeting] = useState<boolean>(() => Boolean(initialConsultantGreeting || (weaverHome && !initialMessages.length)));
   const [uploadedDocs, setUploadedDocs] = useState<UploadedDoc[]>([]);
   const [showFileGateNudge, setShowFileGateNudge] = useState(false);
   const { open: openPricingModal } = usePricingModal();
@@ -381,6 +383,7 @@ function ConversationPage({
 
   // --- Core streaming pipeline (T6): input + submit + stream parsing ---
   const {
+    responseStyle,
     userInput,
     setUserInput,
     loading,
@@ -391,6 +394,7 @@ function ConversationPage({
     handleKeyPress,
   } = useChatStream({
     weaver: Boolean(weaverHome),
+    styleChoice: style.choice,
     reviewGeneration: weaverHome ? prompt => {
       const format = suggestFormat(prompt);
       if (format) setDraft({ format, prompt });
@@ -553,12 +557,13 @@ function ConversationPage({
         </Sheet>
       </header>
 
+      {weaverHome && <StylePicker {...style} resolved={responseStyle} />}
       {/* Main Chat Area - Flex grow with native scroll for better mobile feel */}
       <div ref={chatContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden w-full motion-safe:scroll-smooth">
         <div className="max-w-3xl mx-auto w-full px-4 py-6 md:px-6 min-h-0">
 
           {/* Context Summary Chip — collapsed on mobile, expanded on desktop */}
-          {(conversationContext.workspaceName || conversationContext.operatingProfileName) && (
+          {!weaverHome && (conversationContext.workspaceName || conversationContext.operatingProfileName) && (
             <div className="mb-4">
               <Sheet open={showContextSheet} onOpenChange={setShowContextSheet}>
                 <SheetTrigger asChild>
@@ -622,10 +627,10 @@ function ConversationPage({
             </div>
           )}
 
-          <ContextualNudge 
+          {!weaverHome && <ContextualNudge 
             className="mb-6 animate-in fade-in slide-in-from-top-2 duration-500" 
             actionIntended={agentMode === 'agentic' ? 'agentic execution' : undefined} 
-          />
+          />}
 
           {/* Greeting / Empty State */}
           {showGreeting && (
@@ -635,10 +640,10 @@ function ConversationPage({
               </div>
               <div className="space-y-2 max-w-xl mb-6">
                 <h2 className="text-2xl md:text-3xl font-semibold tracking-tight text-foreground">
-                  {initialConsultantGreeting ? 'Your consultant is ready' : 'What would you like to explore?'}
+                  {weaverHome ? 'What’s on your mind?' : initialConsultantGreeting ? 'Your consultant is ready' : 'What would you like to explore?'}
                 </h2>
                 <p className="text-muted-foreground text-sm md:text-base leading-relaxed">
-                  {initialConsultantGreeting
+                  {weaverHome ? 'Talk something through, research a question or start a project. Auto adapts to your recent messages in this note.' : initialConsultantGreeting
                     ? initialConsultantGreeting
                     : 'Start a conversation, attach a file, or choose a prompt below to see Lattice in action.'}
                 </p>
@@ -646,10 +651,10 @@ function ConversationPage({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-2xl">
                 {(weaverHome ? [
-                  'Make a reaction GIF about our conversation',
-                  'Create a poster for our team dinner',
-                  'Compose a soundtrack for a short film',
-                  'Build an app to plan a trip',
+                  'Help me research a question and check the sources',
+                  'I want to talk about my day. Just listen for now.',
+                  'Turn my ideas into a plan with next steps',
+                  'Make a funny reaction GIF',
                 ] : [
                   'Help me think through an architecture decision',
                   'Review this code and suggest improvements',
@@ -903,6 +908,7 @@ function ConversationPage({
           close={() => setDraft(null)}
           chatOnly={() => { setDraft(null); void handleSendMessage(true); }}
           complete={(prompt, text, media) => {
+            setShowGreeting(false);
             setMessages(previous => [...previous,
               { text: prompt, role: "user", timestamp: new Date() },
               { text, role: "bot", timestamp: new Date(), media },
@@ -913,6 +919,8 @@ function ConversationPage({
           }}
         />
       ) : <Composer
+        useLocalNote={weaverHome ? (text, replace) => setUserInput(previous => !replace && previous && previous !== text
+          ? previous + "\n" + text : text) : undefined}
         create={weaverHome && !selectedFiles.length ? () => setDraft({
           format: suggestFormat(userInput) ?? 'image', prompt: userInput,
         }) : undefined}

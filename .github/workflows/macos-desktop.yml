@@ -63,6 +63,8 @@ jobs:
           key: macos-${{ matrix.arch }}
       - name: Install exact dependencies
         run: pnpm install --frozen-lockfile
+      - name: Verify subprocess isolation on macOS
+        run: pnpm exec jest --runInBand --runTestsByPath __tests__/contracts/engineering-evidence-collector.contract.test.ts
       - name: Test sidecar contracts and diagnostic selection
         run: node --test scripts/desktop/sidecar-targets.test.mjs scripts/desktop/macos-runtime-probe.test.mjs
       - name: Bundle frontend and native sidecar
