@@ -71,6 +71,9 @@ jobs:
       - name: Functions TypeScript build
         if: matrix.check == 'build'
         run: npm run build
+      - name: Test Firebase memory authorization
+        if: matrix.check == 'build'
+        run: npm test -- --runInBand --runTestsByPath __tests__/conversationCapture.test.ts
       - name: Check Firebase entry point and Snowflake SDK offline
         if: matrix.check == 'build'
         env:

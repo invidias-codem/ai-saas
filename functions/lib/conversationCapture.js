@@ -47,20 +47,46 @@ const userInitializer_1 = require("./userInitializer");
 const zapierIntegration_1 = require("./zapierIntegration");
 const slackIntegration_1 = require("./slackIntegration");
 const factExtractor_1 = require("./factExtractor");
-/**
- * HTTP Cloud Function - Capture conversation after API call
- * Called from Next.js API routes to store interaction in memory
- */
-exports.captureConversationMemory = functions.https.onRequest(async (req, res) => {
+// A bearer header only supplies credentials. Only Firebase can establish the account.
+async function verifiedMemoryUser(authorization) {
+    const token = typeof authorization === "string"
+        ? /^Bearer ([^\s,]+)$/i.exec(authorization)?.[1]
+        : undefined;
+    if (!token)
+        return null;
     try {
+        const { uid } = await admin.auth().verifyIdToken(token, true);
+        return typeof uid === "string" && uid.trim().length > 0 ? uid : null;
+    }
+    catch {
+        // Fail closed without logging credentials or returning verifier details.
+        return null;
+    }
+}
+function authenticatedMemoryRequest(handler) {
+    return functions.https.onRequest(async (req, res) => {
         if (req.method !== "POST") {
             res.status(405).json({ error: "Method not allowed" });
             return;
         }
-        const { userId, featureType, title, summary, messages, tags, metadata, tokensUsed, } = req.body;
-        if (!userId || !featureType || !summary) {
+        const userId = await verifiedMemoryUser(req.headers.authorization);
+        if (!userId) {
+            res.status(401).json({ error: "Unauthorized" });
+            return;
+        }
+        await handler(userId, req, res);
+    });
+}
+/**
+ * HTTP Cloud Function - Capture conversation after API call
+ * Called from Next.js API routes to store interaction in memory
+ */
+exports.captureConversationMemory = authenticatedMemoryRequest(async (userId, req, res) => {
+    try {
+        const { featureType, title, summary, messages, tags, metadata, tokensUsed, } = req.body;
+        if (!featureType || !summary) {
             res.status(400).json({
-                error: "Missing required fields: userId, featureType, summary",
+                error: "Missing required fields: featureType, summary",
             });
             return;
         }
@@ -216,17 +242,11 @@ async function triggerMemoryIntegrations(userId, memory) {
  * HTTP Cloud Function - Retrieve relevant memories for API context injection
  * Called from Next.js API routes to get semantically similar memories
  */
-exports.retrieveMemories = functions.https.onRequest(async (req, res) => {
+exports.retrieveMemories = authenticatedMemoryRequest(async (userId, req, res) => {
     try {
-        if (req.method !== "POST") {
-            res.status(405).json({ error: "Method not allowed" });
-            return;
-        }
-        const { userId, query, featureType, limit } = req.body;
-        if (!userId || !query) {
-            res.status(400).json({
-                error: "Missing required fields: userId, query",
-            });
+        const { query, featureType, limit } = req.body;
+        if (!query) {
+            res.status(400).json({ error: "Missing required field: query" });
             return;
         }
         // Import inside function to avoid circular dependencies
@@ -265,17 +285,8 @@ async function getMemoryContextForApi(userId, query, featureType) {
  * HTTP Cloud Function - Get user memory statistics
  * Called from Next.js to gather memory stats for user context
  */
-exports.getMemoryStats = functions.https.onRequest(async (req, res) => {
+exports.getMemoryStats = authenticatedMemoryRequest(async (userId, _req, res) => {
     try {
-        if (req.method !== "POST") {
-            res.status(405).json({ error: "Method not allowed" });
-            return;
-        }
-        const { userId } = req.body;
-        if (!userId) {
-            res.status(400).json({ error: "Missing userId" });
-            return;
-        }
         const db = admin.firestore();
         // Get all memories for user
         const memoriesSnapshot = await db

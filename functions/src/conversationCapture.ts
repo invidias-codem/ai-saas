@@ -12,38 +12,48 @@ import { sendSlackNotification } from "./slackIntegration";
 import { extractFactsFromConversation, storeExtractedFacts, cleanupExpiredFacts } from "./factExtractor";
 import { UserMemory, InteractionEvent } from "./schemas";
 
+type MemoryHandler = (userId: string, ...args: Parameters<functions.HttpsFunction>) => Promise<void>;
+
+// A bearer header only supplies credentials. Only Firebase can establish the account.
+async function verifiedMemoryUser(authorization: string | undefined): Promise<string | null> {
+  const token = typeof authorization === "string"
+    ? /^Bearer ([^\s,]+)$/i.exec(authorization)?.[1]
+    : undefined;
+  if (!token) return null;
+
+  try {
+    const { uid } = await admin.auth().verifyIdToken(token, true);
+    return typeof uid === "string" && uid.trim().length > 0 ? uid : null;
+  } catch {
+    // Fail closed without logging credentials or returning verifier details.
+    return null;
+  }
+}
+
+function authenticatedMemoryRequest(handler: MemoryHandler): functions.HttpsFunction {
+  return functions.https.onRequest(async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "Method not allowed" });
+      return;
+    }
+
+    const userId = await verifiedMemoryUser(req.headers.authorization);
+    if (!userId) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+
+    await handler(userId, req, res);
+  });
+}
+
 /**
  * HTTP Cloud Function - Capture conversation after API call
  * Called from Next.js API routes to store interaction in memory
  */
-export const captureConversationMemory = functions.https.onRequest(
-  async (req, res) => {
+export const captureConversationMemory = authenticatedMemoryRequest(
+  async (userId, req, res) => {
     try {
-      if (req.method !== "POST") {
-        res.status(405).json({ error: "Method not allowed" });
-        return;
-      }
-
-      // SECURITY: never trust caller-supplied userId from the body. Any attacker
-      // can forge a request and write memory into another user's account.
-      // Derive the uid exclusively from a verified Firebase ID token.
-      const authHeader = req.headers.authorization || "";
-      const match = authHeader.match(/^Bearer (.+)$/);
-      if (!match) {
-        res.status(401).json({ error: "Missing or invalid authorization header" });
-        return;
-      }
-      const idToken = match[1]!;
-      let decoded: admin.auth.DecodedIdToken;
-      try {
-        decoded = await admin.auth().verifyIdToken(idToken);
-      } catch (authErr) {
-        console.error("[conversationCapture] Token verification failed:", authErr);
-        res.status(401).json({ error: "Invalid or expired token" });
-        return;
-      }
-      const userId = decoded.uid;
-
       const {
         featureType,
         title,
@@ -54,9 +64,9 @@ export const captureConversationMemory = functions.https.onRequest(
         tokensUsed,
       } = req.body;
 
-      if (!userId || !featureType || !summary) {
+      if (!featureType || !summary) {
         res.status(400).json({
-          error: "Missing required fields: userId, featureType, summary",
+          error: "Missing required fields: featureType, summary",
         });
         return;
       }
@@ -254,20 +264,12 @@ async function triggerMemoryIntegrations(
  * HTTP Cloud Function - Retrieve relevant memories for API context injection
  * Called from Next.js API routes to get semantically similar memories
  */
-export const retrieveMemories = functions.https.onRequest(
-  async (req, res) => {
+export const retrieveMemories = authenticatedMemoryRequest(
+  async (userId, req, res) => {
     try {
-      if (req.method !== "POST") {
-        res.status(405).json({ error: "Method not allowed" });
-        return;
-      }
-
-      const { userId, query, featureType, limit } = req.body;
-
-      if (!userId || !query) {
-        res.status(400).json({
-          error: "Missing required fields: userId, query",
-        });
+      const { query, featureType, limit } = req.body;
+      if (!query) {
+        res.status(400).json({ error: "Missing required field: query" });
         return;
       }
 
@@ -321,21 +323,9 @@ export async function getMemoryContextForApi(
  * HTTP Cloud Function - Get user memory statistics
  * Called from Next.js to gather memory stats for user context
  */
-export const getMemoryStats = functions.https.onRequest(
-  async (req, res) => {
+export const getMemoryStats = authenticatedMemoryRequest(
+  async (userId, _req, res) => {
     try {
-      if (req.method !== "POST") {
-        res.status(405).json({ error: "Method not allowed" });
-        return;
-      }
-
-      const { userId } = req.body;
-
-      if (!userId) {
-        res.status(400).json({ error: "Missing userId" });
-        return;
-      }
-
       const db = admin.firestore();
 
       // Get all memories for user
