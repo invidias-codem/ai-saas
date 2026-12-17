@@ -17,8 +17,13 @@ from .config import ts
 
 
 def _run(cmd: list[str], check: bool = True, capture: bool = True,
-         input_data: str | None = None, timeout: int = 300) -> subprocess.CompletedProcess:
-    """Run a shell command with consistent defaults."""
+         input_data: str | None = None, timeout: int = 300,
+         env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Run a shell command with consistent defaults.
+
+    `env` overrides the inherited environment (merged with os.environ) so
+    callers can inject runtime secrets without writing them to disk.
+    """
     try:
         return subprocess.run(
             cmd,
@@ -27,6 +32,7 @@ def _run(cmd: list[str], check: bool = True, capture: bool = True,
             text=True,
             input=input_data,
             timeout=timeout,
+            env={**os.environ, **(env or {})},
         )
     except FileNotFoundError:
         print(f"  ✗ Command not found: {cmd[0]}")
@@ -145,15 +151,20 @@ def list_images(prefix: str = "lattice") -> list[dict[str, str]]:
 # ─── Compose Operations ──────────────────────────────────────────────────────
 
 def compose_up(compose_file: str, env_file: str | None = None,
-               project_name: str = "lattice", detach: bool = True) -> bool:
-    """Start services via `docker compose up`."""
+               project_name: str = "lattice", detach: bool = True,
+               env: dict[str, str] | None = None) -> bool:
+    """Start services via `docker compose up`.
+
+    `env` (merged with the inherited environment) injects runtime secrets
+    into the compose process without writing them to a file.
+    """
     cmd = ["docker", "compose", "-f", compose_file, "-p", project_name]
     if env_file:
         cmd.extend(["--env-file", env_file])
     cmd.append("up")
     if detach:
         cmd.append("-d")
-    r = _run(cmd, check=False, capture=False, timeout=600)
+    r = _run(cmd, check=False, capture=False, timeout=600, env=env)
     return r.returncode == 0
 
 

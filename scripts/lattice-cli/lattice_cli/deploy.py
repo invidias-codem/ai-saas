@@ -28,19 +28,27 @@ from .config import (
     ts,
 )
 from . import docker_ops
+from . import keychain
 
 
 def _bootstrap_env(instance_name: str, config: dict, license_tier: str) -> str:
     """Generate a .env file for the deployment.
 
-    Creates a fresh PREFLIGHT_SECRET and wires up Supabase, Clerk,
-    and other required environment variables. Missing values are
-    left empty with a comment — the user fills them in before
-    deploy proceeds.
+    Wires up Supabase, Clerk, and other required environment variables.
+    Missing values are left empty with a comment — the user fills them
+    in before deploy proceeds.
+
+    Machine-generated secrets (PREFLIGHT_SECRET, CRON_SECRET) are never
+    written to this file, and never persisted in plaintext. They are
+    stored once in the OS keychain; the deployment state file holds only
+    an opaque reference to each keychain item (mirroring the Credential
+    Broker architecture: raw secrets never enter app state).
+
+    Returns the path to the generated .env file.
     """
     env_path = LATTICE_HOME / "deployments" / f"{instance_name}.env"
 
-    # Generate random secrets
+    # Generate random secrets and hold them in memory only.
     preflight_secret = secrets.token_urlsafe(32)
     cron_secret = secrets.token_urlsafe(32)
 
@@ -56,8 +64,11 @@ def _bootstrap_env(instance_name: str, config: dict, license_tier: str) -> str:
         f"# ─── Core ───────────────────────────────────────────────────",
         f"DEPLOYMENT_MODE=A",
         f"LATTICE_IMAGE={image}:{tag}",
-        f"PREFLIGHT_SECRET={preflight_secret}",
-        f"CRON_SECRET={cron_secret}",
+        f"# PREFLIGHT_SECRET — held in the OS keychain, not in this file.",
+        f"#   Reference stored in deployment state; injected at deploy.",
+        f"",
+        f"# CRON_SECRET — same handling as PREFLIGHT_SECRET.",
+        f"",
         f"LICENSE_TIER={license_tier}",
         f"LATTICE_INSTANCE_ID={instance_name}",
         "",
@@ -86,12 +97,43 @@ def _bootstrap_env(instance_name: str, config: dict, license_tier: str) -> str:
         "",
     ]
 
-    env_path.write_text("\n".join(lines) + "\n")
-    try:
-        os.chmod(env_path, 0o600)
-    except OSError:
-        pass
+    # Create at 0o600 from the first byte — never world-readable, even
+    # momentarily (0o600 & ~umask can only lose permission bits). fchmod
+    # guarantees the mode even if the file pre-exists from a prior init.
+    fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+    # Persist opaque keychain references (never the secrets) to state.
+    state = deployment_state(instance_name)
+    state["preflight_secret_ref"] = _secret_ref("preflight", instance_name)
+    state["cron_secret_ref"] = _secret_ref("cron", instance_name)
+    save_deployment_state(instance_name, state)
+
+    # Store the generated secrets in the OS keychain, keyed per instance.
+    keychain.store_secret(_secret_account("preflight", instance_name), preflight_secret)
+    keychain.store_secret(_secret_account("cron", instance_name), cron_secret)
+
     return str(env_path)
+
+
+def _secret_ref(kind: str, instance_name: str) -> dict[str, str]:
+    """Opaque reference to a generated secret held in the keychain.
+
+    Mirrors CredentialBroker.CredentialRef: no secret material, only a
+    handle the deploy step uses to look the value back up.
+    """
+    return {
+        "store": "keychain",
+        "service": keychain.SERVICE,
+        "account": _secret_account(kind, instance_name),
+    }
+
+
+def _secret_account(kind: str, instance_name: str) -> str:
+    """Keychain account name for a generated instance secret."""
+    return f"lattice:{kind}:{instance_name}"
 
 
 def _validate_env(env_path: str) -> list[str]:
@@ -148,8 +190,10 @@ def cmd_init(args):
 
     env_path = _bootstrap_env(instance_name, config, license_tier)
     print(f"\n  ✓ Environment file created: {env_path}")
+    print(f"\n  Generated runtime secrets are held in the OS keychain (not printed,")
+    print(f"  not written to disk); only opaque references are stored in state.")
     print(f"\n  Next steps:")
-    print(f"    1. Edit {env_path} and fill in your credentials")
+    print(f"    1. Edit {env_path} and fill in your Supabase / Clerk / AI credentials")
     print(f"    2. Run: lattice deploy start --name {instance_name}")
     return 0
 
@@ -221,6 +265,35 @@ def cmd_start(args):
     else:
         print(f"  ⚠ No active license — running in community mode")
 
+    # Runtime secrets: retrieved from the OS keychain (never read from disk,
+    # never written to a file). References live in deployment state; the
+    # secret values themselves exist only in the keychain and in memory.
+    state = deployment_state(instance_name)
+    preflight_ref = state.get("preflight_secret_ref") or {}
+    cron_ref = state.get("cron_secret_ref") or {}
+
+    def _resolve(ref: dict, kind: str) -> str:
+        account = ref.get("account") or _secret_account(kind, instance_name)
+        secret = keychain.get_secret(account)
+        if not secret:
+            # First deploy after an upgrade, or a cleared keychain: generate
+            # and persist once. Restart persistence is handled by the keychain;
+            # the reference in state stays stable across deploys.
+            secret = secrets.token_urlsafe(32)
+            keychain.store_secret(account, secret)
+            if ref.get("store") != "keychain":
+                state[f"{kind}_secret_ref"] = _secret_ref(kind, instance_name)
+                save_deployment_state(instance_name, state)
+        return secret
+
+    preflight_secret = _resolve(preflight_ref, "preflight")
+    cron_secret = _resolve(cron_ref, "cron")
+
+    compose_env = {
+        "PREFLIGHT_SECRET": preflight_secret,
+        "CRON_SECRET": cron_secret,
+    }
+
     # Step 5: Pull image
     image = config.get("image", "lattice-os")
     tag = config.get("tag", "latest")
@@ -237,7 +310,8 @@ def cmd_start(args):
         print(f"    Use --compose to specify the path, or run from the project root.")
         return 1
 
-    if not docker_ops.compose_up(compose_file, str(env_path), instance_name):
+    if not docker_ops.compose_up(compose_file, str(env_path), instance_name,
+                                   env=compose_env):
         print(f"  ✗ Failed to start services.")
         return 1
 
