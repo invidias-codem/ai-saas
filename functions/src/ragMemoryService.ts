@@ -59,7 +59,7 @@ export async function generateEmbedding(text: string): Promise<number[]> {
     console.log("[generateEmbedding] Generated embedding with", embedding?.length || 0, "dimensions");
 
     if (!embedding || embedding.length === 0) {
-      console.warn("[generateEmbedding] No embedding returned from API for text:", text.substring(0, 50));
+      console.warn("[generateEmbedding] No embedding returned from API");
       return [];
     }
 
@@ -94,7 +94,6 @@ export async function storeUserMemory(
     
     // Generate summary for embedding
     const summaryText = memory.summary || memory.title;
-    console.log("[storeUserMemory] Generating embedding for:", summaryText.substring(0, 50));
     
     const embedding = await generateEmbedding(summaryText);
     console.log("[storeUserMemory] Embedding generated, dimensions:", embedding?.length || 0);
@@ -176,7 +175,6 @@ export async function retrieveRelevantMemories(
     const db = admin.firestore();
 
     // Generate embedding for query
-    console.log("[retrieveRelevantMemories] Generating embedding for query:", query.substring(0, 50));
     const queryEmbedding = await generateEmbedding(query);
     console.log("[retrieveRelevantMemories] Query embedding dimensions:", queryEmbedding?.length || 0);
 
@@ -200,12 +198,10 @@ export async function retrieveRelevantMemories(
     snapshot.forEach((doc) => {
       const memory = doc.data() as UserMemory;
       let similarity = 0;
-      let matchMethod = "none";
 
       // Method 1: Vector similarity (if embeddings available)
       if (useEmbeddings && memory.embedding && memory.embedding.length > 0) {
         similarity = cosineSimilarity(queryEmbedding, memory.embedding);
-        matchMethod = "embedding";
       } 
       // Method 2: Fallback to keyword matching
       else {
@@ -214,11 +210,8 @@ export async function retrieveRelevantMemories(
         const summaryMatch = memory.summary.toLowerCase().includes(queryLower) ? 0.7 : 0;
         const tagsMatch = memory.tags?.some(tag => queryLower.includes(tag.toLowerCase())) ? 0.6 : 0;
         similarity = Math.max(titleMatch, summaryMatch, tagsMatch);
-        matchMethod = "keyword";
       }
 
-      console.log(`[retrieveRelevantMemories] Memory: "${memory.title}" | Similarity: ${similarity.toFixed(4)} | Method: ${matchMethod} | Threshold: ${threshold}`);
-      
       if (similarity >= threshold) {
         memories.push({
           ...memory,

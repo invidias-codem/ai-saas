@@ -1,3 +1,5 @@
+export {};
+
 const mockVerify = jest.fn();
 const mockStore = jest.fn(async (_uid: string, input: object) => ({ ...input, id: "memory" }));
 const mockRetrieve = jest.fn(async () => []);
@@ -43,10 +45,10 @@ beforeEach(() => {
   mockVerify.mockReset().mockResolvedValue({ uid: "verified" });
 });
 
-async function invoke(handler: Handler, authorization?: string, method = "POST") {
+async function invoke(handler: Handler, authorization?: string, method = "POST", fields: Record<string, unknown> = {}) {
   const req = {
     method, headers: { authorization },
-    body: { userId: "body-id", summary: "fixture", featureType: "chat", query: "fixture" },
+    body: { userId: "body-id", summary: "fixture", featureType: "conversation", query: "fixture", ...fields },
   };
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   await handler(req as unknown as Parameters<Handler>[0], res as unknown as Parameters<Handler>[1]);
@@ -103,7 +105,7 @@ describe.each(Object.entries(handlers))("%s", (_, handler) => {
       }
       expect(mockDb.set).toHaveBeenCalledWith(expect.objectContaining({ userId: "verified" }));
     } else if (handler === retrieveMemories) {
-      expect(mockRetrieve).toHaveBeenCalledWith("verified", "fixture", "chat", 5);
+      expect(mockRetrieve).toHaveBeenCalledWith("verified", "fixture", "conversation", 5);
     } else {
       expect(mockDb.get).toHaveBeenCalledTimes(1);
     }
@@ -118,3 +120,23 @@ describe.each(Object.entries(handlers))("%s", (_, handler) => {
     expect(mockVerify).toHaveBeenCalledWith("fixture", true);
   });
 });
+
+
+it.each([
+  { featureType: "" }, { summary: "" }, { summary: {} },
+  { tokensUsed: -1 }, { messages: [{ role: "user" }] },
+])("rejects invalid capture fields after authentication (%j)", async (fields) => {
+  const res = await invoke(captureConversationMemory, "Bearer fixture", "POST", fields);
+  expect(mockVerify).toHaveBeenCalledWith("fixture", true);
+  expect(res.status).toHaveBeenCalledWith(400);
+  expectNoEffects();
+});
+
+it.each([{ query: "" }, { query: {} }, { limit: -1 }])(
+  "rejects invalid retrieval fields after authentication (%j)", async (fields) => {
+    const res = await invoke(retrieveMemories, "Bearer fixture", "POST", fields);
+    expect(mockVerify).toHaveBeenCalledWith("fixture", true);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expectNoEffects();
+  }
+);

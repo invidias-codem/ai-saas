@@ -5,12 +5,34 @@
 
 import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
+import { z } from "zod";
 import { storeUserMemory, formatMemoriesForContext } from "./ragMemoryService";
 import { updateUserContext } from "./userInitializer";
 import { triggerZapierWebhook } from "./zapierIntegration";
 import { sendSlackNotification } from "./slackIntegration";
 import { extractFactsFromConversation, storeExtractedFacts, cleanupExpiredFacts } from "./factExtractor";
 import { UserMemory, InteractionEvent } from "./schemas";
+
+// Project request bodies onto the supported fields. Account identity is never a body field.
+const captureBody = z.object({
+  featureType: z.enum(["conversation", "code", "image", "music", "video"]),
+  summary: z.string().min(1),
+  title: z.string().optional(),
+  messages: z.array(z.object({
+    role: z.enum(["user", "assistant", "system"]),
+    content: z.string(),
+    timestamp: z.number().optional(),
+  })).default([]),
+  tags: z.array(z.string()).optional(),
+  metadata: z.record(z.unknown()).optional(),
+  tokensUsed: z.number().int().nonnegative().default(0),
+});
+
+const retrievalBody = z.object({
+  query: z.string().min(1),
+  featureType: z.string().optional(),
+  limit: z.number().int().positive().default(5),
+});
 
 type MemoryHandler = (userId: string, ...args: Parameters<functions.HttpsFunction>) => Promise<void>;
 
@@ -54,53 +76,29 @@ function authenticatedMemoryRequest(handler: MemoryHandler): functions.HttpsFunc
 export const captureConversationMemory = authenticatedMemoryRequest(
   async (userId, req, res) => {
     try {
-      const {
-        featureType,
-        title,
-        summary,
-        messages,
-        tags,
-        metadata,
-        tokensUsed,
-      } = req.body;
-
-      if (!featureType || !summary) {
-        res.status(400).json({
-          error: "Missing required fields: featureType, summary",
-        });
+      const parsed = captureBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid memory capture request" });
         return;
       }
 
-      // Store memory
-      const memoryInput: any = {
+      const { featureType, title, summary, messages, tags, metadata, tokensUsed } = parsed.data;
+      const memory = await storeUserMemory(userId, {
         userId,
-        featureType: featureType as UserMemory["featureType"],
+        featureType,
         title: title || summary.substring(0, 50),
         summary,
-        messages: messages || [],
+        messages,
         tags: tags || [],
         createdAt: Date.now(),
         updatedAt: Date.now(),
-      };
-
-      // Include metadata with token count for statistics
-      if (metadata !== undefined) {
-        memoryInput.metadata = {
-          ...metadata,
-          tokensUsed: tokensUsed || 0,
-        };
-      } else {
-        memoryInput.metadata = {
-          tokensUsed: tokensUsed || 0,
-        };
-      }
-
-      const memory = await storeUserMemory(userId, memoryInput);
+        metadata: { ...metadata, tokensUsed },
+      });
 
       // Extract and store critical facts for hallucination prevention
       try {
         const factExtractionResult = await extractFactsFromConversation(
-          messages || [],
+          messages,
           summary
         );
         
@@ -119,13 +117,13 @@ export const captureConversationMemory = authenticatedMemoryRequest(
       }
 
       // Update user context
-      await updateUserContext(userId, tokensUsed || 0, featureType, tags);
+      await updateUserContext(userId, tokensUsed, featureType, tags);
 
       // Log interaction event
       await logInteractionEvent(userId, featureType, {
         inputLength: messages?.[0]?.content?.length || 0,
         outputLength: summary.length,
-        tokensUsed: tokensUsed || 0,
+        tokensUsed,
         success: true,
       });
 
@@ -140,7 +138,7 @@ export const captureConversationMemory = authenticatedMemoryRequest(
     } catch (error) {
       console.error("Error capturing conversation memory:", error);
       res.status(500).json({
-        error: `Failed to capture memory: ${error}`,
+        error: "Failed to capture memory",
       });
     }
   }
@@ -267,11 +265,12 @@ async function triggerMemoryIntegrations(
 export const retrieveMemories = authenticatedMemoryRequest(
   async (userId, req, res) => {
     try {
-      const { query, featureType, limit } = req.body;
-      if (!query) {
-        res.status(400).json({ error: "Missing required field: query" });
+      const parsed = retrievalBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid memory retrieval request" });
         return;
       }
+      const { query, featureType, limit } = parsed.data;
 
       // Import inside function to avoid circular dependencies
       const { retrieveRelevantMemories } = await import("./ragMemoryService");
@@ -280,7 +279,7 @@ export const retrieveMemories = authenticatedMemoryRequest(
         userId,
         query,
         featureType,
-        limit || 5
+        limit
       );
 
       res.status(200).json({
@@ -292,7 +291,6 @@ export const retrieveMemories = authenticatedMemoryRequest(
       console.error("[RETRIEVE_MEMORIES_ERROR]", error);
       res.status(500).json({
         error: "Failed to retrieve memories",
-        details: error.message,
       });
     }
   }
@@ -401,7 +399,7 @@ export const getMemoryStats = authenticatedMemoryRequest(
     } catch (error) {
       console.error("Error getting memory stats:", error);
       res.status(500).json({
-        error: `Failed to get memory stats: ${error}`,
+        error: "Failed to get memory stats",
       });
     }
   }
