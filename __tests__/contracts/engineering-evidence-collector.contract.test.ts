@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { collectGitHubJob, type ProviderTarget } from '@/lib/engineering-evidence/provider-collector';
 import { observeFixture, collectArtifactBytes } from '@/lib/engineering-evidence/execution-collector';
@@ -117,8 +118,23 @@ describePosix('real fixed-fixture subprocess observation', () => {
     expect(result.signal).toBe('SIGTERM');
   });
   it('does not inherit the parent environment', async () => {
+    // Darwin can initialize environment entries even with an empty envp.
+    // Measure a clean Node child independently. Never print names or values.
+    const cleanCount = process.platform === 'darwin'
+      ? childProcess.execFileSync(process.execPath, [
+          '-e', 'process.stdout.write(String(Object.keys(process.env).length));',
+        ], { env: {} as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 3000 })
+      : '0';
+    expect(cleanCount).toMatch(/^\d+$/);
+
+    const spawn = jest.spyOn(childProcess, 'spawn');
     const result = await observeFixture('environment');
-    expect(result.artifact?.bytes.toString()).toBe('0');
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const supplied = spawn.mock.calls[0][2]?.env;
+    expect(supplied).toBeDefined();
+    expect(Object.keys(supplied!)).toHaveLength(0);
+    expect(result.command.outcome).toBe('PASSED');
+    expect(result.artifact?.bytes.toString()).toBe(cleanCount);
   });
 });
 
