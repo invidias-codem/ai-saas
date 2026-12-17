@@ -64,3 +64,23 @@ python scripts/lattice-cli/smoke_binary.py dist/cli/lattice-linux-amd64
 ```
 
 Compila de forma nativa para cada sistema y arquitectura. La matriz de GitHub Actions cubre cinco destinos y solo prepara un borrador de versión preliminar. PyInstaller empaqueta bytecode de Python, pero no protege la propiedad intelectual. Las instalaciones desde código fuente requieren Python 3.11+ y la dependencia de requirements.txt.
+
+### Credenciales de despliegues administrados
+
+Para los despliegues administrados, la CLI requiere el llavero de macOS y
+Docker Compose 2.24.4 o posterior. Use el dispositivo de Node incluido con su servicio
+`app` y un archivo de Compose de confianza. En otras plataformas puede ejecutar la CLI
+y el diagnóstico sin conexión, pero aún no puede crear ni recuperar credenciales administradas.
+
+`lattice deploy init` crea dos entradas en el llavero para el servicio
+`xyz.gen1e.lattice-os`, con las cuentas `lattice:preflight:<instance>` y
+`lattice:cron:<instance>`. El nombre de la instancia determina ambas referencias.
+La inicialización conserva la configuración y las entradas del llavero existentes.
+Para un despliegue existente, importe los valores actuales con Acceso a Llaveros.
+Verifique ambas entradas antes de eliminar las asignaciones del archivo de entorno
+de la instancia. Recupere las entradas que falten antes de reiniciar. El inicio nunca cambia las claves sin avisar.
+
+La CLI pasa los valores a Compose mediante el entorno del proceso. La aplicación y la
+sonda de estado leen los secretos que Docker administra en `/run/secrets`. Proteja el host
+y el demonio de Docker como componentes de confianza. Las copias de seguridad de la CLI
+excluyen las entradas del llavero. Protéjalas por separado porque pueden contener otras credenciales de API.

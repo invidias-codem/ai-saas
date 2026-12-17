@@ -64,3 +64,23 @@ python scripts/lattice-cli/smoke_binary.py dist/cli/lattice-linux-amd64
 ```
 
 Xây dựng riêng cho từng hệ điều hành và kiến trúc. Ma trận GitHub Actions hỗ trợ năm mục tiêu và chỉ tạo bản phát hành thử ở dạng nháp. PyInstaller đóng gói bytecode Python nhưng không bảo đảm bí mật sở hữu trí tuệ. Cài từ mã nguồn yêu cầu Python 3.11+ và gói phụ thuộc trong requirements.txt.
+
+### Thông tin xác thực cho các bản triển khai được quản lý
+
+Hiện tại, CLI yêu cầu Chuỗi khóa macOS và Docker Compose phiên bản 2.24.4 trở lên
+cho các bản triển khai được quản lý. Hãy dùng hệ thống Node đi kèm với dịch vụ `app`
+và tệp Compose đáng tin cậy. Trên các nền tảng khác, bạn có thể chạy CLI và chẩn đoán
+ngoại tuyến nhưng chưa thể tạo hoặc truy xuất thông tin xác thực được quản lý.
+
+`lattice deploy init` tạo hai mục trong Chuỗi khóa cho dịch vụ
+`xyz.gen1e.lattice-os` với các tài khoản `lattice:preflight:<instance>` và
+`lattice:cron:<instance>`. Tên phiên bản triển khai xác định cả hai tham chiếu.
+Quá trình khởi tạo từ chối ghi đè cấu hình hoặc các mục hiện có trong Chuỗi khóa.
+Với bản triển khai hiện có, hãy nhập các giá trị đang dùng qua ứng dụng Truy cập chuỗi khóa.
+Kiểm tra cả hai mục rồi mới xóa các dòng gán giá trị tương ứng khỏi tệp môi trường của bản triển khai.
+Khôi phục các mục bị thiếu trước khi khởi động lại. Hệ thống không tự ý đổi khóa khi khởi động.
+
+CLI chuyển các giá trị cho Compose qua môi trường của tiến trình. Ứng dụng và trình kiểm tra
+tình trạng đọc các bí mật do Docker quản lý tại `/run/secrets`. Hãy bảo vệ máy chủ Docker và
+tiến trình nền Docker vì hệ thống dựa vào độ tin cậy của cả hai. Bản sao lưu của CLI không chứa
+các mục trong Chuỗi khóa. Hãy bảo vệ riêng các bản sao lưu vì chúng có thể chứa thông tin xác thực API khác.

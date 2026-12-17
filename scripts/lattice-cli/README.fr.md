@@ -64,3 +64,23 @@ python scripts/lattice-cli/smoke_binary.py dist/cli/lattice-linux-amd64
 ```
 
 Compilez nativement pour chaque système et architecture. La matrice GitHub Actions couvre cinq cibles et ne prépare qu'une préversion brouillon. PyInstaller regroupe le bytecode Python sans en garantir la confidentialité. Les installations depuis les sources exigent Python 3.11+ et la dépendance de requirements.txt.
+
+### Identifiants des déploiements gérés
+
+Pour les déploiements gérés, la CLI requiert actuellement le trousseau macOS et
+Docker Compose 2.24.4 ou une version ultérieure. Utilisez l’appliance Node fournie avec son
+service `app` et un fichier Compose de confiance. Sur les autres plateformes, la CLI et le diagnostic
+hors ligne fonctionnent, mais la création et la récupération des identifiants gérés restent indisponibles.
+
+`lattice deploy init` crée deux entrées dans le trousseau pour le service
+`xyz.gen1e.lattice-os`, avec les comptes `lattice:preflight:<instance>` et
+`lattice:cron:<instance>`. Le nom de l’instance détermine les deux références.
+L’initialisation refuse d’écraser la configuration ou les entrées du trousseau existantes.
+Pour un déploiement existant, importez les valeurs actuelles avec Trousseaux d’accès.
+Vérifiez les deux entrées avant de supprimer leurs affectations du fichier d’environnement
+de l’instance. Récupérez les entrées manquantes avant de redémarrer. Le démarrage ne remplace jamais les clés à votre insu.
+
+La CLI transmet les valeurs à Compose via l’environnement du processus. L’application et la sonde
+de santé lisent les secrets gérés par Docker dans `/run/secrets`. Protégez l’hôte Docker et le démon,
+deux composants de confiance du déploiement. Les sauvegardes de la CLI excluent les entrées du trousseau.
+Protégez ces sauvegardes séparément, car elles peuvent contenir d’autres identifiants d’API.

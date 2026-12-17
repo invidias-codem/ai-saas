@@ -64,3 +64,23 @@ python scripts/lattice-cli/smoke_binary.py dist/cli/lattice-linux-amd64
 ```
 
 Build natively on each OS/architecture. The GitHub Actions matrix handles five targets and stages a draft prerelease only. PyInstaller bundles Python bytecode; it is not an IP secrecy boundary. Source installs need Python 3.11+ and the dependency in requirements.txt.
+
+### Managed deployment credentials
+
+The CLI currently requires macOS Keychain and Docker Compose 2.24.4 or later
+for managed deployments. Use the supplied Node appliance with its `app` service
+and a trusted Compose file. Other platforms can run the CLI and offline doctor,
+but cannot initialize or resolve managed credentials yet.
+
+`lattice deploy init` creates two Keychain items under service
+`xyz.gen1e.lattice-os`, with accounts `lattice:preflight:<instance>` and
+`lattice:cron:<instance>`. The instance name determines both references.
+Initialization refuses to overwrite existing configuration or Keychain entries.
+For an existing deployment, import the existing values through Keychain Access,
+verify both entries, then remove their assignments from the instance environment
+file. Recover missing entries before restarting. Start never silently rotates keys.
+
+The CLI supplies the values to Compose in its process environment. The app and
+health probe read Docker-managed secrets under `/run/secrets`. Protect the Docker
+host and daemon as trusted parts of deployment. Keychain items are outside CLI
+backups. Protect backups separately because they may contain other API credentials.
