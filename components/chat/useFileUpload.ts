@@ -3,6 +3,7 @@
 import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import axios from "axios";
+import { MAX_INLINE_DOCUMENT_BYTES, readInlineChatFile } from "@/lib/utils/readChatFile";
 import { compressBase64Payload, type FileUploadPayload } from "@/lib/uploadCompression";
 import { MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGES } from "@/lib/types/attachments";
 import { getChatImageMimeType, MAX_INLINE_CHAT_IMAGE_BYTES, prepareChatImage } from "@/lib/utils/chatImage";
@@ -20,22 +21,8 @@ export interface SelectedFile {
 
 export type FilePayload = FileUploadPayload;
 
-const LARGE_FILE_THRESHOLD = 4 * 1024 * 1024;
 const MAX_PHOTO_BYTES = 20 * 1024 * 1024;
 const MAX_CONCURRENT_PREPARATIONS = 3;
-
-function readFileAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const data = typeof reader.result === "string" ? reader.result.split(",")[1] : undefined;
-      if (data) resolve(data);
-      else reject(new Error("The file is empty."));
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
 
 /**
  * One document or up to MAX_CHAT_IMAGES photos. The first individually chosen
@@ -52,6 +39,7 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
   const generation = useRef(0);
 
   useEffect(() => () => {
+    generation.current += 1;
     controllers.current.forEach(controller => controller.abort());
     previewUrls.current.forEach(url => URL.revokeObjectURL(url));
     controllers.current.clear();
@@ -67,15 +55,19 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
     const photoType = getChatImageMimeType(entry.file);
     let failureMessage = photoType
       ? "Couldn’t prepare this photo. Try a JPEG, PNG, or another photo."
-      : "Couldn’t read the file. Remove it and try again.";
+      : "Couldn’t read this file. Save a copy on your device, then select it again.";
 
     try {
+      if (!photoType && entry.file.size === 0) {
+        failureMessage = "This file is empty. Download the complete file and select it again.";
+        throw new Error(failureMessage);
+      }
       if (photoType && entry.file.size > MAX_PHOTO_BYTES) {
         failureMessage = "This photo is larger than 20 MB. Choose a smaller image.";
         throw new Error(failureMessage);
       }
       const prepared = photoType ? await prepareChatImage(entry.file, photoType) : entry.file;
-      signal.throwIfAborted();
+      if (signal.aborted) return;
       if (photoType && prepared.size > MAX_CHAT_IMAGE_BYTES) {
         failureMessage = "This photo is too large to attach. Choose a smaller image.";
         throw new Error(failureMessage);
@@ -85,7 +77,7 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
       const fileInfo = { name: prepared.name, type: mimeType, mimeType, sizeBytes: prepared.size };
       let payload: FileUploadPayload;
       const storeInGcs = (photoType && forceStoredImage)
-        || prepared.size > (photoType ? MAX_INLINE_CHAT_IMAGE_BYTES : LARGE_FILE_THRESHOLD);
+        || prepared.size > (photoType ? MAX_INLINE_CHAT_IMAGE_BYTES : MAX_INLINE_DOCUMENT_BYTES);
 
       if (storeInGcs) {
         failureMessage = "Couldn’t upload this file. Check your connection and retry.";
@@ -102,15 +94,21 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
         if (!response.ok) throw new Error("Direct upload failed");
         payload = { ...fileInfo, fileUri, storageProvider: "gcs" };
       } else {
-        const inlinePayload = { ...fileInfo, base64Data: await readFileAsBase64(prepared) };
+        const base64Data = await readInlineChatFile(prepared, signal);
+        if (signal.aborted) return;
+        const inlinePayload = { ...fileInfo, base64Data };
         payload = photoType ? inlinePayload : compressBase64Payload(inlinePayload);
       }
-      signal.throwIfAborted();
+      if (signal.aborted) return;
       setSelectedFiles(current => current.map(item => item.id === entry.id
         ? { ...item, file: prepared, type: mimeType, isUploading: false, payload, error: undefined }
         : item));
-    } catch {
+    } catch (error) {
       if (!signal.aborted) {
+        if (!photoType && error instanceof DOMException &&
+            ["NotFoundError", "NotAllowedError", "SecurityError"].includes(error.name)) {
+          failureMessage = "This file is unavailable. Open it in Files, download it, then select it again.";
+        }
         setSelectedFiles(current => current.map(item => item.id === entry.id
           ? { ...item, isUploading: false, payload: undefined, error: failureMessage }
           : item));
@@ -163,8 +161,9 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.currentTarget.files ?? []);
-    event.currentTarget.value = "";
+    // Start reading while the picker still owns the selection, then allow reselection.
     attachFiles(files);
+    event.currentTarget.value = "";
   };
 
   const removeFile = (id: string) => {
