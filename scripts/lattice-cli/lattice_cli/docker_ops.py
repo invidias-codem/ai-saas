@@ -150,21 +150,55 @@ def list_images(prefix: str = "lattice") -> list[dict[str, str]]:
 
 # ─── Compose Operations ──────────────────────────────────────────────────────
 
+# This overlay is sent on stdin. It contains only names, never values. Compose
+# grants the two runtime secrets to the appliance app alone. Read them inside
+# the container so the values are absent from Docker's Config.Env and argv.
+_APPLIANCE_OVERLAY = """\
+secrets:
+  lattice_preflight:
+    environment: PREFLIGHT_SECRET
+  lattice_cron:
+    environment: CRON_SECRET
+services:
+  app:
+    env_file: !override ["${LATTICE_INSTANCE_ENV:?Missing instance environment}"]
+    secrets:
+      - lattice_preflight
+      - lattice_cron
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        PREFLIGHT_SECRET=$$(cat /run/secrets/lattice_preflight)
+        CRON_SECRET=$$(cat /run/secrets/lattice_cron)
+        test -n "$$PREFLIGHT_SECRET" && test -n "$$CRON_SECRET" || exit 1
+        export PREFLIGHT_SECRET CRON_SECRET
+        exec node server.js
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'PREFLIGHT_SECRET=$$(cat /run/secrets/lattice_preflight) || exit 1; export PREFLIGHT_SECRET; exec node /app/preflight-healthcheck.cjs'
+"""
+
+
 def compose_up(compose_file: str, env_file: str | None = None,
                project_name: str = "lattice", detach: bool = True,
                env: dict[str, str] | None = None) -> bool:
-    """Start services via `docker compose up`.
-
-    `env` (merged with the inherited environment) injects runtime secrets
-    into the compose process without writing them to a file.
-    """
+    """Start the appliance. Only managed deployments use the secret overlay."""
     cmd = ["docker", "compose", "-f", compose_file, "-p", project_name]
+    overlay = None
+    if env is not None:
+        if not env_file or not env.get("PREFLIGHT_SECRET") or not env.get("CRON_SECRET"):
+            raise ValueError("Managed deployments require both runtime credentials and an instance file")
+        env = {**env, "LATTICE_INSTANCE_ENV": os.path.abspath(env_file)}
+        cmd.extend(["-f", "-"])
+        overlay = _APPLIANCE_OVERLAY
     if env_file:
         cmd.extend(["--env-file", env_file])
     cmd.append("up")
     if detach:
         cmd.append("-d")
-    r = _run(cmd, check=False, capture=False, timeout=600, env=env)
+    r = _run(cmd, check=False, capture=False, timeout=600, env=env, input_data=overlay)
     return r.returncode == 0
 
 

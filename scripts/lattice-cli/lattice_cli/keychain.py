@@ -1,86 +1,77 @@
+"""Create-only deployment credentials in the macOS login Keychain.
+
+Use the native API so neither command arguments nor subprocess output carry
+credentials. Other platforms must fail closed until they have a native store.
 """
-OS-native secret store for lattice-cli.
-
-Mirrors the Credential Broker architecture (src-tauri/credential-broker):
-generated secrets live in the platform credential store; the deployment
-state file holds only an opaque reference, never the secret itself.
-
-Platform backends:
-  - macOS: Keychain via the `security` CLI (stdlib subprocess).
-  - Other platforms: raise a clear error rather than falling back to
-    plaintext disk storage (fail-closed).
-
-# ponytail: `security add-generic-password` takes the secret as a command
-line argument, so it briefly appears in the process table. The secret never
-touches disk, which is the CodeQL boundary. Upgrade path: shell out to a
-small helper that reads the secret from stdin, or link Security.framework
-via ctypes to avoid argv entirely.
-"""
-
-import os
-import subprocess
+import ctypes as ct
 import sys
 
 SERVICE = "xyz.gen1e.lattice-os"
+_NOT_FOUND = -25300  # errSecItemNotFound
 
 
-def _security(args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["security"] + args,
-        capture_output=True,
-        text=True,
-    )
+def _frameworks():
+    if sys.platform != "darwin":
+        raise OSError("Deployment credentials require macOS Keychain")
+    security = ct.CDLL("/System/Library/Frameworks/Security.framework/Security")
+    core = ct.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    ptr, size = ct.c_void_p, ct.c_uint32
+    identity = [ptr, size, ct.c_char_p, size, ct.c_char_p]
+    security.SecKeychainAddGenericPassword.argtypes = identity + [size, ct.c_char_p, ct.POINTER(ptr)]
+    security.SecKeychainFindGenericPassword.argtypes = identity + [
+        ct.POINTER(size), ct.POINTER(ptr), ct.POINTER(ptr)
+    ]
+    security.SecKeychainItemFreeContent.argtypes = [ptr, ptr]
+    security.SecKeychainItemDelete.argtypes = [ptr]
+    core.CFRelease.argtypes = [ptr]
+    core.CFRelease.restype = None
+    return security, core
+
+
+def _identity(account: str):
+    service, name = SERVICE.encode(), account.encode()
+    return None, len(service), service, len(name), name
+
+
+def _check(status: int):
+    if status:
+        raise OSError(f"Keychain operation failed (OSStatus {status})")
 
 
 def store_secret(account: str, secret: str) -> None:
-    """Persist `secret` in the keychain under `account`. Fail-closed on error."""
-    if sys.platform != "darwin":
-        raise OSError("keychain secret store is only supported on macOS")
-    # Remove any existing item first; add-generic-password errors on duplicates.
-    subprocess.run(
-        ["security", "delete-generic-password", "-s", SERVICE, "-a", account],
-        capture_output=True,
-    )
-    r = _security(
-        [
-            "add-generic-password",
-            "-s",
-            SERVICE,
-            "-a",
-            account,
-            "-w",
-            secret,
-        ]
-    )
-    if r.returncode != 0:
-        raise OSError(f"keychain store failed: {r.stderr.strip()}")
+    """Adding an existing account fails without deleting its credential."""
+    security, _ = _frameworks()
+    value = secret.encode()
+    _check(security.SecKeychainAddGenericPassword(*_identity(account), len(value), value, None))
 
 
 def get_secret(account: str) -> str | None:
-    """Return the secret for `account`, or None if not present in the keychain."""
-    if sys.platform != "darwin":
-        raise OSError("keychain secret store is only supported on macOS")
-    r = _security(
-        [
-            "find-generic-password",
-            "-s",
-            SERVICE,
-            "-a",
-            account,
-            "-w",  # print the password alone on stdout
-        ]
+    security, _ = _frameworks()
+    size, data = ct.c_uint32(), ct.c_void_p()
+    status = security.SecKeychainFindGenericPassword(
+        *_identity(account), ct.byref(size), ct.byref(data), None
     )
-    if r.returncode != 0:
-        # errSecItemNotFound: no credential stored yet.
+    if status == _NOT_FOUND:
         return None
-    return r.stdout.strip()
+    _check(status)
+    try:
+        if not data or not size.value:
+            raise OSError("Keychain returned an empty credential")
+        return ct.string_at(data, size.value).decode()
+    finally:
+        if data:
+            security.SecKeychainItemFreeContent(None, data)
 
 
 def delete_secret(account: str) -> None:
-    """Remove the secret for `account` from the keychain."""
-    if sys.platform != "darwin":
-        raise OSError("keychain secret store is only supported on macOS")
-    subprocess.run(
-        ["security", "delete-generic-password", "-s", SERVICE, "-a", account],
-        capture_output=True,
-    )
+    """Roll back an item created during an incomplete initialization."""
+    security, core = _frameworks()
+    item = ct.c_void_p()
+    status = security.SecKeychainFindGenericPassword(*_identity(account), None, None, ct.byref(item))
+    if status == _NOT_FOUND:
+        return
+    _check(status)
+    try:
+        _check(security.SecKeychainItemDelete(item))
+    finally:
+        core.CFRelease(item)

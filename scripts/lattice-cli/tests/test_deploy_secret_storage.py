@@ -29,9 +29,9 @@ from lattice_cli import config, deploy  # noqa: E402
 
 class DeploySecretStorage(unittest.TestCase):
     def setUp(self):
-        self.home = Path(tempfile.mkdtemp(prefix="lattice-secret-test-"))
-        config.LATTICE_HOME = self.home
-        deploy.LATTICE_HOME = self.home
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(config, "LATTICE_HOME", self.home))
+        self.enterContext(patch.object(deploy, "LATTICE_HOME", self.home))
         config.ensure_home()
         self.instance = "synthetic-instance"
         self.env_path = self.home / "deployments" / f"{self.instance}.env"
@@ -59,31 +59,58 @@ class DeploySecretStorage(unittest.TestCase):
         )()
 
     def test_bootstrap_env_never_writes_cleartext_secrets(self):
+        self.env_path.unlink()
         with patch.object(deploy.keychain, "store_secret") as store:
             deploy._bootstrap_env(self.instance, {}, "community")
 
-        text = self.env_path.read_text()
+        text = self.env_path.read_text(encoding="utf-8")
         for line in text.splitlines():
             if line.startswith(("PREFLIGHT_SECRET=", "CRON_SECRET=")):
-                self.fail(f"cleartext secret in {self.env_path}: {line!r}")
-        self.assertEqual(self._mode(self.env_path), 0o600)
+                self.fail("unexpected secret assignment in template")
+        if os.name == "posix":
+            self.assertEqual(self._mode(self.env_path), 0o600)
         # Secrets reached the keychain, not the .env.
         self.assertEqual(store.call_count, 2)
 
-    def test_state_holds_references_not_secrets(self):
-        with patch.object(deploy.keychain, "store_secret"):
+    def test_bootstrap_does_not_serialize_generated_values(self):
+        self.env_path.unlink()
+        with patch.object(deploy.keychain, "store_secret") as store:
             deploy._bootstrap_env(self.instance, {}, "community")
-        state_path = self.home / "deployments" / f"{self.instance}.json"
-        state = json.loads(state_path.read_text())
-        for key in ("preflight_secret_ref", "cron_secret_ref"):
-            ref = state[key]
-            self.assertEqual(ref["store"], "keychain")
-            self.assertEqual(ref["service"], deploy.keychain.SERVICE)
-            self.assertIn("account", ref)
-        # The state file must not contain any secret value.
-        state_text = state_path.read_text()
-        for token in ("PREFLIGHT_SECRET=", "CRON_SECRET="):
-            self.assertNotIn(token, state_text)
+        for name, value in (c.args for c in store.call_args_list):
+            self.assertIn(self.instance, name)
+            for path in (self.home / "deployments").iterdir():
+                self.assertNotIn(value, path.read_text(encoding="utf-8"))
+
+    def test_failed_init_rolls_back_only_new_credentials(self):
+        self.env_path.unlink()
+        with patch.object(deploy.keychain, "store_secret", side_effect=[None, OSError()]), \
+                patch.object(deploy.keychain, "delete_secret") as remove:
+            with self.assertRaises(OSError):
+                deploy._bootstrap_env(self.instance, {}, "community")
+        remove.assert_called_once_with("lattice:preflight:synthetic-instance")
+        self.assertFalse(self.env_path.exists())
+
+    def test_init_cannot_overwrite_existing_configuration(self):
+        original = self.env_path.read_bytes()
+        with patch.object(deploy.keychain, "store_secret") as store:
+            with self.assertRaises(FileExistsError):
+                deploy._bootstrap_env(self.instance, {}, "community")
+        self.assertEqual(self.env_path.read_bytes(), original)
+        store.assert_not_called()
+
+    def test_missing_or_locked_store_cannot_rotate_on_start(self):
+        for responses in ([None], ["synthetic", None], [OSError("locked")]):
+            with patch.object(deploy.keychain, "get_secret", side_effect=responses), \
+                    patch.object(deploy.keychain, "store_secret") as store:
+                with self.assertRaises(OSError):
+                    deploy.runtime_credentials(self.instance)
+                store.assert_not_called()
+
+    def test_distinct_instances_have_disjoint_accounts(self):
+        with patch.object(deploy.keychain, "get_secret", return_value="synthetic") as get:
+            for name in ("first", "second"):
+                deploy.runtime_credentials(name)
+        self.assertEqual(len({c.args[0] for c in get.call_args_list}), 4)
 
     @patch("time.sleep")
     def test_start_injects_secrets_via_compose_env_no_temp_file(self, _mock_sleep):
@@ -160,3 +187,39 @@ class DeploySecretStorage(unittest.TestCase):
         self.assertEqual(captured["env"]["CRON_SECRET"], stable_value)
         # The keychain was consulted (not regenerated) for both secrets.
         self.assertEqual(len(calls), 2)
+
+
+    def test_legacy_secrets_require_explicit_migration(self):
+        self.env_path.write_text("export CRON_SECRET=synthetic-value\n")
+        with self.assertRaisesRegex(ValueError, "Migrate legacy"):
+            deploy.read_instance_env(self.env_path)
+
+    def test_compose_receives_names_only_in_arguments_and_overlay(self):
+        from lattice_cli import docker_ops
+        values = {"PREFLIGHT_SECRET": "synthetic-a", "CRON_SECRET": "synthetic-b"}
+        with patch.object(docker_ops.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertTrue(docker_ops.compose_up(str(self.compose_file), str(self.env_path),
+                                                 self.instance, env=values))
+        command = run.call_args.args[0]
+        overlay = run.call_args.kwargs["input"]
+        for name, value in values.items():
+            self.assertEqual(run.call_args.kwargs["env"][name], value)
+            self.assertIn(name, overlay)
+            self.assertNotIn(value, str(command))
+            self.assertNotIn(value, overlay)
+
+    def test_missing_credentials_prevent_upgrade_and_restore_shutdown(self):
+        from lattice_cli import backup, docker_ops, upgrade
+        from types import SimpleNamespace
+        (self.home / "metadata.json").write_text(json.dumps({"instance": self.instance}))
+        args = SimpleNamespace(instance=self.instance, path=str(self.home), yes=True, tag="new")
+        with patch.object(deploy.keychain, "get_secret", return_value=None), \
+                patch.object(upgrade.lic, "get_active_license", return_value={"status": "active"}), \
+                patch.object(docker_ops, "pull_image", return_value=True), \
+                patch.object(docker_ops, "image_digest", return_value=None), \
+                patch.object(docker_ops, "compose_down") as down, contextlib.redirect_stdout(io.StringIO()):
+            for operation in (upgrade.cmd_upgrade, backup.cmd_restore):
+                with self.assertRaisesRegex(OSError, "Missing preflight"):
+                    operation(args)
+            down.assert_not_called()
