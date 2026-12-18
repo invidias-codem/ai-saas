@@ -1,6 +1,5 @@
 import os
 import logging
-import time
 import functions_framework
 from flask import jsonify
 from dotenv import load_dotenv
@@ -46,7 +45,7 @@ def vector_agent(request):
     Actions:
       analyze  — Analyze a list of posts for sentiment/trending topics
       engage   — Decide how to respond to a single post (no side-effects)
-      run      — Full autonomous loop: search Bluesky → decide → act (like/reply)
+      run      — Paused for all callers during the moderation hold
       post_geo — Generate + publish a localized post for a restricted-access region
     """
     try:
@@ -82,113 +81,13 @@ def vector_agent(request):
             decision = get_brain().decide_engagement(post_text, author, context)
             return jsonify({"status": "success", "decision": decision}), 200
 
-        # ── RUN (autonomous loop: search → decide → act) ─────────────────────
+        # A successful no-op prevents scheduler retries and never opens a session.
         elif action == "run":
-            keywords = data.get("keywords", [
-                "Manus", "Manus AI", "burning credits", "AI SaaS", 
-                "ChatGPT alternative", "AI assistant"
-            ])
-            dry_run = data.get("dry_run", False)
-            limit = data.get("limit", 10)
-
-            brain_inst = get_brain()
-            social_inst = get_social()
-
-            if not dry_run and not social_inst.connect():
-                return jsonify({"error": "Bluesky connection failed — check BLUESKY_HANDLE and BLUESKY_PASSWORD"}), 500
-
-            results = []
-            processed = 0
-            # ── Anti-spam hard caps ───────────────────────────────────────────
-            MAX_REPLIES_PER_RUN = 2
-            MAX_LIKES_PER_RUN   = 1
-            MIN_CONFIDENCE      = 8   # 0-10; only act if brain is very sure
-            replies_sent = 0
-            likes_sent   = 0
-
-            for keyword in keywords:
-                logger.info(f"🔍 Searching: '{keyword}'")
-                posts = social_inst.search_posts(keyword, limit=limit)
-
-                for post in posts:
-                    if processed >= 30:  # Safety cap per run
-                        break
-
-                    try:
-                        post_text = post.record.text if hasattr(post.record, "text") else ""
-                        author = post.author.handle if hasattr(post, "author") else "unknown"
-
-                        if not post_text:
-                            continue
-
-                        decision = brain_inst.decide_engagement(post_text, author, keyword)
-                        action_taken = decision.get("action", "IGNORE")
-                        reply_text = decision.get("reply_text", "")
-                        confidence = decision.get("confidence", 0)
-
-                        # Gate: skip low-confidence decisions
-                        if action_taken != "IGNORE" and confidence < MIN_CONFIDENCE:
-                            logger.info(f"⏭️ Skipping low-confidence ({confidence}/10) action on @{author}")
-                            action_taken = "IGNORE"
-
-                        # Gate: enforce hard caps
-                        if action_taken in ("REPLY", "BOTH") and replies_sent >= MAX_REPLIES_PER_RUN:
-                            logger.info(f"🛑 Reply cap reached ({MAX_REPLIES_PER_RUN}), skipping @{author}")
-                            action_taken = "LIKE" if likes_sent < MAX_LIKES_PER_RUN else "IGNORE"
-                        if action_taken in ("LIKE", "BOTH") and likes_sent >= MAX_LIKES_PER_RUN:
-                            action_taken = "IGNORE" if action_taken == "LIKE" else "REPLY"
-
-                        result = {
-                            "author": author,
-                            "post_preview": post_text[:80],
-                            "decision": action_taken,
-                            "confidence": confidence,
-                            "reply": reply_text,
-                            "dry_run": dry_run,
-                        }
-
-                        if not dry_run:
-                            if action_taken in ("LIKE", "BOTH"):
-                                social_inst.like_post(post.uri, post.cid)
-                                likes_sent += 1
-
-                            if action_taken in ("REPLY", "BOTH") and reply_text:
-                                social_inst.reply_to_post(post, reply_text)
-                                replies_sent += 1
-
-                            time.sleep(3)  # Slower cadence — safer
-
-                        results.append(result)
-                        processed += 1
-
-                    except Exception as e:
-                        logger.warning(f"Skipped post due to error: {e}")
-                        continue
-
-            logger.info(f"📊 Run summary: {replies_sent} replies, {likes_sent} likes out of {processed} posts scanned")
-
-            # Also check notifications (mentions/replies to us)
-            if not dry_run:
-                notifs = social_inst.check_notifications(limit=10)
-                for notif in notifs:
-                    try:
-                        post_text = notif.record.text if hasattr(notif.record, "text") else ""
-                        author = notif.author.handle if hasattr(notif, "author") else "unknown"
-                        if not post_text:
-                            continue
-                        decision = brain_inst.decide_engagement(post_text, author, f"mention/reply from @{author}")
-                        confidence = decision.get("confidence", 0)
-                        if decision.get("action") in ("REPLY", "BOTH") and decision.get("reply_text") and confidence >= MIN_CONFIDENCE and replies_sent < MAX_REPLIES_PER_RUN:
-                            social_inst.reply_to_post(notif, decision["reply_text"])
-                            replies_sent += 1
-                            time.sleep(3)
-                    except Exception as e:
-                        logger.warning(f"Skipped notification: {e}")
-
             return jsonify({
-                "status": "success",
-                "processed": processed,
-                "results": results,
+                "status": "paused",
+                "reason": "automated_engagement_disabled",
+                "processed": 0,
+                "results": [],
             }), 200
 
         # ── POST_GEO (generate + publish localized post for restricted regions) ─
