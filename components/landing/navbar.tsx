@@ -16,6 +16,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -37,6 +38,11 @@ const moreLinks = [
   { href: "/blog/feed", label: "RSS" },
 ];
 
+const connections = [
+  { href: "/slack", label: "Slack" },
+  { href: "/telegram", label: "Telegram status" },
+];
+
 const previewLinks = [
   { href: "/sovereign", label: "Lattice OS" },
   { href: "/downloads", label: "Downloads" },
@@ -52,7 +58,7 @@ export function LandingNavbar() {
   const preview = destinationFor(pathname ?? "");
   const links = preview ? previewLinks : primaryLinks;
   const extras = preview
-    ? [...primaryLinks, ...moreLinks].filter(item => !previewLinks.some(link => link.href === item.href))
+    ? [...primaryLinks, ...moreLinks].filter(item => ![...previewLinks, ...connections].some(link => link.href === item.href))
     : moreLinks;
   const moreButton = useRef<HTMLButtonElement>(null);
   const openPricing = usePricingModal((state) => state.open);
@@ -131,6 +137,15 @@ export function LandingNavbar() {
                   </Link>
                 </DropdownMenuItem>
               ))}
+              {preview && <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-muted-foreground">Connections</DropdownMenuLabel>
+                {connections.map(({ href, label }) => (
+                  <DropdownMenuItem key={href} asChild className="min-h-11 px-3">
+                    <Link href={home + href} aria-current={pathname === home + href ? "page" : undefined}>{label}</Link>
+                  </DropdownMenuItem>
+                ))}
+              </>}
               <DropdownMenuSeparator />
               <DropdownMenuItem className="min-h-11 px-3" onSelect={() => openPricing(null, moreButton.current)}>
                 Pricing

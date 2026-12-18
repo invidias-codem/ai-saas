@@ -64,6 +64,12 @@ const intros: Record<Destination, {
     copy: 'Joshua-Jair E. Mohammed founded Lattice OS. His field notes follow the questions behind Weaver, from how it recalls a detail to how it checks an answer.',
     links: [[FOUNDER_LINKEDIN_URL, 'Joshua on LinkedIn'], ['#notes', 'Read the notes']],
   },
+  slack: {
+    label: 'Slack integration',
+    title: 'Weaver in', accent: 'Slack',
+    copy: 'What should bring Weaver into a thread? Try a team conversation, then review what the Slack app can access before you connect it.',
+    links: [['#features', 'Try the example'], ['#access', 'Review access']],
+  },
   support: {
     label: 'Weaver & Lattice OS support',
     title: 'How can we', accent: 'help?',

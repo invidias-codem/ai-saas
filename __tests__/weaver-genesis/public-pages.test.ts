@@ -4,6 +4,7 @@ describe('Weaver public pages', () => {
   it('limits the preview to the selected English destinations and their children', () => {
     for (const page of destinations) expect(destinationFor('/en/' + page)).toBe(page);
     expect(destinationFor('/en/linkedin')).toBe('linkedin');
+    expect(destinationFor('/en/slack')).toBe('slack');
     expect(destinationFor('/en/telegram')).toBe('telegram');
     expect(destinationFor('/en/blog/series/architecture')).toBe('blog');
     expect(destinationFor('/en/downloads/linux')).toBe('downloads');

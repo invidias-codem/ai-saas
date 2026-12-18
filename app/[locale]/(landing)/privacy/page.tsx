@@ -108,7 +108,7 @@ export default function PrivacyPolicyPage() {
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
               <li><strong className="text-foreground">Account Information:</strong> Name, email address, and authentication data when you create an account.</li>
               <li><strong className="text-foreground">Usage Data:</strong> Information about how you interact with our services, including prompts and generated content.</li>
-              <li><strong className="text-foreground">Slack Integration Data:</strong> When you connect Slack, we receive your Slack user ID, workspace ID, and the content of messages directed to our bot.</li>
+              <li><strong className="text-foreground">Slack Integration Data:</strong> When you connect Slack, we can receive user and workspace IDs, messages sent to the app, and conversation context that the app has permission to read.</li>
               <li><strong className="text-foreground">Device Information:</strong> Browser type, IP address, and device identifiers for security and analytics purposes.</li>
             </ul>
           </Section>
@@ -134,7 +134,7 @@ export default function PrivacyPolicyPage() {
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
               <li><strong className="text-foreground">Account Data:</strong> Retained while your account is active and for 30 days after deletion.</li>
               <li><strong className="text-foreground">Conversation History:</strong> Stored for up to 90 days to provide context-aware responses, then automatically deleted.</li>
-              <li><strong className="text-foreground">Slack Messages:</strong> Processed in real-time and not stored permanently. Only metadata may be retained for analytics.</li>
+              <li><strong className="text-foreground">Slack Messages:</strong> Thread history can be stored. If an admin enables channel indexing, message content and search data can also be retained. See the Slack section below.</li>
               <li><strong className="text-foreground">Generated Content:</strong> Retained for 30 days unless you choose to save it permanently.</li>
             </ul>
           </Section>
@@ -177,12 +177,11 @@ export default function PrivacyPolicyPage() {
           </Section>
 
           <Section index={7}>
-            <p>When you use our Slack integration:</p>
+            <p className="text-sm text-muted-foreground">Proposed clarification for review · December 18, 2026</p>
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
-              <li>We only access messages that are directly sent to our bot or that mention our bot.</li>
-              <li>We do not access or store your private channels, DMs with other users, or workspace-wide message history.</li>
-              <li>Messages are processed in real-time and not stored permanently.</li>
-              <li>You can disconnect the integration at any time from your Settings page.</li>
+              <li>The app can process direct messages to the bot, mentions, thread history and recent channel context where permissions allow.</li>
+              <li>Admins can enable indexing for specific channels. This can store message text and embeddings for later retrieval. Stopping indexing leaves earlier entries in place.</li>
+              <li>Request disconnection in Settings and confirm removal with your Slack admin. For retention questions or deletion requests, <Link href="/en/support#message" className="underline">contact Support</Link>.</li>
             </ul>
           </Section>
 

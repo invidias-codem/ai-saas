@@ -1,4 +1,4 @@
-export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support', 'telegram', 'linkedin'] as const;
+export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support', 'telegram', 'linkedin', 'slack'] as const;
 export type Destination = typeof destinations[number];
 
 export function destinationFor(path: string): Destination | undefined {
@@ -56,6 +56,13 @@ export function strand(page: Destination, i: number) {
       return [-x,64, -x+48,102, -96,-y, -30,-y,
         38,-y, -94,120, -42,120, 6,120, 65,-98+70*u, 109,-98+70*u,
         153,-98+70*u, 60,97, -x,64];
+    }
+    case 'slack': {
+      const t = Math.floor(i / 2) / (strandCount / 2 - 1);
+      const x = 185 - 39 * t, y = 146 - 100 * t;
+      return [0,0, 42,-32, 38,-y, x-25,-y,
+        x+38,-y, x+26,-24, x-12,21, x-37,55, 73,32+86*t, 49,25+65*t,
+        25,17+43*t, 15,14, 0,0].map(v => v * (i % 2 ? -1 : 1));
     }
     case 'support': {
       const x = 140 + 45 * u, y = 138 - 63 * u;
