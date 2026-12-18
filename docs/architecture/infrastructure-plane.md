@@ -106,3 +106,7 @@ Do not enable federation, create accounts or apply plans during comparison.
 Once provider and spend are explicitly approved, demonstrate backend locking,
 version recovery and independent resource read. No production resource is
 imported before this pilot passes.
+
+## OCI qualification (TF-1A)
+
+[TF-1A OCI foundation qualification](./oci-foundation.md) records the isolated OCI read-only root, signed provider lockfile, protected manual workflow, partial HCP state backend, IAM/cost design and Decision Plane contracts. Live OCI authentication and compartment discovery passed; HCP organization/workspace access and all mutation behavior remain unqualified. This does not select OCI, create a compartment or authorize apply.
