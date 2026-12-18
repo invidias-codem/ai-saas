@@ -20,7 +20,8 @@
  */
 
 import { BskyAgent } from '@atproto/api';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { requireBlueskyAdmin } from './database';
 import { storeMemory } from '@/lib/memory/vectorStore';
 import { addNode, strengthenEdge } from '@/lib/memory/graphStore';
 
@@ -75,13 +76,6 @@ function formatError(err: unknown) {
   return err instanceof Error ? { message: err.message, stack: err.stack } : err;
 }
 
-function getSupabaseClient(): SupabaseClient {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) throw new Error('[TimelineDiscovery] Missing Supabase env vars');
-  return createClient(url, key, { auth: { persistSession: false } });
-}
-
 function detectTopics(text: string): string[] {
   const lower = text.toLowerCase();
   return ON_BRAND_KEYWORDS.filter((kw) => lower.includes(kw));
@@ -105,7 +99,7 @@ export class TimelineDiscoveryEngine {
       throw new Error('[TimelineDiscovery] Missing BLUESKY_HANDLE or BLUESKY_APP_PASSWORD');
     }
     this.agent = new BskyAgent({ service: 'https://bsky.social' });
-    this.supabase = getSupabaseClient();
+    this.supabase = requireBlueskyAdmin();
   }
 
   private async ensureAuth(): Promise<void> {
