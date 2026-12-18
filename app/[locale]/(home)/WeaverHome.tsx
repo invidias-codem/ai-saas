@@ -2,9 +2,10 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowRight, ArrowUpRight, Check, ChevronDown, Pause, Play, RotateCcw } from 'lucide-react';
+import { ArrowDown, ArrowRight, ArrowUpRight, Check, ChevronDown, Pause, Play } from 'lucide-react';
 import { colors, defaults } from '@/components/weaver-genesis/model';
 import { mountPulse } from '@/components/weaver-genesis/renderer';
+import { ChatDemo } from './ChatDemo';
 import s from './weaver-home.module.css';
 
 const tones = ['Copper', 'Violet', 'Ice', 'Sage', 'Rose'] as const;
@@ -81,69 +82,6 @@ function Ring() {
   );
 }
 
-const examples = [
-  {
-    topic: 'Explore',
-    prompt: 'Why do stars twinkle but planets usually don’t?',
-    reply: 'Moving layers of air bend light on its way to you. A star looks like a single point, so every bend makes it flicker. A planet shows us a tiny disk. The flickers across that disk tend to cancel out.',
-    follow: 'How could I see that tonight?',
-    answer: 'Find a bright star low in the sky and compare it with one overhead. Light near the horizon travels through more air, so the low star usually dances more.',
-  },
-  {
-    topic: 'Write',
-    prompt: 'Invite my neighbors to a night of stargazing. Keep it informal.',
-    reply: 'We’re turning off the porch lights this Friday at nine. Bring a blanket and meet us in the courtyard. We’ll try to find Saturn together. No telescope needed.',
-    follow: 'Make it fit on a little sign.',
-    answer: 'Lights out, eyes up. Friday at 9 in the courtyard. Bring a blanket. We’ll bring the star map.',
-  },
-  {
-    topic: 'Design',
-    prompt: 'What could the poster for our stargazing night look like?',
-    reply: 'Start with a deep indigo sky. Leave most of it empty except for a tiny, bright Saturn. Along the bottom, draw a row of rooftops with one warm window still lit.',
-    follow: 'Give me a version I can print in black and white.',
-    answer: 'Use white paper as the sky. Draw Saturn with one black circle and a tilted ring. Cut the event date out of a solid black silhouette of the rooftops.',
-  },
-  {
-    topic: 'Build',
-    prompt: 'I want a simple way for people to record what they saw.',
-    reply: 'Build a one-screen sky journal. Start with a field for the object, a short note and a Save button. Fill in the time automatically so nobody has to type it in the dark.',
-    follow: 'What should I test first?',
-    answer: 'Try logging “Saturn” with one hand at minimum screen brightness. Close the journal, reopen it offline and check that the note and observation time are still there.',
-  },
-];
-
-function Examples() {
-  const [index, setIndex] = useState(0);
-  const [continued, setContinued] = useState(false);
-  const example = examples[index];
-  return (
-    <section id="discover" className={s.section} aria-labelledby="examples-title">
-      <div>
-        <p className={s.label}>Discover Weaver</p>
-        <h2 id="examples-title">Where could one question <em>take you?</em></h2>
-        <p>Follow a spark of curiosity from a night under the stars to a project you can build.</p>
-        <div role="group" aria-label="Example topic" className={s.topics}>
-          {examples.map(({ topic }, i) => (
-            <button type="button" key={topic} aria-pressed={i === index}
-              onClick={() => { setIndex(i); setContinued(false); }}>{topic}</button>
-          ))}
-        </div>
-      </div>
-      <div className={s.demo}>
-        <div className={s.demoTitle}><Signature /> Weaver <small>Scripted example</small></div>
-        <div aria-live="polite" aria-atomic="true">
-          <p className={s.question}>{example.prompt}</p>
-          <p>{example.reply}</p>
-          {continued && <><p className={s.question}>{example.follow}</p><p>{example.answer}</p></>}
-        </div>
-        <button type="button" className={s.follow} onClick={() => setContinued(!continued)}>
-          {continued ? <>Start over <RotateCcw size={16} /></> : <>{example.follow} <ArrowRight size={18} /></>}
-        </button>
-      </div>
-    </section>
-  );
-}
-
 const details = [
   ['What can I do for free?', 'Explore guided prompts, adjust the color and motion of your ring in Studio, and keep notes and checklists on this device. The preview above resets when you reload.'],
   ['What changes with Premium?', 'In a Premium workspace, each new note starts a conversation with Weaver. You can return to recent conversations and pick up where you left off.'],
@@ -176,7 +114,7 @@ export function WeaverHome({ locale }: { locale: string }) {
               <p>Bring a question, a rough draft, or the start of an idea. Think it through and bring it to life in one conversation.</p>
               <div className={s.actions}>
                 {enter}
-                <a href="#discover">Try an example <ArrowDown size={16} /></a>
+                <a href="#discover">Watch the demo <ArrowDown size={16} /></a>
               </div>
             </div>
             <Ring />
@@ -186,7 +124,7 @@ export function WeaverHome({ locale }: { locale: string }) {
             <a href="#membership">Membership <ChevronDown size={15} /></a>
           </div>
         </section>
-        <Examples />
+        <ChatDemo />
         <section id="membership" className={s.section} aria-labelledby="membership-title">
           <div>
             <p className={s.label}>Membership</p>
