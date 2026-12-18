@@ -1,3 +1,4 @@
+import { PageIntro } from "@/components/marketing/weaver/PublicFrame";
 import Link from "next/link";
 import {
   Mail,
@@ -119,20 +120,22 @@ const technicalBugHints = [
 export default function SupportPage() {
   return (
     <main className="min-w-0">
-      <section className="pt-10 sm:pt-14 pb-10 px-4 text-center space-y-6 max-w-4xl mx-auto">
-        <div className="inline-flex items-center rounded-full border border-border bg-accent px-4 py-2 text-sm text-accent-foreground">
-          <Mail className="w-4 h-4 mr-2" />
-          Support Center
-        </div>
+      <PageIntro>
+        <section className="pt-10 sm:pt-14 pb-10 px-4 text-center space-y-6 max-w-4xl mx-auto">
+          <div className="inline-flex items-center rounded-full border border-border bg-accent px-4 py-2 text-sm text-accent-foreground">
+            <Mail className="w-4 h-4 mr-2" />
+            Support Center
+          </div>
 
-        <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.1] text-foreground">
-          Need help with Lattice OS?
-        </h1>
+          <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.1] text-foreground">
+            Need help with Lattice OS?
+          </h1>
 
-        <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
-          Whether you&apos;re troubleshooting a route, trying to understand the platform architecture, or reporting a bug, this page is the fastest way to get support or find the right docs.
-        </p>
-      </section>
+          <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
+            Whether you&apos;re troubleshooting a route, trying to understand the platform architecture, or reporting a bug, this page is the fastest way to get support or find the right docs.
+          </p>
+        </section>
+      </PageIntro>
 
       <section className="px-4 pb-16 max-w-5xl mx-auto">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -159,7 +162,7 @@ export default function SupportPage() {
         </div>
       </section>
 
-      <section className="px-4 pb-16 max-w-6xl mx-auto">
+      <section id="guides" className="px-4 pb-16 max-w-6xl mx-auto">
         <div className="rounded-2xl border border-border bg-card p-5 sm:p-8">
           <div className="mb-8">
             <h2 className="text-3xl font-bold text-foreground mb-3">Start with self-serve help</h2>
@@ -212,7 +215,7 @@ export default function SupportPage() {
         </div>
       </section>
 
-      <section className="px-4 pb-16 max-w-5xl mx-auto">
+      <section id="report" className="px-4 pb-16 max-w-5xl mx-auto">
         <div className="rounded-2xl border border-border bg-chrome p-5 sm:p-8">
           <h2 className="text-2xl font-bold text-foreground mb-4">How to report a bug well</h2>
           <p className="text-muted-foreground mb-6 max-w-3xl">
@@ -245,7 +248,7 @@ export default function SupportPage() {
         </div>
       </section>
 
-      <section className="py-16 px-4 border-t border-border bg-chrome">
+      <section id="message" className="py-16 px-4 border-t border-border bg-chrome">
         <div className="max-w-2xl mx-auto">
           <div className="text-center mb-10">
             <h2 className="text-3xl font-bold text-foreground mb-4">Send us a message</h2>

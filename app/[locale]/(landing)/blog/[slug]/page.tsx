@@ -1,3 +1,4 @@
+import { BlogUpdates } from "@/components/marketing/weaver/PublicFrame";
 import { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { BlogHeader } from "@/components/blog/blog-header";
@@ -182,7 +183,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
             <AuthorCard author={post.author} coAuthors={post.coAuthors} />
 
             <div className="mt-12">
-              <NewsletterCTA variant="compact" />
+              <BlogUpdates><NewsletterCTA variant="compact" /></BlogUpdates>
             </div>
           </article>
 

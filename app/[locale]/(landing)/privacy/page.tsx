@@ -1,8 +1,22 @@
+import { PageIntro } from "@/components/marketing/weaver/PublicFrame";
 import Link from "next/link";
 import { Shield, Lock, Eye, Trash2, Mail, FileText, Send } from "lucide-react";
 import { TELEGRAM_BOT_URL } from "@/lib/constants/contact";
 
 const lastUpdated = "July 11, 2026";
+
+const policyTitles = [
+  "Information We Collect",
+  "How We Use Your Information",
+  "Data Retention",
+  "Data Sharing",
+  "Your Rights",
+  "Security",
+  "Slack Integration",
+  "Cookies and Tracking",
+  "Changes to This Policy",
+  "Contact Us",
+] as const;
 
 const sectionBadge =
   "h-8 w-8 shrink-0 rounded-lg bg-accent border border-border flex items-center justify-center text-primary text-sm font-bold";
@@ -25,12 +39,12 @@ const privacyHighlights = [
   },
 ];
 
-function Section({ index, title, children }: { index: number; title: string; children: React.ReactNode }) {
+function Section({ index, children }: { index: number; children: React.ReactNode }) {
   return (
-    <div className="mb-12">
+    <div id={`policy-${index}`} className="mb-12">
       <h2 className="text-2xl font-bold text-foreground mb-4 flex items-center gap-3">
         <span className={sectionBadge}>{index}</span>
-        {title}
+        {policyTitles[index - 1]}
       </h2>
       <div className="text-muted-foreground space-y-4">{children}</div>
     </div>
@@ -41,22 +55,24 @@ export default function PrivacyPolicyPage() {
   return (
     <main className="min-w-0">
       {/* Hero */}
-      <section className="pt-10 sm:pt-14 pb-10 px-4 text-center space-y-6 max-w-4xl mx-auto">
-        <div className="inline-flex items-center rounded-full bg-accent px-4 py-2 text-sm text-accent-foreground">
-          <Shield className="w-4 h-4 mr-2" />
-          Privacy Policy
-        </div>
+      <PageIntro updated={lastUpdated}>
+        <section className="pt-10 sm:pt-14 pb-10 px-4 text-center space-y-6 max-w-4xl mx-auto">
+          <div className="inline-flex items-center rounded-full bg-accent px-4 py-2 text-sm text-accent-foreground">
+            <Shield className="w-4 h-4 mr-2" />
+            Privacy Policy
+          </div>
 
-        <h1 className="text-3xl md:text-4xl font-bold text-foreground tracking-tight leading-[1.15]">
-          Your Privacy Matters
-        </h1>
+          <h1 className="text-3xl md:text-4xl font-bold text-foreground tracking-tight leading-[1.15]">
+            Your Privacy Matters
+          </h1>
 
-        <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
-          We are committed to protecting your privacy and being transparent about how we handle your data.
-        </p>
+          <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
+            We are committed to protecting your privacy and being transparent about how we handle your data.
+          </p>
 
-        <p className="text-sm text-muted-foreground">Last updated: {lastUpdated}</p>
-      </section>
+          <p className="text-sm text-muted-foreground">Last updated: {lastUpdated}</p>
+        </section>
+      </PageIntro>
 
       {/* Quick Summary */}
       <section className="px-4 pb-16 max-w-5xl mx-auto">
@@ -78,8 +94,16 @@ export default function PrivacyPolicyPage() {
 
       {/* Policy Content */}
       <section className="py-16 px-4 border-t border-border bg-chrome">
-        <div className="mx-auto max-w-3xl">
-          <Section index={1} title="Information We Collect">
+        <div className="wv-policy-layout">
+          <nav className="wv-policy-index hidden" aria-label="Policy sections">
+            {policyTitles.map((heading, index) => (
+              <a key={heading} href={`#policy-${index + 1}`}>
+                <span>{String(index + 1).padStart(2, '0')}</span> {heading}
+              </a>
+            ))}
+          </nav>
+          <div className="mx-auto max-w-3xl">
+          <Section index={1}>
             <p>We collect information you provide directly to us, including:</p>
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
               <li><strong className="text-foreground">Account Information:</strong> Name, email address, and authentication data when you create an account.</li>
@@ -89,7 +113,7 @@ export default function PrivacyPolicyPage() {
             </ul>
           </Section>
 
-          <Section index={2} title="How We Use Your Information">
+          <Section index={2}>
             <p>We use the information we collect to:</p>
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
               <li>Provide, maintain, and improve our AI services</li>
@@ -105,7 +129,7 @@ export default function PrivacyPolicyPage() {
             </div>
           </Section>
 
-          <Section index={3} title="Data Retention">
+          <Section index={3}>
             <p>We retain your data only as long as necessary to provide our services:</p>
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
               <li><strong className="text-foreground">Account Data:</strong> Retained while your account is active and for 30 days after deletion.</li>
@@ -115,7 +139,7 @@ export default function PrivacyPolicyPage() {
             </ul>
           </Section>
 
-          <Section index={4} title="Data Sharing">
+          <Section index={4}>
             <p>We do not sell your personal information. We may share data with:</p>
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
               <li><strong className="text-foreground">Service Providers:</strong> Third-party services that help us operate (e.g., cloud hosting, authentication).</li>
@@ -124,7 +148,7 @@ export default function PrivacyPolicyPage() {
             </ul>
           </Section>
 
-          <Section index={5} title="Your Rights">
+          <Section index={5}>
             <p>You have the following rights regarding your data:</p>
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
               <li><strong className="text-foreground">Access:</strong> Request a copy of your personal data.</li>
@@ -141,7 +165,7 @@ export default function PrivacyPolicyPage() {
             </p>
           </Section>
 
-          <Section index={6} title="Security">
+          <Section index={6}>
             <p>We implement industry-standard security measures to protect your data:</p>
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
               <li>End-to-end encryption for data in transit (TLS 1.3)</li>
@@ -152,7 +176,7 @@ export default function PrivacyPolicyPage() {
             </ul>
           </Section>
 
-          <Section index={7} title="Slack Integration">
+          <Section index={7}>
             <p>When you use our Slack integration:</p>
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
               <li>We only access messages that are directly sent to our bot or that mention our bot.</li>
@@ -162,7 +186,7 @@ export default function PrivacyPolicyPage() {
             </ul>
           </Section>
 
-          <Section index={8} title="Cookies and Tracking">
+          <Section index={8}>
             <p>We use cookies and similar technologies for:</p>
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
               <li><strong className="text-foreground">Essential Cookies:</strong> Required for authentication and security.</li>
@@ -171,7 +195,7 @@ export default function PrivacyPolicyPage() {
             </ul>
           </Section>
 
-          <Section index={9} title="Changes to This Policy">
+          <Section index={9}>
             <p>We may update this Privacy Policy from time to time. We will notify you of any material changes by:</p>
             <ul className="list-disc list-inside space-y-2 text-muted-foreground">
               <li>Posting the new policy on this page</li>
@@ -180,7 +204,7 @@ export default function PrivacyPolicyPage() {
             </ul>
           </Section>
 
-          <Section index={10} title="Contact Us">
+          <Section index={10}>
             <p>If you have any questions about this Privacy Policy or our data practices, please contact us:</p>
             <div className="p-6 rounded-xl bg-card border border-border space-y-3">
               <p className="flex items-center gap-3">
@@ -208,6 +232,7 @@ export default function PrivacyPolicyPage() {
               </p>
             </div>
           </Section>
+          </div>
         </div>
       </section>
 

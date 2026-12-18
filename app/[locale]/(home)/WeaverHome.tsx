@@ -6,26 +6,13 @@ import { ArrowDown, ArrowRight, ArrowUpRight, Check, ChevronDown, Pause, Play } 
 import { colors, defaults } from '@/components/weaver-genesis/model';
 import { mountPulse } from '@/components/weaver-genesis/renderer';
 import { ChatDemo } from './ChatDemo';
+import { Signature, tones, usePreviewTone } from '@/components/marketing/weaver/identity';
 import s from './weaver-home.module.css';
-
-const tones = ['Copper', 'Violet', 'Ice', 'Sage', 'Rose'] as const;
-type Tone = typeof tones[number];
-
-function Signature() {
-  return (
-    <svg width="35" height="35" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-      {[0, 45, 90, 135].map(angle => (
-        <ellipse key={angle} cx="20" cy="20" rx="11" ry="18" stroke="currentColor"
-          strokeWidth="1.35" transform={`rotate(${angle} 20 20)`} />
-      ))}
-    </svg>
-  );
-}
 
 function Ring() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const instance = useRef<ReturnType<typeof mountPulse>>(null);
-  const [tone, setTone] = useState<Tone>('Copper');
+  const [tone, setTone] = usePreviewTone();
   const [paused, setPaused] = useState(false);
   const [visible, setVisible] = useState(true);
   const [hasCanvas, setHasCanvas] = useState(false);
@@ -49,7 +36,7 @@ function Ring() {
     instance.current?.set({ ...defaults, hue: colors[tone], reduced: paused || !visible });
   }, [tone, paused, visible]);
 
-  function choose(next: Tone) {
+  function choose(next: typeof tones[number]) {
     setTone(next);
     instance.current?.react(.65);
   }
@@ -83,7 +70,7 @@ function Ring() {
 }
 
 const details = [
-  ['What can I do for free?', 'Explore guided prompts, adjust the color and motion of your ring in Studio, and keep notes and checklists on this device. The preview above resets when you reload.'],
+  ['What can I do for free?', 'Explore guided prompts, adjust the color and motion of your ring in Studio, and keep notes and checklists on this device. The ring color you try here follows you through this tab. Your Studio settings stay separate.'],
   ['What changes with Premium?', 'In a Premium workspace, each new note starts a conversation with Weaver. You can return to recent conversations and pick up where you left off.'],
   ['What powers Weaver?', 'Lattice OS connects Weaver to the models and tools behind your work. The examples on this page are prewritten and use no generation credits.'],
 ];

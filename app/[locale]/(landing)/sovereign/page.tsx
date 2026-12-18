@@ -1,4 +1,5 @@
 "use client";
+import { PageIntro } from "@/components/marketing/weaver/PublicFrame";
 
 import Link from "next/link";
 import { useTranslations } from "next-intl";
@@ -45,39 +46,41 @@ export default function SovereignLandingPage() {
 
   return (
     <main>
-      <section className="mx-auto max-w-7xl px-6 pb-14 pt-10 sm:pt-16 md:pb-20">
-        <div className="max-w-4xl">
-          <span className="inline-block rounded-full border border-border bg-accent px-4 py-1.5 text-xs font-semibold uppercase tracking-widest text-accent-foreground mb-8">
-            {t("hero.badge")}
-          </span>
+      <PageIntro>
+        <section className="mx-auto max-w-7xl px-6 pb-14 pt-10 sm:pt-16 md:pb-20">
+          <div className="max-w-4xl">
+            <span className="inline-block rounded-full border border-border bg-accent px-4 py-1.5 text-xs font-semibold uppercase tracking-widest text-accent-foreground mb-8">
+              {t("hero.badge")}
+            </span>
 
-          <h1 className="mb-6 wrap-anywhere font-heading font-bold leading-[1.05] tracking-tight" style={{ fontSize: "clamp(2.8rem, 7vw, 5.5rem)" }}>
-            {t("hero.headline1")}
-            <br />
-            <span className="text-muted-foreground">{t("hero.headline2")}</span>
-            <br />
-            <span className="text-muted-foreground">{t("hero.headline3")}</span>
-          </h1>
+            <h1 className="mb-6 wrap-anywhere font-heading font-bold leading-[1.05] tracking-tight" style={{ fontSize: "clamp(2.8rem, 7vw, 5.5rem)" }}>
+              {t("hero.headline1")}
+              <br />
+              <span className="text-muted-foreground">{t("hero.headline2")}</span>
+              <br />
+              <span className="text-muted-foreground">{t("hero.headline3")}</span>
+            </h1>
 
-          <p className="text-muted-foreground text-lg md:text-xl leading-relaxed max-w-2xl mb-10">
-            {t("hero.subhead")}
-          </p>
+            <p className="text-muted-foreground text-lg md:text-xl leading-relaxed max-w-2xl mb-10">
+              {t("hero.subhead")}
+            </p>
 
-          <div className="flex flex-col sm:flex-row gap-4">
-            <Button asChild variant="action" size="lg" className="rounded-full px-8 py-6 text-base font-semibold min-h-12 whitespace-normal text-center">
-              <Link href="/onboarding">
-                {t("hero.cta")}
-                <ArrowRightIcon className="ml-2 h-5 w-5" />
-              </Link>
-            </Button>
-            <Button asChild variant="outline" size="lg" className="min-h-12 rounded-full px-6 py-6 text-base whitespace-normal text-center">
-              <Link href="#infrastructure">
-                {t("hero.ctaSecondary")}
-              </Link>
-            </Button>
+            <div className="flex flex-col sm:flex-row gap-4">
+              <Button asChild variant="action" size="lg" className="rounded-full px-8 py-6 text-base font-semibold min-h-12 whitespace-normal text-center">
+                <Link href="/onboarding">
+                  {t("hero.cta")}
+                  <ArrowRightIcon className="ml-2 h-5 w-5" />
+                </Link>
+              </Button>
+              <Button asChild variant="outline" size="lg" className="min-h-12 rounded-full px-6 py-6 text-base whitespace-normal text-center">
+                <Link href="#infrastructure">
+                  {t("hero.ctaSecondary")}
+                </Link>
+              </Button>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      </PageIntro>
 
       {/* ═══════════════════════════════════════════════════════════════
           UCOL — Proportional Intelligence

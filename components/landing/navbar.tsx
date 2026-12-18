@@ -1,5 +1,7 @@
 "use client";
 
+import { Signature } from "@/components/marketing/weaver/identity";
+import { destinationFor } from "@/components/marketing/weaver/thread";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -35,10 +37,23 @@ const moreLinks = [
   { href: "/blog/feed", label: "RSS" },
 ];
 
+const previewLinks = [
+  { href: "/sovereign", label: "Lattice OS" },
+  { href: "/downloads", label: "Downloads" },
+  { href: "/blog", label: "Blog" },
+  { href: "/privacy", label: "Privacy" },
+  { href: "/support", label: "Support" },
+];
+
 export function LandingNavbar() {
   const locale = useLocale();
   const t = useTranslations("Landing.hero");
   const pathname = usePathname();
+  const preview = destinationFor(pathname ?? "");
+  const links = preview ? previewLinks : primaryLinks;
+  const extras = preview
+    ? [...primaryLinks, ...moreLinks].filter(item => !previewLinks.some(link => link.href === item.href))
+    : moreLinks;
   const moreButton = useRef<HTMLButtonElement>(null);
   const openPricing = usePricingModal((state) => state.open);
   const home = `/${locale}`;
@@ -51,12 +66,14 @@ export function LandingNavbar() {
         className="mx-auto flex min-h-16 w-full max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-10"
       >
         <Link href={home} className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg font-semibold">
-          <Image src="/lattice-logo.png" alt="" width={32} height={32} className="rounded-lg" />
-          <span>Lattice OS</span>
+          {preview ? <span className="wv-brand"><Signature />Weaver</span> : <>
+            <Image src="/lattice-logo.png" alt="" width={32} height={32} className="rounded-lg" />
+            <span>Lattice OS</span>
+          </>}
         </Link>
 
         <div className="hidden items-center gap-1 lg:flex">
-          {primaryLinks.map((link) => {
+          {links.map((link) => {
             const href = `${home}${link.href}`;
             const current = pathname === href ? "page" : pathname?.startsWith(`${href}/`) ? "location" : undefined;
             return (
@@ -79,7 +96,7 @@ export function LandingNavbar() {
           <InstallButton className="inline-flex min-h-11 items-center rounded-lg border border-input px-3 text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground">
             Install
           </InstallButton>
-          <ModeToggle className="h-11 w-11" />
+          {!preview && <ModeToggle className="h-11 w-11" />}
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <Button
@@ -97,9 +114,9 @@ export function LandingNavbar() {
             <DropdownMenuContent
               align="end"
               collisionPadding={12}
-              className="z-[45] max-h-[var(--radix-dropdown-menu-content-available-height)] w-64 overflow-y-auto p-1"
+              className={cn("z-[45] max-h-[var(--radix-dropdown-menu-content-available-height)] w-64 overflow-y-auto p-1", preview && "wv-surface")}
             >
-              {primaryLinks.map((link) => (
+              {links.map((link) => (
                 <DropdownMenuItem key={link.href} asChild className="min-h-11 px-3 lg:hidden">
                   <Link href={`${home}${link.href}`} aria-current={pathname === `${home}${link.href}` ? "page" : undefined}>
                     {link.label}
@@ -107,7 +124,7 @@ export function LandingNavbar() {
                 </DropdownMenuItem>
               ))}
               <DropdownMenuSeparator className="lg:hidden" />
-              {moreLinks.map((link) => (
+              {extras.map((link) => (
                 <DropdownMenuItem key={link.href} asChild className="min-h-11 px-3">
                   <Link href={`${home}${link.href}`} aria-current={pathname === `${home}${link.href}` ? "page" : undefined}>
                     {link.label}
@@ -119,15 +136,15 @@ export function LandingNavbar() {
                 Pricing
               </DropdownMenuItem>
               <DropdownMenuItem asChild className="min-h-11 px-3">
-                <Link href={dashboard}>{t("login")}</Link>
+                <Link href={preview ? `${home}/sign-in` : dashboard}>{preview ? "Sign in" : t("login")}</Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild className="min-h-11 px-3 text-primary xl:hidden">
-                <Link href={dashboard}>{t("cta")}</Link>
+                <Link href={dashboard}>{preview ? "Open Weaver" : t("cta")}</Link>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
           <Button asChild variant="outline" className="hidden h-11 rounded-lg text-primary xl:inline-flex">
-            <Link href={dashboard}>{t("cta")}</Link>
+            <Link href={dashboard}>{preview ? "Open Weaver" : t("cta")}</Link>
           </Button>
         </div>
       </nav>
