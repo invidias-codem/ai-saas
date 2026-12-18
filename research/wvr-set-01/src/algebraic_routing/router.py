@@ -205,6 +205,9 @@ class Router:
 
         # Stage 4 — independent authorization
         authorized, unauthorized = self.authorize(eligible_models)
+        # I3: missing evidence cannot be treated as qualified evidence —
+        # gate selection on models with qualified evidence for this task.
+        authorized = [m for m in authorized if m.model_identity in qualified]
         rejected_identities = [m.model_identity for m in rejected] + [
             m.model_identity for m in unauthorized
         ]
@@ -294,6 +297,7 @@ class Router:
         tasks: list[TaskRequirement],
         models: list[ModelProfile],
         evidence_by_model: dict[str, CapabilityEvidence],
+        criteria: QualificationCriteria,
         alpha: float = 1.0,
         beta: float = 1.0,
         gamma: float = 1.0,
@@ -316,8 +320,13 @@ class Router:
                     continue
                 if not eligible(t.requirements, m.capabilities):
                     continue
+                # I3: require qualified evidence for a required capability.
                 ev = evidence_by_model.get(m.model_identity)
-                failure = 1.0 - (ev.uncertainty_lower if ev else 0.0)
+                if ev is None or ev.capability_id not in t.requirements.exponents:
+                    continue
+                if map_to_level(ev, criteria) == CapabilityLevel.UNQUALIFIED:
+                    continue
+                failure = 1.0 - ev.uncertainty_lower
                 score = alpha * m.cost_per_task + beta * m.latency_per_task + gamma * failure
                 opts.append((m.model_identity, score))
             options[t.task_id] = opts

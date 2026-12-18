@@ -152,7 +152,7 @@ def b8_capacity_assignment(
 ) -> str | None:
     """Single-task batch assignment via the exhaustive oracle."""
     assignment = Router(criteria).assign_batch(
-        [task], models, evidence_by_model, abstention_cost=10.0
+        [task], models, evidence_by_model, criteria, abstention_cost=10.0
     )
     return assignment.get(task.task_id)
 
