@@ -200,7 +200,7 @@ def demo() -> None:
     assert lcm_signature(x, x) == x          # idempotence
 
     # gap: missing factors
-    assert capability_gap(t_med, m_weak) == 3  # planning prime 3 missing
+    assert capability_gap(t_med, m_weak) == 22  # extra math(2) * planning(11) missing
     assert capability_gap(t_med, m_full) == 1
 
 

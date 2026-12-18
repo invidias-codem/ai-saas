@@ -15,6 +15,20 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+# Security boundary: reject representations that would allocate/have
+# super-linear integer size. Keeps encode/decode O(n) in bounded input;
+# unbounded Cantor nesting is an integer-bomb DoS vector.
+MAX_CODE_BITS = 2048
+
+
+def _check_bits(value: int, name: str, label: str) -> int:
+    bits = value.bit_length()
+    if bits > MAX_CODE_BITS:
+        raise PairingError(
+            f"{label} exceeds {MAX_CODE_BITS} bits ({name}={bits} bits)"
+        )
+    return value
+
 
 class PairingError(ValueError):
     """Raised on invalid pairing inputs."""
@@ -32,8 +46,12 @@ def pair(a: int, b: int) -> int:
     """Cantor pairing: P(a, b) = ((a + b)(a + b + 1)) // 2 + b."""
     require_nonnegative(a, "a")
     require_nonnegative(b, "b")
+    _check_bits(a, "a", "pair input")
+    _check_bits(b, "b", "pair input")
     s = a + b
-    return (s * (s + 1)) // 2 + b
+    z = (s * (s + 1)) // 2 + b
+    _check_bits(z, "z", "pair result")
+    return z
 
 
 def unpair(z: int) -> tuple[int, int]:
@@ -43,6 +61,7 @@ def unpair(z: int) -> tuple[int, int]:
     x = w - y. No floating point anywhere.
     """
     require_nonnegative(z, "z")
+    _check_bits(z, "z", "unpair input")
     w = (math.isqrt(8 * z + 1) - 1) // 2
     while w * (w + 1) // 2 > z:
         w -= 1
@@ -71,7 +90,9 @@ def encode_vector(values: list[int], schema: VectorSchema) -> int:
     acc = 0
     for value in reversed(values):
         require_nonnegative(value, "vector element")
+        _check_bits(value, "vector element", "encode input")
         acc = pair(value, acc)
+        _check_bits(acc, "acc", "encode intermediate")
     return acc
 
 
