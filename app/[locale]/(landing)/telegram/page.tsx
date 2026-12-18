@@ -1,8 +1,6 @@
 import type { Metadata } from 'next';
-import { redirect } from 'next/navigation';
 import { Plus } from 'lucide-react';
 import { PageIntro } from '@/components/marketing/weaver/PublicFrame';
-import { TELEGRAM_STATUS_URL } from '@/lib/constants/contact';
 
 export const metadata: Metadata = {
   title: 'Weaver on Telegram · Bot offline',
@@ -25,10 +23,7 @@ const examples = [
   },
 ];
 
-export default async function TelegramPage({ params }: { params: Promise<{ locale: string }> }) {
-  const { locale } = await params;
-  if (locale !== 'en') redirect(TELEGRAM_STATUS_URL);
-
+export default function TelegramPage() {
   return (
     <main>
       <PageIntro>{null}</PageIntro>

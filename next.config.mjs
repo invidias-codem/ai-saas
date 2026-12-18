@@ -82,6 +82,9 @@ export default withMDX(
     ...nextConfig,
     async redirects() {
       return [
+        // Only English is enabled in the locale layout. Resolve Telegram before locale detection.
+        { source: '/telegram', destination: '/en/telegram', permanent: false },
+        { source: '/:locale(th|vi|es|fr|de)/telegram', destination: '/en/telegram', permanent: false },
         { source: '/dashboard', destination: '/en/dashboard', permanent: false },
         { source: '/dashboard/:path*', destination: '/en/dashboard/:path*', permanent: false },
         { source: '/conversation', destination: '/en/conversation', permanent: false },
