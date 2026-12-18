@@ -419,3 +419,33 @@
 @media (prefers-reduced-motion: reduce) {
   .weaver-pages *, .weaver-pages *::before, .weaver-pages *::after { transition: none !important; animation: none !important; }
 }
+
+/* One line through the byline and its published notes. */
+.wv-byline {
+  width: var(--wv-width);
+  margin: auto;
+  padding: clamp(36px,5vw,84px) 0 clamp(68px,9vw,128px);
+  border-top: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  gap: 6%;
+}
+.wv-byline h2 { font-size: clamp(2.65rem,5vw,5rem); margin: 18px 0 8px; }
+.wv-byline p, .wv-byline time { color: var(--muted-foreground); }
+.wv-byline ol { margin-left: 6px; border-left: 1px solid var(--wv-tone); }
+.wv-byline li { position: relative; padding-left: clamp(18px,3vw,54px); }
+.wv-byline li::before {
+  position: absolute; left: -5px; top: 33px; width: 9px; height: 9px;
+  content: ""; transform: rotate(45deg); background: var(--wv-tone);
+}
+.wv-byline a {
+  display: grid; align-items: center; grid-template-columns: minmax(0,1fr) auto; gap: 8px 20px;
+  padding-block: 24px; border-bottom: 1px solid var(--border);
+}
+.wv-byline time { grid-column: 1/-1; font-size: .82rem; }
+.wv-byline a span { font: 400 clamp(1.38rem,2vw,2rem)/1.23 var(--wv-serif); letter-spacing: -.02em; }
+.wv-byline a:is(:hover,:focus-visible), .wv-byline svg { color: var(--wv-tone); }
+@media (max-width: 800px) {
+  .wv-byline { grid-template-columns: minmax(0,1fr); gap: 24px; }
+  .wv-byline .wv-kicker { justify-content: start; }
+}

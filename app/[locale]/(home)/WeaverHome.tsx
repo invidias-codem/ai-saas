@@ -131,6 +131,7 @@ export function WeaverHome({ locale }: { locale: string }) {
         <nav aria-label="Footer">
           {['Sovereign', 'Privacy', 'Support', 'Docs', 'Downloads', 'Blog', 'Telegram'].map(item =>
             <Link key={item} href={base + '/' + item.toLowerCase()}>{item === 'Sovereign' ? 'Lattice OS' : item}</Link>)}
+          <Link href="/en/linkedin">Founder &amp; LinkedIn</Link>
         </nav>
       </footer>
     </div>

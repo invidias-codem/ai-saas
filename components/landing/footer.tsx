@@ -8,7 +8,6 @@ import Image from "next/image";
 import { TELEGRAM_STATUS_URL, SUPPORT_URL } from "@/lib/constants/contact";
 
 const GITHUB_PROFILE_URL = "https://github.com/invidias-codem";
-const LINKEDIN_URL = "https://www.linkedin.com/in/joshua-jair-mohammed?utm_source=share_via&utm_content=profile&utm_medium=member_ios";
 
 const NAV_LINKS = [
   { href: "/blog", label: "Blog" },
@@ -48,9 +47,9 @@ export function LandingFooter() {
             <a href={GITHUB_PROFILE_URL} target="_blank" rel="noreferrer" className={outlineLink}>
               GitHub
             </a>
-            <a href={LINKEDIN_URL} target="_blank" rel="noreferrer" className={outlineLink}>
-              LinkedIn
-            </a>
+            <Link href="/en/linkedin" className={outlineLink}>
+              Founder &amp; LinkedIn
+            </Link>
             <Link href={TELEGRAM_STATUS_URL} className={outlineLink}>
               Telegram status
             </Link>

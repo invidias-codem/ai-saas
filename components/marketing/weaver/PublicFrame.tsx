@@ -2,7 +2,8 @@
 
 import { usePathname } from 'next/navigation';
 import { createContext, useContext, type ReactNode } from 'react';
-import { ArrowRight, ArrowDown, Check } from 'lucide-react';
+import { FOUNDER_LINKEDIN_URL } from '@/lib/constants/contact';
+import { ArrowUpRight, ArrowRight, ArrowDown, Check } from 'lucide-react';
 import { InstallButton } from '@/components/install/install-provider';
 import { tones, usePreviewTone } from './identity';
 import { destinationFor, type Destination } from './thread';
@@ -57,6 +58,12 @@ const intros: Record<Destination, {
     copy: 'Weaver can’t reply on Telegram right now. If you’ve already messaged the bot, please send your question again through Support.',
     links: [['/en/support#message', 'Contact support'], ['/en/docs', 'Read the guides']],
   },
+  linkedin: {
+    label: 'Founder & lead engineer',
+    title: 'Meet', accent: 'Joshua',
+    copy: 'Joshua-Jair E. Mohammed founded Lattice OS. His field notes follow the questions behind Weaver, from how it recalls a detail to how it checks an answer.',
+    links: [[FOUNDER_LINKEDIN_URL, 'Joshua on LinkedIn'], ['#notes', 'Read the notes']],
+  },
   support: {
     label: 'Weaver & Lattice OS support',
     title: 'How can we', accent: 'help?',
@@ -82,6 +89,11 @@ export function PageIntro({ children, updated }: { children: ReactNode; updated?
             {page === 'downloads' && <InstallButton className="wv-primary">Install <ArrowRight size={17} /></InstallButton>}
             {links.map(([href, text], index) => {
               const primary = page !== 'downloads' && index === 0;
+              if (href.startsWith('https://')) return (
+                <a key={href} href={href} className={primary ? 'wv-primary' : undefined} target="_blank" rel="noreferrer">
+                  {text} <ArrowUpRight size={17} aria-hidden="true" /><span className="sr-only"> (opens in a new tab)</span>
+                </a>
+              );
               if (href.startsWith('#')) return (
                 <a key={href} href={href} className={primary ? 'wv-primary' : undefined}>
                   {text} <ArrowDown size={16} aria-hidden="true" />

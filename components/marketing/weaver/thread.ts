@@ -1,4 +1,4 @@
-export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support', 'telegram'] as const;
+export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support', 'telegram', 'linkedin'] as const;
 export type Destination = typeof destinations[number];
 
 export function destinationFor(path: string): Destination | undefined {
@@ -49,6 +49,13 @@ export function strand(page: Destination, i: number) {
       return [tip,0, tip+23,-28, x-30,-y, x,-y,
         x+40,-y, x-45,-22, x-45,0, x-45,22, x+40,y, x,y,
         x-30,y, tip+23,28, tip,0].map((v, j) => j % 2 ? v : v * (i % 2 ? -1 : 1));
+    }
+    case 'linkedin': {
+      // A pen stroke that rolls over itself before leaving the page.
+      const x = 200 - 64 * u, y = 145 - 99 * u;
+      return [-x,64, -x+48,102, -96,-y, -30,-y,
+        38,-y, -94,120, -42,120, 6,120, 65,-98+70*u, 109,-98+70*u,
+        153,-98+70*u, 60,97, -x,64];
     }
     case 'support': {
       const x = 140 + 45 * u, y = 138 - 63 * u;
