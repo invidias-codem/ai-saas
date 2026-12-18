@@ -320,6 +320,55 @@
 .weaver-pages[data-page="support"] #message :is(input,textarea) { border-radius: 13px; background: #111015ad; }
 .weaver-pages[data-page="support"] #guides a { background: var(--lattice-chrome); }
 
+/* The break in the thread marks the offline bot, even with motion disabled. */
+.weaver-pages[data-page="telegram"] .wv-hero .wv-kicker { gap: 10px; }
+.weaver-pages[data-page="telegram"] .wv-hero .wv-kicker::before {
+  display: block;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid;
+  border-radius: 50%;
+  background: linear-gradient(-45deg, transparent 43%, currentColor 44% 56%, transparent 57%);
+}
+.wv-replies {
+  width: var(--wv-width);
+  margin-inline: auto;
+  padding: clamp(38px, 5vw, 76px) 0 clamp(72px, 9vw, 136px);
+  border-top: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+  gap: 8%;
+}
+.wv-replies h2 {
+  max-width: 14ch;
+  margin-block: 20px;
+  font-size: clamp(2.25rem, 4vw, 4rem);
+}
+.wv-replies :is(em, svg) { color: var(--wv-tone); }
+.wv-replies p { max-width: 43ch; color: var(--muted-foreground); text-wrap: pretty; }
+.wv-replies details { border-bottom: 1px solid var(--border); }
+.wv-replies summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  list-style: none;
+  padding-block: 24px;
+  cursor: pointer;
+  font: 400 clamp(1.32rem, 2vw, 1.95rem)/1.3 var(--wv-serif);
+  letter-spacing: -.02em;
+}
+.wv-replies summary::-webkit-details-marker { display: none; }
+.wv-replies summary svg { flex: none; transition: transform .25s; }
+.wv-replies details[open] svg { transform: rotate(45deg); }
+.wv-replies details[open] summary, .wv-replies summary:hover { color: var(--wv-tone); }
+.wv-replies details p {
+  max-width: 55ch;
+  padding-left: 20px;
+  margin-bottom: 28px;
+  border-left: 1px solid var(--wv-tone);
+}
+
 @media (hover: hover) {
   .wv-actions a:hover { color: var(--wv-tone); }
   .weaver-pages a.wv-primary:hover { color: var(--primary-foreground); background: var(--wv-ink); }
@@ -346,6 +395,8 @@
     padding: 16px 0 62px;
     text-align: center;
   }
+  .wv-replies { grid-template-columns: 1fr; gap: 20px; }
+  .wv-replies .wv-kicker { justify-content: start; }
   .wv-illustration { grid-row: 1; gap: 8px; }
   .wv-art { width: min(78vw, 36svh, 326px); }
   .wv-kicker, .wv-actions { justify-content: center; }

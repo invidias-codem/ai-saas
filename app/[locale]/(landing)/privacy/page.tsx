@@ -1,7 +1,7 @@
 import { PageIntro } from "@/components/marketing/weaver/PublicFrame";
 import Link from "next/link";
 import { Shield, Lock, Eye, Trash2, Mail, FileText, Send } from "lucide-react";
-import { TELEGRAM_BOT_URL } from "@/lib/constants/contact";
+import { TELEGRAM_STATUS_URL } from "@/lib/constants/contact";
 
 const lastUpdated = "July 11, 2026";
 
@@ -221,14 +221,12 @@ export default function PrivacyPolicyPage() {
               </p>
               <p className="flex items-center gap-3">
                 <Send className="w-5 h-5 text-primary" />
-                <a
-                  href={TELEGRAM_BOT_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <Link
+                  href={TELEGRAM_STATUS_URL}
                   className="text-primary hover:underline min-h-[48px] inline-flex items-center transition"
                 >
-                  Chat on Telegram
-                </a>
+                  Telegram status
+                </Link>
               </p>
             </div>
           </Section>

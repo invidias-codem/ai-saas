@@ -1,4 +1,4 @@
-export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support'] as const;
+export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support', 'telegram'] as const;
 export type Destination = typeof destinations[number];
 
 export function destinationFor(path: string): Destination | undefined {
@@ -41,6 +41,15 @@ export function strand(page: Destination, i: number) {
     }
     case 'privacy':
       return oval(53, 115, i * Math.PI * 2 / strandCount, 79);
+    case 'telegram': {
+      // Two separate folds. Keep the channel around the spark open.
+      const t = Math.floor(i / 2) / (strandCount / 2 - 1);
+      const x = 188 - 59 * t, y = 142 - 106 * t;
+      const tip = 28 + 51 * t;
+      return [tip,0, tip+23,-28, x-30,-y, x,-y,
+        x+40,-y, x-45,-22, x-45,0, x-45,22, x+40,y, x,y,
+        x-30,y, tip+23,28, tip,0].map((v, j) => j % 2 ? v : v * (i % 2 ? -1 : 1));
+    }
     case 'support': {
       const x = 140 + 45 * u, y = 138 - 63 * u;
       const b = 65 + 56 * k;

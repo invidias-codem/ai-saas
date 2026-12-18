@@ -1,12 +1,21 @@
 import { curve, destinationFor, destinations, origin, strand, strandCount } from '@/components/marketing/weaver/thread';
 
 describe('Weaver public pages', () => {
-  it('limits the preview to the five English destinations and their children', () => {
+  it('limits the preview to the selected English destinations and their children', () => {
     for (const page of destinations) expect(destinationFor('/en/' + page)).toBe(page);
+    expect(destinationFor('/en/telegram')).toBe('telegram');
     expect(destinationFor('/en/blog/series/architecture')).toBe('blog');
     expect(destinationFor('/en/downloads/linux')).toBe('downloads');
-    for (const path of ['/en', '/en/blogger', '/en/dashboard', '/en/docs', '/fr/blog', '/es/support']) {
+    for (const path of ['/en', '/en/blogger', '/en/dashboard', '/en/docs', '/fr/blog', '/es/support', '/en/telegram-bot', '/fr/telegram']) {
       expect(destinationFor(path)).toBeUndefined();
+    }
+  });
+
+  it('leaves a gap at the center of the offline Telegram mark', () => {
+    for (let i = 0; i < strandCount; i++) {
+      const side = i % 2 ? -1 : 1;
+      const xs = strand('telegram', i).filter((_, j) => j % 2 === 0);
+      expect(xs.every(x => x * side > 12)).toBe(true);
     }
   });
 
@@ -22,6 +31,6 @@ describe('Weaver public pages', () => {
       }
       shapes.add(curve(strand(page, 0)));
     }
-    expect(shapes.size).toBe(5);
+    expect(shapes.size).toBe(destinations.length);
   });
 });

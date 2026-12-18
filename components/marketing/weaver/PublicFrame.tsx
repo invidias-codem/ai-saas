@@ -51,6 +51,12 @@ const intros: Record<Destination, {
     copy: 'See what information we collect, how long we keep it and how to make a request about your data.',
     links: [['#policy-1', 'Read the policy'], ['#policy-3', 'Retention'], ['#policy-5', 'Your rights']],
   },
+  telegram: {
+    label: 'Bot offline',
+    title: 'Weaver on', accent: 'Telegram',
+    copy: 'Weaver can’t reply on Telegram right now. If you’ve already messaged the bot, please send your question again through Support.',
+    links: [['/en/support#message', 'Contact support'], ['/en/docs', 'Read the guides']],
+  },
   support: {
     label: 'Weaver & Lattice OS support',
     title: 'How can we', accent: 'help?',
@@ -81,7 +87,11 @@ export function PageIntro({ children, updated }: { children: ReactNode; updated?
                   {text} <ArrowDown size={16} aria-hidden="true" />
                 </a>
               );
-              return <a key={href} href={href}>{text} <ArrowRight size={16} aria-hidden="true" /></a>;
+              return (
+                <a key={href} href={href} className={primary ? 'wv-primary' : undefined}>
+                  {text} <ArrowRight size={16} aria-hidden="true" />
+                </a>
+              );
             })}
           </div>
         </div>
