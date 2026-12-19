@@ -23,6 +23,9 @@ const isPublicRoute = createRouteMatcher([
     '/sign-up(.*)',
     '/privacy',
     '/:locale(en|th|vi|es|fr|de)/privacy',
+    '/en/models',
+    '/en/linkedin',
+    '/en/telegram',
     '/support',
     '/:locale(en|th|vi|es|fr|de)/support',
     // Product Hunt candidate stays separate from the sticky homepage experiment.

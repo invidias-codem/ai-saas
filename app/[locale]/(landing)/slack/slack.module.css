@@ -1,0 +1,43 @@
+.spread {
+  width: var(--wv-width); margin: auto; border-top: 1px solid var(--border);
+  padding-block: clamp(42px, 6vw, 100px); display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: 7%;
+}
+.spread h2 { font-size: clamp(2.55rem, 5vw, 5rem); margin: 18px 0 24px; }
+.spread :is(em, a, code), .outcome strong { color: var(--wv-tone); }
+.spread p { color: var(--muted-foreground); max-width: 58ch; }
+.spread > div:first-child p { max-width: 39ch; margin-bottom: 16px; }
+.spread a:has(svg) { display: inline-flex; align-items: center; gap: 12px; min-height: 48px; }
+.spread a:hover { text-decoration: underline; text-underline-offset: 4px; }
+.thread {
+  border: 1px solid var(--border); border-radius: 26px; padding: clamp(18px, 3vw, 38px);
+  background: radial-gradient(at top right, var(--accent), transparent 65%), var(--card);
+  box-shadow: 0 18px 80px #0003; align-self: start;
+}
+.options { display: flex; gap: 4px; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
+.options button {
+  min-height: 44px; flex: 1; border-radius: 60px; cursor: pointer; color: var(--muted-foreground);
+  font-size: clamp(.78rem, 1.2vw, .95rem); font-weight: 550;
+}
+.options button:hover { color: var(--wv-tone); }
+.options button[aria-pressed=true] { color: var(--primary-foreground); background: var(--wv-tone); }
+.room { margin: 20px 0; }
+.room span, .thread small { font-size: .81rem; color: var(--muted-foreground); }
+.thread strong { display: block; font-weight: 600; }
+.room strong, .thread > div > p strong { color: var(--wv-ink); }
+.room p { margin-top: 16px; }
+.outcome { position: relative; display: flex; align-items: flex-start; gap: 14px; padding-block: 32px 20px; min-height: 10.5rem; }
+.outcome svg { width: 30px; height: 30px; flex: none; color: var(--wv-tone); }
+.outcome::before { content: ""; position: absolute; top: 5px; left: 14px; height: 22px; border-left: 1px dashed var(--wv-tone); }
+.outcome[data-joined=true]::before { border-left-style: solid; }
+.access h3 { font-size: 1.22rem; margin-bottom: 8px; }
+.access p { margin-bottom: 26px; }
+.access p a { text-decoration: underline; text-underline-offset: 4px; }
+.access code { font-size: .9em; }
+.access details { border-block: 1px solid var(--border); }
+.access details[open] { padding-bottom: 24px; }
+.access summary { cursor: pointer; color: var(--wv-tone); padding: 20px 0; font-weight: 550; }
+@media (max-width: 800px) {
+  .spread { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .spread > div:first-child > span { justify-content: flex-start; }
+}

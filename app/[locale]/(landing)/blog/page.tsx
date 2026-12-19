@@ -1,3 +1,4 @@
+import { PageIntro, BlogUpdates } from "@/components/marketing/weaver/PublicFrame";
 import { Metadata } from "next";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -21,7 +22,7 @@ const SERIES_LINKS = Object.entries(SERIES_DISPLAY).map(([slug, name]) => ({
 
 export const metadata: Metadata = {
   title: "Blog | Lattice OS — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-  description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
+  description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Weaver model research, and memory-native infrastructure.",
   keywords: [
     "deterministic AI",
     "UCOL",
@@ -30,7 +31,7 @@ export const metadata: Metadata = {
     "telemetry",
     "data refinery",
     "persona architecture",
-    "Chameleon Consultant",
+    "Weaver Models",
     "Weaver Code",
     "memory-native AI",
     "agentic workflows",
@@ -43,7 +44,7 @@ export const metadata: Metadata = {
   ],
   openGraph: {
     title: "Lattice OS Blog — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
+    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Weaver model research, and memory-native infrastructure.",
     type: "website",
     images: [
       {
@@ -58,7 +59,7 @@ export const metadata: Metadata = {
   twitter: {
     card: "summary_large_image",
     title: "Lattice OS Blog — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
+    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Weaver model research, and memory-native infrastructure.",
     images: ['/og-image.jpg'],
   },
 };
@@ -99,24 +100,26 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
   return (
     <main className="min-w-0">
       {/* Hero Section */}
-      <section className="pt-10 sm:pt-14 pb-10 px-4 text-center space-y-6 max-w-4xl mx-auto">
-        <div className="inline-flex items-center rounded-full border border-border bg-accent px-4 py-2 text-sm text-accent-foreground">
-          <Sparkles className="w-4 h-4 mr-2" />
-          Memory-Native AI, Routing & Workflow Insights
-        </div>
+      <PageIntro>
+        <section className="pt-10 sm:pt-14 pb-10 px-4 text-center space-y-6 max-w-4xl mx-auto">
+          <div className="inline-flex items-center rounded-full border border-border bg-accent px-4 py-2 text-sm text-accent-foreground">
+            <Sparkles className="w-4 h-4 mr-2" />
+            Memory-Native AI, Routing & Workflow Insights
+          </div>
 
-        <h1 className="text-4xl sm:text-5xl md:text-6xl font-extrabold text-foreground tracking-tight leading-[1.1]">
-          The Lattice OS Blog
-        </h1>
+          <h1 className="text-4xl sm:text-5xl md:text-6xl font-extrabold text-foreground tracking-tight leading-[1.1]">
+            The Lattice OS Blog
+          </h1>
 
-        <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
-          Explore memory-native AI, hybrid inference, model routing, and practical workflow design.
-          Learn from the team building Lattice OS.
-        </p>
-      </section>
+          <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
+            Explore memory-native AI, hybrid inference, model routing, and practical workflow design.
+            Learn from the team building Lattice OS.
+          </p>
+        </section>
+      </PageIntro>
 
       {/* Category Filters */}
-      <section className="px-4 pb-8 max-w-7xl mx-auto">
+      <section id="posts" className="px-4 pb-8 max-w-7xl mx-auto">
         <div className="flex flex-wrap items-center justify-center gap-3">
           <Link
             href="/blog"
@@ -211,7 +214,7 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
 
       {/* Newsletter CTA */}
       <section className="px-4 pb-16 max-w-3xl mx-auto">
-        <NewsletterCTA />
+        <BlogUpdates><NewsletterCTA /></BlogUpdates>
       </section>
     </main>
   );

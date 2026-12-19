@@ -1,3 +1,4 @@
+import { PageIntro } from "@/components/marketing/weaver/PublicFrame";
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { DesktopDownloads } from '@/components/desktop-downloads';
@@ -12,9 +13,11 @@ export const metadata: Metadata = {
 export default function DownloadsPage() {
   const release = getCliRelease();
   return (
-    <main className="min-h-screen bg-background px-4 pb-16 sm:px-6 lg:px-10 pt-10 sm:pt-14 text-foreground">
-      <div className="mx-auto max-w-6xl">
-        <h1 className="mb-8 text-4xl sm:text-5xl font-semibold tracking-tight">Download Lattice OS</h1>
+    <main className="min-h-screen bg-background pb-16 text-foreground">
+      <PageIntro>
+        <h1 className="mx-auto mb-8 max-w-6xl px-4 pt-10 text-4xl font-semibold tracking-tight sm:pt-14 sm:text-5xl">Download Lattice OS</h1>
+      </PageIntro>
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-10">
         <InstallEntry />
         <DesktopDownloads />
         <div className="mb-7 flex items-center gap-3 font-mono text-xs uppercase tracking-[0.2em] text-primary">
