@@ -1,4 +1,4 @@
-export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support', 'telegram', 'linkedin', 'slack'] as const;
+export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support', 'telegram', 'linkedin', 'slack', 'docs'] as const;
 export type Destination = typeof destinations[number];
 
 export function destinationFor(path: string): Destination | undefined {
@@ -63,6 +63,16 @@ export function strand(page: Destination, i: number) {
       return [0,0, 42,-32, 38,-y, x-25,-y,
         x+38,-y, x+26,-24, x-12,21, x-37,55, 73,32+86*t, 49,25+65*t,
         25,17+43*t, 15,14, 0,0].map(v => v * (i % 2 ? -1 : 1));
+    }
+    case 'docs': {
+      // Four directions on a folded paper compass.
+      const t = Math.floor(i / 4) / 7;
+      const a = (i % 4) * Math.PI / 2;
+      const x = 166 - 64 * t, y = 83 - 60 * t;
+      const c = Math.cos(a), s = Math.sin(a);
+      return [[0,0],[22,-12],[x/2,-y],[x,-y/2],[x+3,-y/3],[x+6,-4],[x,0],
+        [x-30,18],[45,y],[16,20],[9,13],[4,4],[0,0]]
+        .flatMap(([p,q]) => [p*c-q*s, p*s+q*c]);
     }
     case 'support': {
       const x = 140 + 45 * u, y = 138 - 63 * u;

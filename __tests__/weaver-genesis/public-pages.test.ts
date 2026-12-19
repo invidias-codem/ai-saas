@@ -5,10 +5,11 @@ describe('Weaver public pages', () => {
     for (const page of destinations) expect(destinationFor('/en/' + page)).toBe(page);
     expect(destinationFor('/en/linkedin')).toBe('linkedin');
     expect(destinationFor('/en/slack')).toBe('slack');
+    expect(destinationFor('/en/docs')).toBe('docs');
     expect(destinationFor('/en/telegram')).toBe('telegram');
     expect(destinationFor('/en/blog/series/architecture')).toBe('blog');
     expect(destinationFor('/en/downloads/linux')).toBe('downloads');
-    for (const path of ['/en', '/en/blogger', '/en/dashboard', '/en/docs', '/fr/blog', '/es/support', '/en/telegram-bot', '/fr/telegram']) {
+    for (const path of ['/en', '/en/blogger', '/en/dashboard', '/fr/docs', '/fr/blog', '/es/support', '/en/telegram-bot', '/fr/telegram']) {
       expect(destinationFor(path)).toBeUndefined();
     }
   });

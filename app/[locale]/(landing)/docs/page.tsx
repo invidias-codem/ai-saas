@@ -1,6 +1,9 @@
 import Link from "next/link";
 import type { Metadata } from "next";
-import Image from "next/image";
+import { ThreadFigure } from "@/components/marketing/weaver/PublicFrame";
+import { GuideRail } from "./GuideRail";
+import { guideCopy } from "./guide-labels";
+import s from "./docs.module.css";
 import { Button } from "@/components/ui/button";
 import {
     ArrowRight,
@@ -10,7 +13,6 @@ import {
     Wrench,
     FileCode2,
     GitBranch,
-    CheckCircle2,
     ServerCog,
     Rocket,
     Terminal,
@@ -41,7 +43,6 @@ type DocSection = {
 };
 
 const GITHUB_REPO_URL = "https://github.com/invidias-codem/ai-saas";
-const GITHUB_DOCS_URL = `${GITHUB_REPO_URL}/tree/main/docs`;
 
 /**
  * A preview must link to its own GitHub revision: articles added in this PR are not
@@ -53,6 +54,7 @@ const previewCommit = process.env.VERCEL_ENV === "preview"
 const GITHUB_ARTICLE_REF = previewCommit && /^[a-f0-9]{40}$/.test(previewCommit)
     ? previewCommit
     : "main";
+const GITHUB_DOCS_URL = `${GITHUB_REPO_URL}/tree/${GITHUB_ARTICLE_REF}/docs`;
 
 function githubUrlForPath(path: string, language: DocsLanguage) {
     if (path.startsWith("/")) return null;
@@ -393,100 +395,74 @@ export default async function DocsPage({ searchParams }: DocsPageProps) {
         },
     ];
 
+    const copy = guideCopy[language];
+    const tasks = [
+        { id: "use-weaver", title: copy.tasks[0] },
+        { id: "start-here", title: copy.tasks[1] },
+        { id: "connectors", title: copy.tasks[2] },
+        { id: "power-user-recipes", title: copy.tasks[3] },
+    ];
+    const outline = [
+        tasks[0], tasks[1], { id: "how-to-use", title: t("howToUse.title") }, tasks[2], tasks[3],
+        ...docSections.map(({ id, title }) => ({ id, title })),
+    ];
+    const sources = [
+        { path: "docs/architecture/social-connector-principle.md", title: copy.references[0] },
+        { path: "docs/slack-v2-architecture/SLACK_V2_ARCHITECTURE.md", title: copy.references[1] },
+    ];
+
     return (
-        <div lang={language}>
-            <main className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-4 py-10 sm:px-6 lg:flex-row lg:gap-10 lg:px-10 lg:py-14">
-                <aside className="hidden w-60 shrink-0 lg:block">
-                    <div className="sticky top-24 max-h-[calc(100dvh-7rem)] space-y-4 overflow-y-auto">
-                        <div className="space-y-3">
-                            <p className="text-sm font-semibold text-primary">
-                                {t("sidebar.label")}
-                            </p>
-                            <LanguageSelector language={language} selectId="docs-language-desktop" />
-                        </div>
-                        <ul className="space-y-3 border-l border-border">
-                            {docSections.map((section) => (
-                                <li key={section.id}>
-                                    <a
-                                        href={`#${section.id}`}
-                                        className="flex min-h-11 items-center rounded-r-lg px-4 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                                    >
-                                        {section.title}
-                                    </a>
-                                </li>
-                            ))}
-                        </ul>
+        <div lang={language} className={s.hub}>
+          <main>
+            <section id="hero" aria-labelledby="page-title" className="wv-hero">
+              <div className="wv-stage">
+                <div className="wv-copy">
+                  <span className="wv-kicker">{language === "en" ? "Weaver Docs" : t("hero.badge")}</span>
+                  <h1 id="page-title">{language === "en" ? <>What are you <em>trying to do?</em></> : t("hero.title")}</h1>
+                  <nav className={s.tasks} aria-label={t("sidebar.label")}>
+                    {tasks.map(({ id, title }) => (
+                      <a key={id} href={"#" + id}>{title}<ArrowRight size={17} aria-hidden="true" /></a>
+                    ))}
+                  </nav>
+                </div>
+                <ThreadFigure />
+              </div>
+            </section>
+            <div className={s.mobile}>
+              <LanguageSelector language={language} selectId="docs-language-mobile" />
+            </div>
+            <div className={s.layout}>
+              <aside className={s.sticky}>
+                <div className={s.desktop}>
+                  <LanguageSelector language={language} selectId="docs-language-desktop" />
+                </div>
+                <GuideRail label={t("sidebar.label")} items={outline} />
+              </aside>
+              <div className={s.content}>
+                <section id="use-weaver">
+                  <span className="wv-kicker">{copy.kinds[0]}</span>
+                  <h2>{copy.tasks[0]}</h2>
+                  <p>{copy.first}</p>
+                  <blockquote>{copy.example}</blockquote>
+                  <div className={s.links}>
+                    <Link href="/en/dashboard" prefetch={false} className="wv-primary">{t("cta.dashboard")} <ArrowRight size={16} aria-hidden="true" /></Link>
+                    <Link href="/beta/start">{t("hero.ctaPrimary")}</Link>
+                  </div>
+                  <details className={s.more}>
+                    <summary>{t("hero.title")}</summary>
+                    <p>{t("hero.subtitle")}</p>
+                    <div className={s.links}>
+                      <a href={docsIndexUrl} target="_blank" rel="noreferrer"><BrandIcon name="Github" size={16} />{t("hero.ctaGithub")}</a>
+                      <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer">{t("hero.ctaSource")} <ExternalLink size={15} aria-hidden="true" /></a>
+                      <a href="#power-user-recipes">{t("hero.ctaSecondary")}</a>
                     </div>
-
-                    <div className="mt-8">
-                        <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-4">
-                            {t("usefulFor.label")}
-                        </h3>
-                        <ul className="space-y-3 border-l border-border">
-                            {['item1', 'item2', 'item3', 'item4', 'item5'].map((key) => (
-                                <li key={key} className="block pl-4 text-muted-foreground">
-                                    {t(`usefulFor.${key}`)}
-                                </li>
-                            ))}
-                        </ul>
-                    </div>
-                </aside>
-
-                <div className="w-full min-w-0 flex-1 space-y-10 md:space-y-16">
-                    <section id="hero" className="scroll-mt-32">
-                        <div className="mb-6 lg:hidden">
-                            <LanguageSelector language={language} selectId="docs-language-mobile" />
-                        </div>
-                        <div className="mb-5 inline-flex max-w-full items-start gap-2 rounded-2xl border border-border bg-accent px-3 py-2 text-[11px] font-medium leading-snug text-accent-foreground sm:items-center sm:rounded-full sm:text-xs">
-                            <BookOpen className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 sm:mt-0" />
-                            <span>{t("hero.badge")}</span>
-                        </div>
-                        <h1 className="mb-5 max-w-3xl text-[2.35rem] font-bold leading-[1.04] tracking-tight min-[390px]:text-[2.75rem] sm:text-5xl md:text-6xl">
-                            {t("hero.title")}
-                        </h1>
-                        <p className="mb-6 max-w-3xl text-base leading-7 text-muted-foreground sm:text-lg md:text-xl md:leading-relaxed">
-                            {t("hero.subtitle")}
-                        </p>
-
-                        <div className="mb-6 grid gap-3 sm:mb-8 sm:flex sm:flex-wrap">
-                            <Button asChild variant="action" className="h-11 rounded-full px-5 font-semibold">
-                                <Link href="/beta/start">
-                                    {t("hero.ctaPrimary")} <ArrowRight className="ml-2 h-4 w-4" />
-                                </Link>
-                            </Button>
-                            <Button asChild variant="outline" className="h-11 rounded-full px-5">
-                                <a href="#power-user-recipes">{t("hero.ctaSecondary")}</a>
-                            </Button>
-                            <Button asChild variant="outline" className="h-11 rounded-full px-5">
-                                <a href={docsIndexUrl} target="_blank" rel="noreferrer">
-                                    <BrandIcon name="Github" className="mr-2 h-4 w-4" size={16} /> {t("hero.ctaGithub")}
-                                </a>
-                            </Button>
-                            <Button asChild variant="ghost" className="h-11 rounded-full px-5">
-                                <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer">
-                                    {t("hero.ctaSource")} <ExternalLink className="ml-2 h-4 w-4" />
-                                </a>
-                            </Button>
-                        </div>
-
-                        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 xl:gap-4">
-                            <div className="rounded-2xl border border-border bg-card p-4 sm:p-6">
-                                <Rocket className="w-8 h-8 text-primary mb-4" />
-                                <h3 className="text-lg font-semibold mb-2">{t("features.onboardingTitle")}</h3>
-                                <p className="text-sm text-muted-foreground">{t("features.onboardingDesc")}</p>
-                            </div>
-                            <div className="rounded-2xl border border-border bg-card p-4 sm:p-6">
-                                <ServerCog className="w-8 h-8 text-primary mb-4" />
-                                <h3 className="text-lg font-semibold mb-2">{t("features.applianceTitle")}</h3>
-                                <p className="text-sm text-muted-foreground">{t("features.applianceDesc")}</p>
-                            </div>
-                            <div className="rounded-2xl border border-border bg-card p-4 sm:p-6">
-                                <Shield className="w-8 h-8 text-primary mb-4" />
-                                <h3 className="text-lg font-semibold mb-2">{t("features.securityTitle")}</h3>
-                                <p className="text-sm text-muted-foreground">{t("features.securityDesc")}</p>
-                            </div>
-                        </div>
-                    </section>
+                    <dl>
+                      <dt>{t("features.onboardingTitle")}</dt><dd>{t("features.onboardingDesc")}</dd>
+                      <dt>{t("features.applianceTitle")}</dt><dd>{t("features.applianceDesc")}</dd>
+                      <dt>{t("features.securityTitle")}</dt><dd>{t("features.securityDesc")}</dd>
+                    </dl>
+                  </details>
+                </section>
 
                     <section id="start-here" className="scroll-mt-24 border-t border-border pt-10 md:scroll-mt-32 md:pt-16">
                         <div className="max-w-[58rem]">
@@ -497,7 +473,7 @@ export default async function DocsPage({ searchParams }: DocsPageProps) {
                                 {t("newUser.subtitle")}
                             </p>
                         </div>
-                        <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+                        <div className={s.steps}>
                             {onboardingPath.map((item) => (
                                 <div key={item.step} className="rounded-2xl border border-border bg-card p-4 sm:p-6 min-w-0 overflow-hidden">
                                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:gap-4">
@@ -538,6 +514,17 @@ export default async function DocsPage({ searchParams }: DocsPageProps) {
                         </div>
                     </section>
 
+                    <section id="connectors">
+                      <span className="wv-kicker">{copy.kinds[1]}</span>
+                      <h2>{copy.tasks[2]}</h2>
+                      <p>{copy.build}</p>
+                      {sources.map(({ path, title }) => (
+                        <a key={path} className={s.source} href={githubUrlForPath(path, language) ?? undefined} target="_blank" rel="noreferrer">
+                          {title}<ExternalLink size={16} aria-hidden="true" />
+                        </a>
+                      ))}
+                      <Link href="/en/slack#features" className={s.source}>Slack <ArrowRight size={16} aria-hidden="true" /></Link>
+                    </section>
                     <section id="power-user-recipes" className="scroll-mt-24 border-t border-border pt-10 md:scroll-mt-32 md:pt-16">
                         <h2 className="mb-3 text-2xl font-bold tracking-tight sm:text-3xl">
                             {t("recipes.title")}
@@ -592,7 +579,7 @@ export default async function DocsPage({ searchParams }: DocsPageProps) {
                                     </div>
                                 </div>
 
-                                <div className="grid gap-4">
+                                <div className={s.rows}>
                                     {section.items.map((item) => {
                                         const sourceUrl = githubUrlForPath(item.path, language);
                                         return (
@@ -623,12 +610,17 @@ export default async function DocsPage({ searchParams }: DocsPageProps) {
                                                             )}
                                                         </div>
                                                     </div>
-                                                    <CheckCircle2 className="mt-1 h-5 w-5 flex-shrink-0 text-primary" />
+
                                                 </div>
                                             </div>
                                         );
                                     })}
                                 </div>
+                                {section.id === "security" && (
+                                  <a className={s.source} href={githubUrlForPath("docs/operations/slice1-credential-remediation.md", language) ?? undefined} target="_blank" rel="noreferrer">
+                                    <span><small>{copy.kinds[2]}</small>{copy.references[2]}</span><ExternalLink size={16} aria-hidden="true" />
+                                  </a>
+                                )}
                             </section>
                         );
                     })}
@@ -643,7 +635,7 @@ export default async function DocsPage({ searchParams }: DocsPageProps) {
                             </p>
                             <div className="flex flex-col items-stretch justify-center gap-3 sm:flex-row sm:items-center sm:gap-4">
                                 <Button asChild variant="action" className="h-11">
-                                    <Link href="/support">{t("cta.support")}</Link>
+                                    <Link href="/en/support">{t("cta.support")}</Link>
                                 </Button>
                                 <Button asChild variant="outline" className="h-11">
                                     <Link href="/dashboard">
@@ -653,8 +645,9 @@ export default async function DocsPage({ searchParams }: DocsPageProps) {
                             </div>
                         </div>
                     </section>
-                </div>
-            </main>
+              </div>
+            </div>
+          </main>
         </div>
     );
 }

@@ -25,7 +25,7 @@ export function PublicFrame({ children }: { children: ReactNode }) {
   );
 }
 
-const intros: Record<Destination, {
+const intros: Record<Exclude<Destination, 'docs'>, {
   label: string; title: string; accent: string; copy: string; links: [string, string][];
 }> = {
   sovereign: {
@@ -80,8 +80,8 @@ const intros: Record<Destination, {
 
 export function PageIntro({ children, updated }: { children: ReactNode; updated?: string }) {
   const preview = useContext(PreviewContext);
-  if (!preview) return <>{children}</>;
-  const { page, palette: [tone, choose] } = preview;
+  if (!preview || preview.page === 'docs') return <>{children}</>;
+  const { page } = preview;
   const { title, accent, copy, label, links } = intros[page];
   return (
     <section className="wv-hero" aria-labelledby="page-title">
@@ -113,19 +113,28 @@ export function PageIntro({ children, updated }: { children: ReactNode; updated?
             })}
           </div>
         </div>
-        <div className="wv-illustration">
-          <ThreadArt key={page} page={page} />
-          <div className="wv-palette" role="group" aria-label="Thread color for this tab">
-            {tones.map(name => (
-              <button key={name} type="button" title={name} aria-label={name} aria-pressed={tone === name}
-                data-tone={name} onClick={() => choose(name)}>
-                <span>{tone === name && <Check size={12} strokeWidth={3} aria-hidden="true" />}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+        <ThreadFigure />
       </div>
     </section>
+  );
+}
+
+export function ThreadFigure() {
+  const preview = useContext(PreviewContext);
+  if (!preview) return null;
+  const { page, palette: [tone, choose] } = preview;
+  return (
+    <div className="wv-illustration">
+      <ThreadArt key={page} page={page} />
+      <div className="wv-palette" role="group" aria-label="Thread color for this tab">
+        {tones.map(name => (
+          <button key={name} type="button" title={name} aria-label={name} aria-pressed={tone === name}
+            data-tone={name} onClick={() => choose(name)}>
+            <span>{tone === name && <Check size={12} strokeWidth={3} aria-hidden="true" />}</span>
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 
