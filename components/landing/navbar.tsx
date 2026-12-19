@@ -32,7 +32,8 @@ const primaryLinks = [
 
 const moreLinks = [
   { href: "/downloads", label: "Downloads" },
-  { href: "/expert", label: "Experts" },
+  { href: "/models", label: "Models" },
+  { href: "/privacy", label: "Privacy" },
   { href: "/sovereign", label: "Sovereign" },
   { href: "/slack", label: "Slack" },
   { href: "/blog/feed", label: "RSS" },
@@ -45,9 +46,9 @@ const connections = [
 
 const previewLinks = [
   { href: "/sovereign", label: "Lattice OS" },
+  { href: "/models", label: "Models" },
+  { href: "/docs", label: "Docs" },
   { href: "/downloads", label: "Downloads" },
-  { href: "/blog", label: "Blog" },
-  { href: "/privacy", label: "Privacy" },
   { href: "/support", label: "Support" },
 ];
 

@@ -284,10 +284,10 @@ export default function SovereignLandingPage() {
                 </Link>
               </Button>
               <Link
-                href="/expert"
+                href="/en/models"
                 className="inline-flex min-h-12 items-center text-sm text-muted-foreground transition hover:text-primary"
               >
-                Self-hosting too much? Hire a Lattice expert instead →
+                {t("models.explore")} →
               </Link>
             </div>
           </div>

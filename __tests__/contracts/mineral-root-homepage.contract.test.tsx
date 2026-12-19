@@ -33,10 +33,12 @@ describe('Mineral / Copper canonical public homepage', () => {
     expect(expert).toContain('notFound()');
   });
 
-  it('renders expert variants without the standard marketing navbar or footer', () => {
+  it('redirects valid expert variants to Weaver Models without rendering a second navigation', () => {
     expect(existsSync(join(process.cwd(), 'app/[locale]/(landing)/expert/v/[variant]/page.tsx'))).toBe(false);
     const expert = source('app/[locale]/(home)/expert/v/[variant]/page.tsx');
-    expect(expert).toContain('MineralCopperExpertLandingLayout');
+    expect(expert).toContain('redirectToModels(searchParams)');
+    expect(expert).not.toContain('MineralCopperExpertLandingLayout');
+    expect(source('app/[locale]/(landing)/expert/page.tsx')).toContain('redirectToModels(searchParams)');
     const homeLayout = source('app/[locale]/(home)/layout.tsx');
     expect(homeLayout).not.toContain('LandingNavbar');
     expect(homeLayout).not.toContain('LandingFooter');

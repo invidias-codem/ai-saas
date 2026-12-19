@@ -82,6 +82,10 @@ export default withMDX(
     ...nextConfig,
     async redirects() {
       return [
+        { source: '/models', destination: '/en/models', permanent: false },
+        { source: '/:locale(th|vi|es|fr|de)/models', destination: '/en/models', permanent: false },
+        { source: '/:locale(th|vi|es|fr|de)/expert', destination: '/en/models', permanent: false },
+        { source: '/:locale(th|vi|es|fr|de)/expert/v/:variant(a|b|c)', destination: '/en/models', permanent: false },
         { source: '/linkedin', destination: '/en/linkedin', permanent: false },
         { source: '/:locale(th|vi|es|fr|de)/linkedin', destination: '/en/linkedin', permanent: false },
         // Only English is enabled in the locale layout. Resolve Telegram before locale detection.

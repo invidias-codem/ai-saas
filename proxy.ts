@@ -23,6 +23,7 @@ const isPublicRoute = createRouteMatcher([
     '/sign-up(.*)',
     '/privacy',
     '/:locale(en|th|vi|es|fr|de)/privacy',
+    '/en/models',
     '/en/linkedin',
     '/en/telegram',
     '/support',

@@ -22,7 +22,7 @@ const SERIES_LINKS = Object.entries(SERIES_DISPLAY).map(([slug, name]) => ({
 
 export const metadata: Metadata = {
   title: "Blog | Lattice OS — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-  description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
+  description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Weaver model research, and memory-native infrastructure.",
   keywords: [
     "deterministic AI",
     "UCOL",
@@ -31,7 +31,7 @@ export const metadata: Metadata = {
     "telemetry",
     "data refinery",
     "persona architecture",
-    "Chameleon Consultant",
+    "Weaver Models",
     "Weaver Code",
     "memory-native AI",
     "agentic workflows",
@@ -44,7 +44,7 @@ export const metadata: Metadata = {
   ],
   openGraph: {
     title: "Lattice OS Blog — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
+    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Weaver model research, and memory-native infrastructure.",
     type: "website",
     images: [
       {
@@ -59,7 +59,7 @@ export const metadata: Metadata = {
   twitter: {
     card: "summary_large_image",
     title: "Lattice OS Blog — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
+    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Weaver model research, and memory-native infrastructure.",
     images: ['/og-image.jpg'],
   },
 };

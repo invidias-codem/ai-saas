@@ -25,7 +25,7 @@ export function PublicFrame({ children }: { children: ReactNode }) {
   );
 }
 
-const intros: Record<Exclude<Destination, 'docs'>, {
+const intros: Record<Exclude<Destination, 'docs' | 'models'>, {
   label: string; title: string; accent: string; copy: string; links: [string, string][];
 }> = {
   sovereign: {
@@ -80,7 +80,7 @@ const intros: Record<Exclude<Destination, 'docs'>, {
 
 export function PageIntro({ children, updated }: { children: ReactNode; updated?: string }) {
   const preview = useContext(PreviewContext);
-  if (!preview || preview.page === 'docs') return <>{children}</>;
+  if (!preview || preview.page === 'docs' || preview.page === 'models') return <>{children}</>;
   const { page } = preview;
   const { title, accent, copy, label, links } = intros[page];
   return (

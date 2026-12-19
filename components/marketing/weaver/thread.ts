@@ -1,4 +1,4 @@
-export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support', 'telegram', 'linkedin', 'slack', 'docs'] as const;
+export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support', 'telegram', 'linkedin', 'slack', 'docs', 'models'] as const;
 export type Destination = typeof destinations[number];
 
 export function destinationFor(path: string): Destination | undefined {
@@ -73,6 +73,11 @@ export function strand(page: Destination, i: number) {
       return [[0,0],[22,-12],[x/2,-y],[x,-y/2],[x+3,-y/3],[x+6,-4],[x,0],
         [x-30,18],[45,y],[16,20],[9,13],[4,4],[0,0]]
         .flatMap(([p,q]) => [p*c-q*s, p*s+q*c]);
+    }
+    case 'models': {
+      // Each layer folds around the same center at a different angle.
+      const angle = u * Math.PI * .82;
+      return oval(150 - 64 * u, 44 + 48 * u, angle - 1.18);
     }
     case 'support': {
       const x = 140 + 45 * u, y = 138 - 63 * u;

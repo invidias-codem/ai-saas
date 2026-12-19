@@ -14,7 +14,7 @@ const NAV_LINKS = [
   { href: "/docs", label: "Docs" },
   { href: "/downloads", label: "Downloads" },
   { href: "/sovereign", label: "Sovereign" },
-  { href: "/expert", label: "Experts" },
+  { href: "/models", label: "Models" },
   { href: "/slack", label: "Slack" },
   { href: "/privacy", label: "Privacy" },
   { href: SUPPORT_URL, label: "Support" },

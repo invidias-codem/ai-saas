@@ -8,7 +8,9 @@ export default function sitemap(): MetadataRoute.Sitemap {
     const routes = ['', '/dashboard', '/blog', '/pricing', '/support', '/checkout'];
     const blogSlugs = getAllPostSlugs();
 
-    const sitemap: MetadataRoute.Sitemap = [];
+    const sitemap: MetadataRoute.Sitemap = [
+        { url: `${baseUrl}/en/models`, changeFrequency: 'monthly', priority: 0.8 },
+    ];
 
     for (const locale of locales) {
         for (const route of routes) {

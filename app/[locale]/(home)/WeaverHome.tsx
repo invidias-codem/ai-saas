@@ -87,6 +87,7 @@ export function WeaverHome({ locale }: { locale: string }) {
         <a href="#top" className={s.brand}><Signature />Weaver</a>
         <nav aria-label="Main">
           <a href="#discover">Discover</a>
+          <Link href={base + '/models'}>Models</Link>
           <a href="#membership">Membership</a>
           <Link href={base + '/sovereign'}>Lattice OS <ArrowUpRight size={14} /></Link>
         </nav>
@@ -129,7 +130,7 @@ export function WeaverHome({ locale }: { locale: string }) {
       <footer className={s.footer}>
         <a href="#top" className={s.brand}><Signature />Weaver</a>
         <nav aria-label="Footer">
-          {['Sovereign', 'Privacy', 'Support', 'Docs', 'Downloads', 'Blog', 'Slack', 'Telegram'].map(item =>
+          {['Sovereign', 'Models', 'Privacy', 'Support', 'Docs', 'Downloads', 'Blog', 'Slack', 'Telegram'].map(item =>
             <Link key={item} href={base + '/' + item.toLowerCase()}>{item === 'Sovereign' ? 'Lattice OS' : item}</Link>)}
           <Link href="/en/linkedin">Founder &amp; LinkedIn</Link>
         </nav>
