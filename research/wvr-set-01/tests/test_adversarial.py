@@ -163,7 +163,7 @@ class AdversarialRouter(unittest.TestCase):
             applicable_context="synthetic", limitations="none",
             ontology_version="1.0.0",
         )
-        decision = Router(self.criteria).route(self.task, [m], {"m1": ev},
+        decision = Router(self.criteria).route(self.task, [m], {"m1": {"mathematical_reasoning": ev}},
                                                capacity_used={"m1": 0})
         # capacity 0 -> exhausted -> abstain
         self.assertEqual(decision.status, RoutingStatus.ABSTAINED)
@@ -196,7 +196,9 @@ class AdversarialRouter(unittest.TestCase):
             ontology_version="1.0.0",
         )
         decision = Router(self.criteria).route(
-            self.task, [m_auth, m_unauth], {"ma": ev_auth, "mu": ev_unauth}
+            self.task, [m_auth, m_unauth],
+            {"ma": {"mathematical_reasoning": ev_auth},
+             "mu": {"mathematical_reasoning": ev_unauth}}
         )
         # Unauthorized cheaper model must NOT be selected (eligibility != authorization).
         self.assertNotEqual(decision.selected_model, "mu")

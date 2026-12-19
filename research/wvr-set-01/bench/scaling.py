@@ -129,21 +129,32 @@ def bitset_mask(exps: dict, caps: list) -> int:
 
 # --- Microbenchmarks -------------------------------------------------------
 def bench_encode_decode(rng, dim: int, reps: int) -> dict:
+    """Real call counts + round-trip assert + repeated timing windows.
+
+    Withdraws the historical fake rates (one call, 2000 numerator).
+    """
     values = [rng.randint(0, 10**6) for _ in range(dim)]
     schema = VectorSchema(dimension=dim, version="1.0.0")
     try:
+        code = encode_vector(values, schema)
+        # Round-trip assertion: decode(encode(x)) == x.
+        assert decode_vector(code, schema) == values, "round-trip failed"
+
         tracemalloc.start()
         t0 = time.perf_counter()
-        code = encode_vector(values, schema)
+        for _ in range(reps):
+            encode_vector(values, schema)
         t_enc = time.perf_counter() - t0
         t0 = time.perf_counter()
-        _ = decode_vector(code, schema)
+        for _ in range(reps):
+            decode_vector(code, schema)
         t_dec = time.perf_counter() - t0
         _, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
         return {
             "dimension": dim,
-            "reps": reps,
+            "actual_encode_calls": reps,
+            "actual_decode_calls": reps,
             "encode_sec": round(t_enc, 6),
             "decode_sec": round(t_dec, 6),
             "encode_per_sec": round(reps / t_enc, 1) if t_enc else 0,
@@ -152,14 +163,17 @@ def bench_encode_decode(rng, dim: int, reps: int) -> dict:
             "peak_memory_bytes": peak,
             "serialize_min_bytes": len(code.to_bytes((code.bit_length() + 7) // 8, "big")),
             "rejected": False,
+            "round_trip_ok": True,
         }
     except PairingError:
         tracemalloc.stop()
         return {
             "dimension": dim,
-            "reps": reps,
+            "actual_encode_calls": 0,
+            "actual_decode_calls": 0,
             "rejected": True,
             "reason": f"sequential encoding exceeds MAX_CODE_BITS={MAX_CODE_BITS}",
+            "round_trip_ok": False,
         }
 
 
@@ -183,6 +197,18 @@ def bench_eligibility(rng, models, dim: int, reps: int) -> dict:
     def dominates_raw(req_vec, model_vec):
         return all(model_vec.get(c, 0) >= req_vec.get(c, 0) for c in req_vec)
 
+    # Level-aware equivalence: prime signature (divisibility) must agree with
+    # vector dominance (componentwise) on every compared pair. A presence
+    # bitset discards levels, so it is NOT level-aware; equivalence is tested
+    # between signature and dominance before speed is compared.
+    equivalence_ok = True
+    for i in idxs:
+        sig = (req_sig > 0) and (model_sigs[i] % req_sig == 0)
+        dom = dominates_raw(req_vec, model_vecs[i])
+        if sig != dom:
+            equivalence_ok = False
+            break
+
     # Prime signature divides
     t0 = time.perf_counter()
     for i in idxs:
@@ -204,12 +230,14 @@ def bench_eligibility(rng, models, dim: int, reps: int) -> dict:
     return {
         "dimension": dim,
         "pairs": n_pairs,
+        "level_aware_equivalence_ok": equivalence_ok,
         "signature_sec": round(t_sig, 6),
         "dominance_sec": round(t_dom, 6),
         "bitset_sec": round(t_bitset, 6),
         "signature_per_sec": round(n_pairs / t_sig, 1) if t_sig else 0,
         "dominance_per_sec": round(n_pairs / t_dom, 1) if t_dom else 0,
         "bitset_per_sec": round(n_pairs / t_bitset, 1) if t_bitset else 0,
+        "bitset_presence_only": True,
     }
 
 
@@ -254,8 +282,10 @@ def bench_routing(rng, models, dim: int, num_tasks: int) -> dict:
     abstained = 0
     tracemalloc.start()
     t0 = time.perf_counter()
+    t_cfg = time.perf_counter()
 
-    # Stream tasks in batches.
+    # Stream tasks in batches; enforce RSS and per-config time limits during
+    # execution; stop and report a violation rather than silently completing.
     for batch_start in range(0, num_tasks, BATCH_SIZE):
         batch_end = min(batch_start + BATCH_SIZE, num_tasks)
         for ti in range(batch_start, batch_end):
@@ -303,6 +333,39 @@ def bench_routing(rng, models, dim: int, num_tasks: int) -> dict:
                 selected += 1
             else:
                 abstained += 1
+        # Enforce per-config time + RSS limits during execution.
+        if time.perf_counter() - t_cfg > MAX_CONFIG_SEC:
+            _, peak = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            return {
+                "dimension": dim,
+                "num_models": len(models),
+                "num_tasks": num_tasks,
+                "total_sec": round(time.perf_counter() - t0, 4),
+                "per_task_ms": round(total_latency * 1000 / num_tasks, 4) if num_tasks else 0,
+                "selected": selected,
+                "abstained": abstained,
+                "peak_memory_bytes": peak,
+                "blocked": True,
+                "reason": f"config time limit {MAX_CONFIG_SEC}s exceeded during execution",
+                "simulation": True,
+            }
+        if rss_mib() > MAX_RSS_MIB:
+            _, peak = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            return {
+                "dimension": dim,
+                "num_models": len(models),
+                "num_tasks": num_tasks,
+                "total_sec": round(time.perf_counter() - t0, 4),
+                "per_task_ms": round(total_latency * 1000 / num_tasks, 4) if num_tasks else 0,
+                "selected": selected,
+                "abstained": abstained,
+                "peak_memory_bytes": peak,
+                "blocked": True,
+                "reason": f"rss limit {MAX_RSS_MIB}MiB exceeded during execution",
+                "simulation": True,
+            }
 
     total_sec = time.perf_counter() - t0
     _, peak = tracemalloc.get_traced_memory()
@@ -317,6 +380,8 @@ def bench_routing(rng, models, dim: int, num_tasks: int) -> dict:
         "selected": selected,
         "abstained": abstained,
         "peak_memory_bytes": peak,
+        "blocked": False,
+        "simulation": True,  # standalone simulation, not Router.route
     }
 
 
@@ -356,6 +421,7 @@ def main():
             report["blocked"].append({tid: "rss_limit_before_start"})
             continue
 
+        tier_start = time.perf_counter()
         # Microbenchmarks
         enc = bench_encode_decode(rng, tier["dim"], reps=2000)
         elig = bench_eligibility(rng, models, tier["dim"], reps=2000)
@@ -363,7 +429,7 @@ def main():
         # Full routing
         route = bench_routing(rng, models, tier["dim"], tier["num_tasks"])
 
-        cfg_sec = time.perf_counter() - t_cfg
+        cfg_sec = time.perf_counter() - tier_start
         tier_rss = rss_mib()
 
         tier_result = {

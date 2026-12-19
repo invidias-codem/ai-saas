@@ -165,6 +165,90 @@ def is_qualified(evidence: CapabilityEvidence, criteria: QualificationCriteria) 
     return evidence.uncertainty_lower >= criteria.min_confidence
 
 
+def _exponent_level(exp: int) -> CapabilityLevel:
+    """Map a required exponent (1..3) to the minimum capability level."""
+    return CapabilityLevel(min(max(exp, 1), 3))
+
+
+@dataclass(frozen=True)
+class QualificationResult:
+    """Outcome of qualifying one model for a task's full requirement map."""
+
+    qualified: bool
+    level: CapabilityLevel          # lowest qualified level across requirements
+    reason: str                     # empty when qualified; exclusion reason otherwise
+    missing: tuple[str, ...] = ()   # required capabilities with no usable record
+
+
+def qualify_for(
+    model: ModelProfile,              # imported lazily to avoid a circular import
+    evidence_by_model: dict[str, dict[str, CapabilityEvidence]],
+    requirements: CapabilityProfile,
+    criteria: QualificationCriteria,
+    task: TaskRequirement,
+) -> QualificationResult:
+    """Shared qualification function used by both routing paths.
+
+    A model is qualified for a task only if EVERY required capability has a
+    matching, sufficient evidence record. The decision is permutation-invariant
+    over the requirement map: reversing requirement order cannot change it.
+
+    Checks, per required capability:
+      * record exists for (model, capability)                       -> not missing
+      * record names this model, revision and provider              -> not mismatched
+      * record applies to this task family and difficulty           -> in scope
+      * ontology version matches criteria                           -> not stale version
+      * validity state is VERIFIED                                  -> fresh
+      * trials >= min_trials                                        -> sufficient
+      * evidence level >= required exponent level                   -> not below exponent
+
+    Returns qualified=True with the lowest qualified level when all requirements
+    pass; otherwise qualified=False with an exclusion reason and the missing
+    capabilities.
+    """
+    if model.capabilities is None or requirements is None:
+        return QualificationResult(False, CapabilityLevel.UNQUALIFIED, "bad_schema")
+
+    records = evidence_by_model.get(model.model_identity, {})
+    missing: list[str] = []
+    lowest = CapabilityLevel.EXPERT
+
+    for cap, required_exp in requirements.exponents.items():
+        rec = records.get(cap)
+        if rec is None:
+            missing.append(cap)
+            lowest = CapabilityLevel.UNQUALIFIED
+            continue
+        # model / revision / provider must match the candidate
+        if rec.model_identity != model.model_identity:
+            return QualificationResult(False, CapabilityLevel.UNQUALIFIED, "model_mismatch", tuple(missing))
+        if rec.model_revision != model.model_revision:
+            return QualificationResult(False, CapabilityLevel.UNQUALIFIED, "revision_mismatch", tuple(missing))
+        if rec.provider != model.provider:
+            return QualificationResult(False, CapabilityLevel.UNQUALIFIED, "provider_mismatch", tuple(missing))
+        # applicable task scope
+        if rec.task_family != task.task_family:
+            return QualificationResult(False, CapabilityLevel.UNQUALIFIED, "family_mismatch", tuple(missing))
+        if rec.difficulty_level != task.difficulty:
+            return QualificationResult(False, CapabilityLevel.UNQUALIFIED, "difficulty_mismatch", tuple(missing))
+        # ontology + freshness + sufficiency
+        if rec.ontology_version != criteria.ontology_version:
+            return QualificationResult(False, CapabilityLevel.UNQUALIFIED, "ontology_mismatch", tuple(missing))
+        if rec.validity_state != EvidenceValidityState.VERIFIED:
+            return QualificationResult(False, CapabilityLevel.UNQUALIFIED, "not_fresh", tuple(missing))
+        if rec.num_trials < criteria.min_trials:
+            return QualificationResult(False, CapabilityLevel.UNQUALIFIED, "insufficient_trials", tuple(missing))
+        level = map_to_level(rec, criteria)
+        lowest = min(lowest, level)
+        if level < _exponent_level(required_exp):
+            return QualificationResult(False, level, "below_required_exponent", tuple(missing))
+
+    # Missing evidence for any required capability disqualifies the model.
+    if missing:
+        return QualificationResult(False, CapabilityLevel.UNQUALIFIED, "missing_evidence", tuple(missing))
+    return QualificationResult(True, lowest, "", tuple(missing))
+
+
 def map_to_level(evidence: CapabilityEvidence, criteria: QualificationCriteria) -> CapabilityLevel:
     """Map empirical evidence to a discrete capability level.
 

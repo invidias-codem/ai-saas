@@ -17,6 +17,7 @@ from typing import Callable
 
 from algebraic_routing.algebra import CapabilityProfile, componentwise_dominance, eligible
 from algebraic_routing.evidence import CapabilityEvidence, QualificationCriteria, map_to_level
+from algebraic_routing.evidence import qualify_for
 from algebraic_routing.router import ModelProfile, TaskRequirement, Router
 
 Baseline = Callable[
@@ -30,7 +31,7 @@ def b0_random_eligible(
     task, models, evidence_by_model, criteria, rng: random.Random | None = None
 ) -> str | None:
     rng = rng or random.Random(0)
-    candidates = _eligible_authorized_capacity(task, models)
+    candidates = _eligible_authorized_capacity(task, models, evidence_by_model, criteria)
     return rng.choice([m.model_identity for m in candidates]) if candidates else None
 
 
@@ -40,7 +41,7 @@ def b1_fixed_general_purpose(
 ) -> str | None:
     for m in models:
         if m.model_identity == "gp-1":
-            if _feasible(m, task, models):
+            if _feasible(m, task, models, evidence_by_model, criteria):
                 return m.model_identity
             break
     return None
@@ -50,7 +51,7 @@ def b1_fixed_general_purpose(
 def b2_lowest_cost(
     task, models, evidence_by_model, criteria
 ) -> str | None:
-    candidates = _eligible_authorized_capacity(task, models)
+    candidates = _eligible_authorized_capacity(task, models, evidence_by_model, criteria)
     if not candidates:
         return None
     return min(candidates, key=lambda m: m.cost_per_task).model_identity
@@ -63,8 +64,10 @@ def b3_highest_success_estimate(
     """Naive: ranks on point estimate, not lower bound (small-sample inflated)."""
     best: str | None = None
     best_est = -1.0
-    for m in _eligible_authorized_capacity(task, models):
-        ev = evidence_by_model.get(m.model_identity)
+    for m in _eligible_authorized_capacity(task, models, evidence_by_model, criteria):
+        recs = evidence_by_model.get(m.model_identity, {})
+        cap = next((c for c in task.requirements.exponents if c in recs), None)
+        ev = recs[cap] if cap else None
         if ev and ev.num_trials >= criteria.min_trials:
             if ev.empirical_success_estimate > best_est:
                 best_est = ev.empirical_success_estimate
@@ -79,7 +82,7 @@ def b4_vector_dominance(
     """Componentwise dominance: c(m,i) >= r(t,i) for all i."""
     best: str | None = None
     best_cost = float("inf")
-    for m in _feasible_models(task, models):
+    for m in _feasible_models(task, models, evidence_by_model, criteria):
         if componentwise_dominance(task.requirements, m.capabilities):
             if m.cost_per_task < best_cost:
                 best_cost = m.cost_per_task
@@ -98,7 +101,7 @@ def b5_bitset_matching(
             req_bits |= 1 << i
     best: str | None = None
     best_cost = float("inf")
-    for m in _feasible_models(task, models):
+    for m in _feasible_models(task, models, evidence_by_model, criteria):
         model_bits = 0
         for i, c in enumerate(_CAP_LIST()):
             if m.capabilities.exponent(c) >= 1:
@@ -130,7 +133,7 @@ def b6_prime_factor_matching(
     """Prime divisibility: R(t) | C(m). Must agree with B4 (H1)."""
     best: str | None = None
     best_cost = float("inf")
-    for m in _feasible_models(task, models):
+    for m in _feasible_models(task, models, evidence_by_model, criteria):
         if eligible(task.requirements, m.capabilities):
             if m.cost_per_task < best_cost:
                 best_cost = m.cost_per_task
@@ -170,7 +173,7 @@ def b9_offline_oracle(
         return None
     best: str | None = None
     best_p = -1.0
-    for m in _feasible_models(task, models):
+    for m in _feasible_models(task, models, evidence_by_model, criteria):
         p = 1.0 if hidden_outcomes.get((m.model_identity, task.task_id), False) else 0.0
         if p > best_p:
             best_p = p
@@ -191,20 +194,61 @@ BASELINES: dict[str, Baseline] = {
 }
 
 
-def _feasible(
-    m: ModelProfile, task: TaskRequirement, models: list[ModelProfile]
+def _qualified(
+    m: ModelProfile,
+    task: TaskRequirement,
+    evidence_by_model: dict[str, dict[str, CapabilityEvidence]],
+    criteria: QualificationCriteria,
 ) -> bool:
-    return m.authorized and m.capacity > 0 and eligible(task.requirements, m.capabilities)
+    """Shared feasibility: algebraic eligibility + evidence qualification.
+
+    Uses the same qualification function as the router so every comparator
+    applies identical rules (all requirements, model/revision/provider/scope/
+    freshness/sufficiency/level). Permutation-invariant over requirements.
+    """
+    qr = qualify_for(m, evidence_by_model, task.requirements, criteria, task)
+    return qr.qualified
+
+
+def _feasible(
+    m: ModelProfile,
+    task: TaskRequirement,
+    models: list[ModelProfile],
+    evidence_by_model: dict[str, dict[str, CapabilityEvidence]],
+    criteria: QualificationCriteria,
+) -> bool:
+    return (
+        m.authorized
+        and m.capacity > 0
+        and eligible(task.requirements, m.capabilities)
+        and _qualified(m, task, evidence_by_model, criteria)
+    )
 
 
 def _eligible_authorized_capacity(
-    task: TaskRequirement, models: list[ModelProfile]
+    task: TaskRequirement,
+    models: list[ModelProfile],
+    evidence_by_model: dict[str, dict[str, CapabilityEvidence]],
+    criteria: QualificationCriteria,
 ) -> list[ModelProfile]:
-    return [m for m in models if _feasible(m, task, models)]
+    return [
+        m for m in models if _feasible(m, task, models, evidence_by_model, criteria)
+    ]
 
 
-def _feasible_models(task: TaskRequirement, models: list[ModelProfile]) -> list[ModelProfile]:
-    return [m for m in models if m.authorized and eligible(task.requirements, m.capabilities)]
+def _feasible_models(
+    task: TaskRequirement,
+    models: list[ModelProfile],
+    evidence_by_model: dict[str, dict[str, CapabilityEvidence]],
+    criteria: QualificationCriteria,
+) -> list[ModelProfile]:
+    return [
+        m
+        for m in models
+        if m.authorized
+        and eligible(task.requirements, m.capabilities)
+        and _qualified(m, task, evidence_by_model, criteria)
+    ]
 
 
 def b9_selector(
@@ -227,7 +271,7 @@ def demo() -> None:
     ds = generate_environment(seed=1, num_models=6, num_tasks=5)
     task = ds.tasks[0]
     evidence_by_model = {
-        m.model_identity: ds.evidence[m.model_identity]["mathematical_reasoning"]
+        m.model_identity: ds.evidence.get(m.model_identity, {})
         for m in ds.models
     }
     for name, fn in list(BASELINES.items()) + [("B9_offline_oracle", b9_selector(ds.hidden_outcomes))]:

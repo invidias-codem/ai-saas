@@ -28,6 +28,7 @@ from bench.economic import (
     expected_net_utility,
     summarize,
     bootstrap_ci,
+    utility_aligned_net_utility,
 )
 
 Baseline = Callable[
@@ -88,12 +89,43 @@ def b_independent_greedy(
     return best
 
 
+def b_utility_aligned(
+    task, models, evidence_by_model, criteria
+) -> str | None:
+    """Per-task greedy on the utility-aligned objective (separate comparator).
+
+    Maximizes cost + 0.01*latency + 15*(1-p) net utility; abstains when
+    abstention (cost 12) beats execution. Same p estimate across comparators.
+    """
+    best: str | None = None
+    best_util = float("-inf")
+    abstain_util = utility_aligned_net_utility(0.0, 0.0, 0.0, abstained=True)
+    for m in models:
+        if not m.authorized or m.capacity <= 0:
+            continue
+        if not eligible(task.requirements, m.capabilities):
+            continue
+        recs = evidence_by_model.get(m.model_identity, {})
+        cap = next((c for c in task.requirements.exponents if c in recs), None)
+        ev = recs[cap] if cap else None
+        p = ev.uncertainty_lower if ev else 0.0
+        util = utility_aligned_net_utility(
+            p, m.cost_per_task, m.latency_per_task, abstained=False
+        )
+        if util > best_util and util > abstain_util:
+            best_util = util
+            best = m.model_identity
+    return best
+
+
+
 ALL_BASELINES: dict[str, Baseline | None] = {
     "always_abstain": b_always_abstain,
     "fixed_qualified": None,
     "lowest_cost_eligible": None,
     "highest_confidence": b_highest_confidence,
     "independent_greedy": b_independent_greedy,
+    "utility_aligned": b_utility_aligned,
     "capacity_global": None,
     "b9_offline_oracle": None,
 }
@@ -154,12 +186,16 @@ def evaluate(
     rng = random.Random(seed)
 
     def evidence_for(task: TaskRequirement) -> dict[str, object]:
+        """Full nested evidence: {model_id: {capability: CapabilityEvidence}}.
+
+        Both routing paths and every comparator now apply the shared
+        qualification function over ALL required capabilities, so the harness
+        must supply the complete per-model evidence map rather than a single
+        record chosen by requirement insertion order.
+        """
         ev: dict[str, object] = {}
-        caps = list(task.requirements.exponents.keys())
-        cap = caps[0] if caps else None
         for m in dataset.models:
-            if cap and cap in dataset.evidence.get(m.model_identity, {}):
-                ev[m.model_identity] = dataset.evidence[m.model_identity][cap]
+            ev[m.model_identity] = dataset.evidence.get(m.model_identity, {})
         return ev
 
     # Oracle success rate (B9 retrospective), computed from hidden outcomes.

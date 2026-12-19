@@ -26,11 +26,13 @@ from algebraic_routing.algebra import (
     eligible,
     signature,
 )
-from algebraic_routing.evidence import (
+from algebraic_routing.evidence import (  # noqa: E402
     CapabilityEvidence,
     CapabilityLevel,
     QualificationCriteria,
+    QualificationResult,
     map_to_level,
+    qualify_for,
 )
 
 
@@ -181,7 +183,7 @@ class Router:
         self,
         task: TaskRequirement,
         models: list[ModelProfile],
-        evidence_by_model: dict[str, CapabilityEvidence],
+        evidence_by_model: dict[str, dict[str, CapabilityEvidence]],
         capacity_used: dict[str, int] | None = None,
     ) -> RoutingDecision:
         capacity_used = capacity_used or {}
@@ -192,27 +194,34 @@ class Router:
         stage_reasons.append(f"validate: {reason}")
         if not ok:
             return self._fail(task, [], [], stage_reasons, RoutingStatus.FAIL_CLOSED)
-        qualified = self.resolve_evidence(task, evidence_by_model)
+        # Stage 2+3 — shared qualification over the full requirement map.
+        # qualify_for checks every required capability (model, revision, provider,
+        # task scope, ontology, freshness, sufficiency, evidence level). The
+        # decision is permutation-invariant: requirement order cannot change it.
+        qualification: dict[str, QualificationResult] = {
+            m.model_identity: qualify_for(
+                m, evidence_by_model, task.requirements, self.criteria, task
+            )
+            for m in models
+        }
+        qualified_models = [m for m in models if qualification[m.model_identity].qualified]
+        rejected_models = [m for m in models if not qualification[m.model_identity].qualified]
+        exclusion_reasons = {
+            mid: qr.reason for mid, qr in qualification.items() if not qr.qualified
+        }
         stage_reasons.append(
-            f"evidence: {len(qualified)}/{len(evidence_by_model)} models have qualified evidence"
+            f"qualification: {len(qualified_models)} qualified, "
+            f"{len(rejected_models)} rejected"
         )
 
-        # Stage 3 — algebraic eligibility over all models
-        eligible_models, rejected, gaps = self.eligible_set(task, models)
-        stage_reasons.append(
-            f"eligibility: {len(eligible_models)} eligible, {len(rejected)} rejected"
-        )
-
-        # Stage 4 — independent authorization
-        authorized, unauthorized = self.authorize(eligible_models)
-        # I3: missing evidence cannot be treated as qualified evidence —
-        # gate selection on models with qualified evidence for this task.
-        authorized = [m for m in authorized if m.model_identity in qualified]
-        rejected_identities = [m.model_identity for m in rejected] + [
+        # Stage 4 — independent authorization (qualified models only)
+        authorized = [m for m in qualified_models if m.authorized]
+        unauthorized = [m for m in qualified_models if not m.authorized]
+        rejected_identities = [m.model_identity for m in rejected_models] + [
             m.model_identity for m in unauthorized
         ]
         stage_reasons.append(
-            f"authorization: {len(authorized)} authorized, {len(unauthorized)} unauthorized"
+            f"authorization: *** authorized, {len(unauthorized)} unauthorized"
         )
 
         # Capacity constraints
@@ -225,34 +234,56 @@ class Router:
 
         if not capacity_ok:
             return self._fail(
-                task, rejected, rejected_identities, stage_reasons, RoutingStatus.ABSTAINED
+                task,
+                rejected_models,
+                rejected_identities,
+                stage_reasons,
+                RoutingStatus.ABSTAINED,
+                exclusion_reasons,
             )
 
         # Stage 5 — optimize
-        failure_probability = {
-            mid: 1.0 - (ev.uncertainty_lower if ev else 1.0)
-            for mid, ev in evidence_by_model.items()
-        }
+        failure_probability = {}
+        for m in capacity_ok:
+            recs = evidence_by_model.get(m.model_identity, {})
+            cap = next((c for c in task.requirements.exponents if c in recs), None)
+            ev = recs[cap] if cap else None
+            failure_probability[m.model_identity] = 1.0 - (
+                ev.uncertainty_lower if ev else 1.0
+            )
         selected = self.optimize(task, capacity_ok, failure_probability)
-        stage_reasons.append(f"optimization: selected {selected.model_identity if selected else 'none'}")
+        stage_reasons.append(
+            f"optimization: selected {selected.model_identity if selected else 'none'}"
+        )
 
         if selected is None:
             return self._fail(
-                task, rejected, rejected_identities, stage_reasons, RoutingStatus.ABSTAINED
+                task,
+                rejected_models,
+                rejected_identities,
+                stage_reasons,
+                RoutingStatus.ABSTAINED,
+                exclusion_reasons,
             )
 
-        sel_ev = evidence_by_model.get(selected.model_identity)
+        cap = next(iter(task.requirements.exponents)) if task.requirements.exponents else None
+        recs = evidence_by_model.get(selected.model_identity, {})
+        sel_ev = recs[cap] if cap and cap in recs else None
+        sel_qr = qualification[selected.model_identity]
         return RoutingDecision(
             task_id=task.task_id,
             status=RoutingStatus.SELECTED,
-            eligible_models=tuple(m.model_identity for m in eligible_models),
+            eligible_models=tuple(m.model_identity for m in qualified_models),
             rejected_models=tuple(rejected_identities),
-            capability_gaps=gaps,
+            capability_gaps={
+                m.model_identity: capability_gap(task.requirements, m.capabilities)
+                for m in rejected_models
+            },
             selected_model=selected.model_identity,
             selection_justification=(
                 f"minimizes {self.alpha}*cost + {self.beta}*latency + "
-                f"{self.gamma}*failure among authorized, capacity-available, "
-                f"algebraically eligible models with qualified evidence"
+                f"{self.gamma}*failure among qualified, authorized, capacity-available "
+                f"models (evidence level {sel_qr.level.name})"
             ),
             evidence_references=(
                 (sel_ev.evidence_provenance,) if sel_ev else ()
@@ -270,6 +301,7 @@ class Router:
         rejected_models: Iterable[str],
         stage_reasons: list[str],
         status: RoutingStatus,
+        exclusion_reasons: dict[str, str] | None = None,
     ) -> RoutingDecision:
         return RoutingDecision(
             task_id=task.task_id,
@@ -282,7 +314,13 @@ class Router:
             },
             selected_model=None,
             selection_justification=(
-                f"{status.value}: " + "; ".join(stage_reasons)
+                f"{status.value}: "
+                + "; ".join(stage_reasons)
+                + (
+                    f" | exclusions: {exclusion_reasons}"
+                    if exclusion_reasons
+                    else ""
+                )
             ),
             evidence_references=(),
             uncertainty=1.0,
@@ -296,7 +334,7 @@ class Router:
         self,
         tasks: list[TaskRequirement],
         models: list[ModelProfile],
-        evidence_by_model: dict[str, CapabilityEvidence],
+        evidence_by_model: dict[str, dict[str, CapabilityEvidence]],
         criteria: QualificationCriteria,
         alpha: float = 1.0,
         beta: float = 1.0,
@@ -311,22 +349,23 @@ class Router:
         assignments subject to eligibility, authorization, capacity.
         Returns {task_id: selected_model_id or None}.
         """
-        # Precompute per (task, model) feasibility and cost
+        # Precompute per (task, model) feasibility and cost.
+        # Feasibility uses the shared qualification function (all requirements,
+        # model/revision/provider/scope/freshness/sufficiency/level) so both
+        # routing paths apply identical rules.
         options: dict[str, list[tuple[str, float]]] = {}  # task_id -> [(model_id, score)]
         for t in tasks:
             opts: list[tuple[str, float]] = []
             for m in models:
-                if not m.authorized:
+                qr = qualify_for(
+                    m, evidence_by_model, t.requirements, criteria, t
+                )
+                if not qr.qualified or not m.authorized or m.capacity <= 0:
                     continue
-                if not eligible(t.requirements, m.capabilities):
-                    continue
-                # I3: require qualified evidence for a required capability.
-                ev = evidence_by_model.get(m.model_identity)
-                if ev is None or ev.capability_id not in t.requirements.exponents:
-                    continue
-                if map_to_level(ev, criteria) == CapabilityLevel.UNQUALIFIED:
-                    continue
-                failure = 1.0 - ev.uncertainty_lower
+                recs = evidence_by_model.get(m.model_identity, {})
+                cap = next((c for c in t.requirements.exponents if c in recs), None)
+                ev = recs[cap] if cap else None
+                failure = 1.0 - (ev.uncertainty_lower if ev else 1.0)
                 score = alpha * m.cost_per_task + beta * m.latency_per_task + gamma * failure
                 opts.append((m.model_identity, score))
             options[t.task_id] = opts
@@ -402,7 +441,7 @@ def demo() -> None:
         applicable_context="offline", limitations="none",
         ontology_version="1.0.0",
     )
-    decision = Router(criteria).route(task, [m1, m2, m3], {"m1": ev1})
+    decision = Router(criteria).route(task, [m1, m2, m3], {"m1": {"mathematical_reasoning": ev1}})
     assert decision.status == RoutingStatus.SELECTED
     assert decision.selected_model == "m1"
     assert "m2" in decision.rejected_models

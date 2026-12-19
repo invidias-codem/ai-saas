@@ -12,11 +12,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 # --- Frozen parameter grid (pre-registered) --------------------------------
-ALPHA_COST = 1.0          # execution cost weight
+ALPHA_COST = 1.0          # execution cost weight (historical objective)
 BETA_LATENCY = 0.01       # latency weight (ms -> cost units; 100ms = 1.0)
-GAMMA_FAILURE = 5.0       # failure penalty weight
+GAMMA_FAILURE = 5.0       # failure penalty weight (historical objective)
 VALUE_SUCCESS = 10.0      # value of a successful completion
-ABSTENTION_PENALTY = 2.0  # cost of abstaining (opportunity cost, < cheapest model)
+ABSTENTION_PENALTY = 2.0  # cost of abstaining (historical objective)
 MIN_COVERAGE = 0.80       # reliability requirement: minimum coverage
 CONFIDENCE = 0.95         # paired CI confidence
 SEEDS = [1, 2, 3, 4, 5]   # independent evaluation seeds
@@ -25,6 +25,16 @@ BOOTSTRAP_SEED = 7        # bootstrap RNG seed
 
 # Representation ceiling (Phase B security boundary, preserved)
 MAX_CODE_BITS = 2048
+
+# --- Utility-aligned variant (separate from the historical objective) ------
+# Minimizing cost + 0.01*latency_ms + 15*(1-p) with abstention cost 12 exactly
+# maximizes net utility; each loss equals 10 minus the action's utility.
+# This is a distinct comparator, not a retune of the historical objective.
+UTILITY_ALPHA_COST = 1.0
+UTILITY_BETA_LATENCY = 0.01
+UTILITY_GAMMA_FAILURE = 15.0
+UTILITY_VALUE_SUCCESS = 10.0
+UTILITY_ABSTENTION_PENALTY = 12.0
 
 
 def expected_net_utility(
@@ -49,6 +59,28 @@ def expected_net_utility(
         - ALPHA_COST * cost
         - latency_cost
         - failure_penalty * p_fail
+    )
+
+
+def utility_aligned_net_utility(
+    p_success: float,
+    cost: float,
+    latency_ms: float,
+    abstained: bool = False,
+) -> float:
+    """Utility-aligned net utility (separate comparator).
+
+    cost + 0.01*latency_ms + 15*(1-p), abstention cost 12. Each loss equals
+    10 minus the action's utility. Distinct from the historical objective;
+    not a retune of it.
+    """
+    if abstained:
+        return -UTILITY_ABSTENTION_PENALTY
+    return (
+        UTILITY_VALUE_SUCCESS * p_success
+        - UTILITY_ALPHA_COST * cost
+        - UTILITY_BETA_LATENCY * latency_ms
+        - UTILITY_GAMMA_FAILURE * (1.0 - p_success)
     )
 
 
