@@ -63,7 +63,7 @@ jobs:
           set -euo pipefail
           DB_URL="${LOCPC_01_TEST_DB_URL}"
           echo "Applying minimal qualification schema (PostgreSQL-only)..."
-          if psql "${DB_URL}" -v ON_ERROR_STOP=1 -f supabase/migrations/locpc_01_minimal_qualification_schema.sql > /dev/null 2>&1; then
+          if psql "${DB_URL}" -v ON_ERROR_STOP=1 -f supabase/migrations/locpc_01_minimal_qualification_schema.sql; then
             echo "  OK: locpc_01_minimal_qualification_schema.sql"
           else
             echo "  FAIL: locpc_01_minimal_qualification_schema.sql"

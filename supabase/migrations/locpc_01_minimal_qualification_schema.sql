@@ -41,7 +41,7 @@ ALTER TABLE public.conversations ENABLE ROW LEVEL SECURITY;
 -- RLS policy: only the owning clerk user can read their conversations.
 -- Uses a session variable that the application sets; when unset (visitor),
 -- RLS blocks all rows — proving tenant isolation at the database level.
-CREATE POLICY IF NOT EXISTS app_user_isolation ON public.conversations
+CREATE POLICY app_user_isolation ON public.conversations
   FOR ALL USING (user_id = current_setting('app.clerk_user_id', true));
 
 -- Messages
