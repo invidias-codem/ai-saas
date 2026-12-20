@@ -53,7 +53,7 @@ jobs:
           sudo -u postgres psql -p "${PG_PORT}" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${TEST_DB_NAME};"
           sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector;"
           sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'
-          sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE ROLE ${TEST_DB_USER} WITH LOGIN PASSWORD '${TEST_DB_PASS}';"
+          sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE ROLE ${TEST_DB_USER} WITH LOGIN PASSWORD '${TEST_DB_PASS}' SUPERUSER;"
           sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "GRANT ALL ON SCHEMA public TO ${TEST_DB_USER};"
           echo "LOCPC_01_TEST_DB_URL=postgresql://${TEST_DB_USER}:${TEST_DB_PASS}@localhost:${PG_PORT}/${TEST_DB_NAME}" >> "$GITHUB_ENV"
 
