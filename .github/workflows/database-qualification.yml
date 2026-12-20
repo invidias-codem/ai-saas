@@ -37,12 +37,12 @@ jobs:
           sudo sh -c 'echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
           sudo apt-get update -qq
           sudo apt-get install -y -qq postgresql-${PG_VERSION} postgresql-${PG_VERSION}-pgvector postgresql-contrib
+          sudo pg_createcluster ${PG_VERSION} main --start
 
       - name: Start PostgreSQL and create isolated test database
         shell: bash
         run: |
           set -euo pipefail
-          sudo pg_ctlcluster ${PG_VERSION} main start
           sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${TEST_DB_NAME};"
           sudo -u postgres psql -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector;"
           sudo -u postgres psql -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'
