@@ -1,4 +1,4 @@
-# LOCPC-01 — Rollback Procedure (All Six Commits)
+# LOCPC-01 — Rollback Procedure (All Eight Commits)
 
 **Program:** LOCPC-01 — Lattice OS Core Product Consolidation
 **Branch:** `feat/locpc-01-core-consolidation`
@@ -14,19 +14,25 @@
 | 1 | `56398f4c` | origin/main — Merge PR #609 (Bluesky engagement hold) | Baseline |
 | 2 | `72c9c558` | fix(locpc-01): eliminate duplicate user turn in stored conversation history | Source fix |
 | 3 | `7b802d9d` | fix(locpc-01): Phase C Weaver experience — Stripe entitlement cache + conversation recovery | Source fix |
-| 4 | `bdb45daa` | fix(locpc-01.2): restore entitlement enforcement and workspace isolation | Source fix (reverts cache + fail-open workspace) |
-| 5 | `c5b3e4cf` | docs(locpc-01.3): add Task B isolated live qualification environment documentation | Documentation |
-| 6 | `b782b3fc` | docs(locpc-01.3): add Task C core user journey qualification and mutation guard test | Documentation + test |
+| 4 | `b7c7b373` | docs(locpc-01): add Phases D-E memory/continuity + UCOL/generation audit | Documentation |
+| 5 | `bdb45daa` | fix(locpc-01.2): restore entitlement enforcement and workspace isolation | Source fix (reverts cache + fail-open workspace) |
+| 6 | `c5b3e4cf` | docs(locpc-01.3): add Task B isolated live qualification environment documentation | Documentation |
+| 7 | `b782b3fc` | docs(locpc-01.3): add Task C core user journey qualification and mutation guard test | Documentation + test |
+| 8 | `ec8d0650` | docs(locpc-01.3): finalize evidence reconciliation — rollback procedure, corrected CI results, updated reports | Documentation |
+| 9 | `466f4c56` | docs(locpc-01.3): add blocker report and live qualification test script | Documentation |
 
 ## Rollback: restore baseline `56398f4c`
 
-To roll back the entire PR to origin/main baseline, revert commits 6→2 in reverse order:
+To roll back the entire PR to origin/main baseline, revert commits 9→2 in reverse order:
 
 ```bash
 # From the feat/locpc-01-core-consolidation branch
+git revert --no-commit 466f4c56
+git revert --no-commit ec8d0650
 git revert --no-commit b782b3fc
 git revert --no-commit c5b3e4cf
 git revert --no-commit bdb45daa
+git revert --no-commit b7c7b373
 git revert --no-commit 7b802d9d
 git revert --no-commit 72c9c558
 git commit -m "revert(locpc-01): restore origin/main baseline 56398f4c"
@@ -35,7 +41,7 @@ git commit -m "revert(locpc-01): restore origin/main baseline 56398f4c"
 Or as a single squashed revert:
 
 ```bash
-git revert --no-commit 72c9c558..b782b3fc
+git revert --no-commit 72c9c558..466f4c56
 git commit -m "revert(locpc-01): restore origin/main baseline 56398f4c"
 ```
 
@@ -43,9 +49,12 @@ git commit -m "revert(locpc-01): restore origin/main baseline 56398f4c"
 
 | Reverted commit | What is restored |
 |-----------------|------------------|
+| `466f4c56` | Removes blocker report + live qualification test script |
+| `ec8d0650` | Removes finalized evidence reconciliation, rollback procedure, corrected CI results |
 | `b782b3fc` | Removes Task C core journey static verification doc + mutation guard test |
 | `c5b3e4cf` | Removes Task B live qualification environment documentation |
 | `bdb45daa` | Restores Stripe entitlement cache in `creationPlan.ts`; restores fail-open `findOwnedWeaverThread` (workspace-less recovery) |
+| `b7c7b373` | Removes Phases D-E memory/continuity + UCOL/generation audit docs |
 | `7b802d9d` | Removes Phase C integration inventory doc + conversationMemoryRegression test |
 | `72c9c558` | Restores duplicate user turn append in `conversationEngine.ts` |
 
