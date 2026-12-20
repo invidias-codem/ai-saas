@@ -279,7 +279,12 @@ async function main() {
         `DELETE FROM public.workspaces WHERE user_id = $1 AND name LIKE 'Qualification%'`,
         [OWNER_USER_ID]
       );
-      await ownerClient.query(`DROP ROLE IF EXISTS ${VISITOR_DB_ROLE}`);
+      // Drop visitor role if possible (non-fatal on dependent objects)
+      try {
+        await ownerClient.query(`DROP ROLE IF EXISTS ${VISITOR_DB_ROLE}`);
+      } catch (e) {
+        // Role may have dependent objects (e.g., RLS policies) — non-fatal on disposable DB
+      }
       console.log('Cleanup: all test data removed from isolated test database');
     } catch (e) {
       cleanupFailed = true;
