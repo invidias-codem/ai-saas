@@ -61,6 +61,19 @@ async function main() {
   const ownerClient: Client = new Client({ connectionString: DB_URL });
   await ownerClient.connect();
 
+  // ── Test 1: Database is isolated (not production) ──
+  // This check runs before ANY database mutation — including role creation,
+  // grants, schema writes, or cleanup — so we never touch production.
+  const dbName = await ownerClient.query(`SELECT current_database() AS db`);
+  const isProduction = PRODUCTION_HOST_PATTERNS.some(p =>
+    dbName.rows[0].db.toLowerCase().includes(p)
+  );
+  if (isProduction) {
+    console.error(`FATAL: Database "${dbName.rows[0].db}" matches production host pattern. Aborting.`);
+    await ownerClient.end();
+    process.exit(1);
+  }
+
   // Establish visitor role — genuinely distinct non-privileged authenticated identity
   await ownerClient.query(`
     DO $$
@@ -80,16 +93,6 @@ async function main() {
   let qualificationFailed = false;
 
   try {
-    // ── Test 1: Database is isolated (not production) ──
-    const dbName = await ownerClient.query(`SELECT current_database() AS db`);
-    const isProduction = PRODUCTION_HOST_PATTERNS.some(p =>
-      dbName.rows[0].db.toLowerCase().includes(p)
-    );
-    if (isProduction) {
-      console.error(`FATAL: Database "${dbName.rows[0].db}" matches production host pattern. Aborting.`);
-      qualificationFailed = true;
-      throw new Error('Production database target detected');
-    }
     record('Database isolation — not production target', true);
 
     // ── Test 2: Workspace creation and ownership ──
