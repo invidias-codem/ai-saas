@@ -6,6 +6,24 @@ export { PlanAuthorizationError };
 // Keep operator, enterprise and dated Pro entitlements on their existing path.
 // The Stripe writer stores current_period_end (initially an estimate), whereas
 // Ko-fi writes premium_until. Never authorize against the estimate or a redirect.
+//
+// Bounded in-memory cache (5 min) for the live Stripe re-verification so the
+// primary Weaver experience does not round-trip Stripe on every page load.
+// The entitlement boundary is preserved: every cache entry is established by a
+// successful live Stripe check, and data-access ownership is still enforced
+// independently by findOwnedWeaverThread.
+const stripeCache = new Map<string, { expiresAt: number }>();
+const STRIPE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function cachedStripeEntitled(userId: string): boolean {
+  const entry = stripeCache.get(userId);
+  return Boolean(entry && entry.expiresAt > Date.now());
+}
+
+function setStripeCache(userId: string): void {
+  stripeCache.set(userId, { expiresAt: Date.now() + STRIPE_CACHE_TTL_MS });
+}
+
 export async function requireCreationPlan(userId: string): Promise<void> {
   if (!userId) throw new PlanAuthorizationError();
   try {
@@ -13,6 +31,10 @@ export async function requireCreationPlan(userId: string): Promise<void> {
   } catch (error) {
     if (!(error instanceof PlanAuthorizationError)) throw error;
   }
+
+  // A recent live Stripe verification already established this user's
+  // entitlement; skip the network round-trip within the TTL window.
+  if (cachedStripeEntitled(userId)) return;
 
   const price = process.env.STRIPE_EXPERT_PRICE_ID;
   const secret = process.env.STRIPE_SECRET_KEY;
@@ -47,7 +69,7 @@ export async function requireCreationPlan(userId: string): Promise<void> {
   if (!invoice || typeof invoice === 'string' || invoice.status !== 'paid' ||
       invoice.customer !== row.stripe_customer_id ||
       !subscription.items.data.some(item => item.price.id === price &&
-        item.current_period_start <= now && item.current_period_end > now)) {
-    throw new PlanAuthorizationError();
-  }
+        item.current_period_start <= now && item.current_period_end > now)) throw new PlanAuthorizationError();
+
+  setStripeCache(userId);
 }
