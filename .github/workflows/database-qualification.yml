@@ -43,6 +43,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo pg_ctlcluster ${PG_VERSION} main start || true
+          for i in $(seq 1 30); do
+            sudo -u postgres pg_isready -q && break
+            sleep 1
+          done
           sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${TEST_DB_NAME};"
           sudo -u postgres psql -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector;"
           sudo -u postgres psql -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'
