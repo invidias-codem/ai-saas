@@ -1,4 +1,4 @@
-# LOCPC-01 — Rollback Procedure (All Ten Commits)
+# LOCPC-01 — Rollback Procedure (All Twelve Commits)
 
 **Program:** LOCPC-01 — Lattice OS Core Product Consolidation
 **Branch:** `feat/locpc-01-core-consolidation`
@@ -22,13 +22,15 @@
 | 9 | `466f4c56` | docs(locpc-01.3): add blocker report and live qualification test script | Documentation |
 | 10 | `a087ea21` | docs(locpc-01.4): qualify closure corrections — rollback procedure, corrected CI results | Documentation |
 | 11 | `b27b436a` | docs(locpc-01.4): qualify closure — harden script, add pg dependency | Documentation |
+| 12 | `98559555` | docs(locpc-01.4): fix qualification harness defects | Documentation |
 
 ## Rollback: restore baseline `56398f4c`
 
-To roll back the entire PR to origin/main baseline, revert commits 11→2 in reverse order:
+To roll back the entire PR to origin/main baseline, revert commits 12→2 in reverse order:
 
 ```bash
 # From the feat/locpc-01-core-consolidation branch
+git revert --no-commit 98559555
 git revert --no-commit b27b436a
 git revert --no-commit a087ea21
 git revert --no-commit 466f4c56
@@ -45,7 +47,7 @@ git commit -m "revert(locpc-01): restore origin/main baseline 56398f4c"
 Or as a single squashed revert:
 
 ```bash
-git revert --no-commit 72c9c558..b27b436a
+git revert --no-commit 72c9c558..98559555
 git commit -m "revert(locpc-01): restore origin/main baseline 56398f4c"
 ```
 
@@ -53,6 +55,7 @@ git commit -m "revert(locpc-01): restore origin/main baseline 56398f4c"
 
 | Reverted commit | What is restored |
 |-----------------|------------------|
+| `98559555` | Removes qualification harness fixes — database isolation abort, RLS separate client, cleanup failure escalation |
 | `b27b436a` | Removes hardened qualification script + pg devDependency |
 | `a087ea21` | Removes qualify closure corrections — rollback procedure, corrected CI results |
 | `466f4c56` | Removes blocker report + live qualification test script |
