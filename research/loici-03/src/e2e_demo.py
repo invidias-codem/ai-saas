@@ -80,7 +80,7 @@ class DecisionPlane:
 
 def run_demo() -> dict:
     sg = SignGateway()
-    sg.register_human_user("user-1")  # Decision Plane establishes verified human
+    sg.register_authenticated_identity("user-1", "t1")  # Decision Plane establishes verified human
 
     weaver = WeaverFrontend()
     dp = DecisionPlane(sg)
@@ -126,28 +126,29 @@ def run_demo() -> dict:
 
     # 5. Sign Gateway submits operation to mock provider (12 contracts)
     doc = sg.prepare_document(docx_bytes, tenant_id="t1",
-                              content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                              content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                              acting_user="user-1")
     assert doc["document_digest"] == digest, "digest mismatch at Sign Gateway"
 
-    ver = sg.create_version(doc["document_id"], docx_bytes, "t1")
+    ver = sg.create_version(doc["document_id"], docx_bytes, "t1", acting_user="user-1")
     assert ver["digest"] == digest, "version digest must match document digest"
 
-    r1 = sg.register_recipient("alice@acme.example", "Alice", "signer", "email", "t1")
-    r2 = sg.register_recipient("bob@supplier.example", "Bob", "signer", "email", "t1")
+    r1 = sg.register_recipient("alice@acme.example", "Alice", "signer", "email", "t1", acting_user="user-1")
+    r2 = sg.register_recipient("bob@supplier.example", "Bob", "signer", "email", "t1", acting_user="user-1")
 
     env = sg.create_envelope(
         ver["document_version_id"],
         [{"recipient_ref": r1["recipient_id"], "role": "signer", "signing_order": 1},
          {"recipient_ref": r2["recipient_id"], "role": "signer", "signing_order": 2}],
-        [], "t1", "budget-legal", time.time() + 3600, "idem-demo",
+        [], "t1", "budget-legal", time.time() + 3600, "idem-demo", acting_user="user-1",
     )
-    sg.envelopes[env["envelope_id"]].status = EnvelopeStatus.AWAITING_AUTHORIZATION
+    sg.envelopes[env["envelope_id"]].transition_to(EnvelopeStatus.AWAITING_AUTHORIZATION)
 
     # Explicit authorization (human only — Decision Plane, not LLM)
     auth = sg.authorize(env["envelope_id"], "user-1", "t1", "budget-legal",
-                        time.time() + 3600)
+                        time.time() + 3600, acting_user="user-1")
 
-    dispatch = sg.dispatch(env["envelope_id"], auth["authorization_id"], "idem-demo")
+    dispatch = sg.dispatch(env["envelope_id"], auth["authorization_id"], "idem-demo", acting_user="user-1")
 
     # 6. Simulated signature events update agreement state (webhook)
     payload = {"envelope_id": env["envelope_id"], "event_type": "signed"}
@@ -159,7 +160,7 @@ def run_demo() -> dict:
 
     # 7. Completed evidence package available for inspection
     signed = sg.retrieve_signed_document(env["envelope_id"], "t1", "user-1")
-    evidence = sg.archive_evidence(env["envelope_id"])
+    evidence = sg.archive_evidence(env["envelope_id"], "user-1")
 
     evidence_package = {
         "envelope_id": env["envelope_id"],

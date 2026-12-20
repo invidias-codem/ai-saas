@@ -44,7 +44,7 @@
 | D — Licensing alternatives | `02-licensing-alternatives.md` | COMPLETE |
 | E — Revised unit economics | `03-unit-economics.md` | COMPLETE |
 | F — Synthetic E2E demo | `04-synthetic-e2e-demo.md`, `src/e2e_demo.py` | COMPLETE |
-| Manifest | `MANIFEST.sha256` | VERIFIED (10 entries) |
+| Manifest | `MANIFEST.sha256` | VERIFIED (11 entries) |
 
 ---
 

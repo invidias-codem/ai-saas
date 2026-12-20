@@ -79,3 +79,21 @@ No LOICI-01 or WVR-SET-01 file was read, written, or changed during LOICI-03 Pha
 - WVR-SET-01: `0c9f9c7e8612d43b40834f23aff01f60cb800f04`, untouched
 
 **Recommended next action:** Phase B — implement the Sign Gateway reference implementation (mock provider) under `research/loici-03/src/`, with tests under `research/loici-03/tests/`.
+
+---
+
+## LOICI-03.1 Phase A — Evidence Reconciliation (independent review)
+
+**Baseline:** `research/loici-03` @ `0db93597` (LOICI-03 Phases A–F complete)
+**PR:** #612 — draft, unmerged
+**Independent reproduction results:**
+- All 32 tests pass (25 Sign Gateway authorization/isolation + 7 document generation feasibility)
+- All 11 MANIFEST.sha256 entries verified OK
+- Synthetic E2E demonstration executes end-to-end (labeled non-binding prototype)
+- Existing research conclusions and governance boundaries preserved
+
+**Manifest count correction:** `05-updated-commercial-readiness.md` manifest count corrected from 10 to 11 entries.
+
+**Preserved:** LOICI-01 (`research/loici-01/`) and WVR-SET-01 (`research/wvr-set-01-algebraic-routing`) remain untouched. PR #612 remains in draft, not merged. All five commercial readiness gates remain unsatisfied.
+
+**LOICI-03.1 Phase A verdict: COMPLETE**
