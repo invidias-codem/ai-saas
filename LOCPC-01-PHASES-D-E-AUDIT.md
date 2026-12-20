@@ -3,7 +3,8 @@
 **Program:** LOCPC-01 — Lattice OS Core Product Consolidation
 **Phases:** D — Memory and execution continuity; E — UCOL and generation verification
 **Status:** COMPLETE (audit report only; no remediation attempted unless confirmed defect)
-**Branch:** `feat/locpc-01-core-consolidation` @ `7b802d9d`
+**Branch:** `feat/locpc-01-core-consolidation` @ `b782b3fc`
+**Rollback:** See `LOCPC-01-ROLLBACK-PROCEDURE.md` (restores `56398f4c`)
 
 ---
 

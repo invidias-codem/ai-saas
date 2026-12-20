@@ -3,7 +3,8 @@
 **Program:** LOCPC-01 — Lattice OS Core Product Consolidation
 **Phase:** C — Weaver experience consolidation
 **Status:** COMPLETE (integration inventory + confirmed remediation)
-**Branch:** `feat/locpc-01-core-consolidation`
+**Branch:** `feat/locpc-01-core-consolidation` @ `b782b3fc`
+**Rollback:** See `LOCPC-01-ROLLBACK-PROCEDURE.md` (restores `56398f4c`)
 
 ---
 

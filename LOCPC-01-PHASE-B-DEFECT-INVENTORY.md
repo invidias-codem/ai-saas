@@ -3,7 +3,8 @@
 **Program:** LOCPC-01 — Lattice OS Core Product Consolidation
 **Phase:** B — Core application stabilization
 **Status:** COMPLETE (defect identified, fixed, verified)
-**Branch:** `feat/locpc-01-core-consolidation` @ `56398f4c` (verified origin/main)
+**Branch:** `feat/locpc-01-core-consolidation` @ `b782b3fc`
+**Rollback:** See `LOCPC-01-ROLLBACK-PROCEDURE.md` (restores `56398f4c`)
 **Scope:** Read-only audit + bounded remediation; no production migrations, no deploy.
 
 ---
@@ -13,7 +14,7 @@
 | Item | Value |
 |------|-------|
 | origin/main commit SHA | `56398f4c98d05cf42a1e2fc4ba7f39bb4863ec0d` (verified via `git ls-remote`) |
-| Branch merge-base with main | `f40dc5fb` |
+| Branch merge-base with main | `56398f4c98d05cf42a1e2fc4ba7f39bb4863ec0d` (verified via `git merge-base`) |
 | Working tree | Clean (no uncommitted changes) |
 | Typecheck (`tsc --noEmit --skipLibCheck --project tsconfig.build.json`) | PASS (zero errors) |
 | Focused tests (`security-utils`, `sprint1-readiness`) | 23 passed, 0 failed |
