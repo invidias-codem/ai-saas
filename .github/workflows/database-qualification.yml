@@ -134,7 +134,7 @@ jobs:
           fi
 
       - name: Upload qualification script
-        uses: actions/upload-artifact@c0b04f7d7535524163b0dec2765732089ba554c9 # v4
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           name: qualification-script
