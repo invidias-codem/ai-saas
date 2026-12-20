@@ -38,9 +38,11 @@ CREATE TABLE IF NOT EXISTS public.conversations (
 
 ALTER TABLE public.conversations ENABLE ROW LEVEL SECURITY;
 
--- RLS policy: owners can read their own conversations
-CREATE POLICY IF NOT EXISTS owner_read_own ON public.conversations
-  FOR SELECT USING (auth_uid() = user_id OR current_user = 'locpc_01_tester');
+-- RLS policy: only the owning clerk user can read their conversations.
+-- Uses a session variable that the application sets; when unset (visitor),
+-- RLS blocks all rows — proving tenant isolation at the database level.
+CREATE POLICY IF NOT EXISTS app_user_isolation ON public.conversations
+  FOR ALL USING (user_id = current_setting('app.clerk_user_id', true));
 
 -- Messages
 CREATE TABLE IF NOT EXISTS public.messages (
