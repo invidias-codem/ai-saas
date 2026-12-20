@@ -2,7 +2,7 @@
 // Runs against isolated PostgreSQL test database ONLY.
 // Rejects production target URLs. No credentials in logs. No destructive ops.
 
-import { createClient, type Client } from 'pg';
+import { Client } from 'pg';
 
 const PRODUCTION_HOST_PATTERNS = [
   'ozevwhiipwbcvyzkbhib', // production Supabase project ref
@@ -39,7 +39,7 @@ function record(name: string, passed: boolean, error?: string) {
 }
 
 async function main() {
-  const client: Client = new createClient({ connectionString: DB_URL });
+  const client: Client = new Client({ connectionString: DB_URL });
   await client.connect();
 
   let workspaceId: string | null = null;
@@ -54,7 +54,7 @@ async function main() {
       );
       record('Database isolation — not production target', !isProduction);
     } catch (e) {
-      record('Database isolation — not production target', false, e.message);
+      record('Database isolation — not production target', false, (e as Error).message);
     }
 
     // ── Test 2: Workspace creation and ownership ──
@@ -68,7 +68,7 @@ async function main() {
       record('Workspace creation and ownership', true);
       workspaceId = ws.rows[0].id;
     } catch (e) {
-      record('Workspace creation and ownership', false, e.message);
+      record('Workspace creation and ownership', false, (e as Error).message);
     }
 
     if (workspaceId) {
@@ -83,7 +83,7 @@ async function main() {
         record('Conversation creation within workspace', true);
         conversationId = conv.rows[0].id;
       } catch (e) {
-        record('Conversation creation within workspace', false, e.message);
+        record('Conversation creation within workspace', false, (e as Error).message);
       }
 
       if (conversationId) {
@@ -100,7 +100,7 @@ async function main() {
           );
           record('Multi-turn conversation persistence', messages.rows.length === 3);
         } catch (e) {
-          record('Multi-turn conversation persistence', false, e.message);
+          record('Multi-turn conversation persistence', false, (e as Error).message);
         }
 
         // ── Test 5: Conversation reopening by owner ──
@@ -112,7 +112,7 @@ async function main() {
           );
           record('Conversation reopening by owner', reopened.rows.length === 1);
         } catch (e) {
-          record('Conversation reopening by owner', false, e.message);
+          record('Conversation reopening by owner', false, (e as Error).message);
         }
 
         // ── Test 6: Workspace isolation — unauthorized user cannot see conversation ──
@@ -124,7 +124,7 @@ async function main() {
           );
           record('Workspace isolation — unauthorized user rejected', otherUser.rows.length === 0);
         } catch (e) {
-          record('Workspace isolation — unauthorized user rejected', false, e.message);
+          record('Workspace isolation — unauthorized user rejected', false, (e as Error).message);
         }
 
         // ── Test 7: RLS enforcement — SELECT as unauthorized user returns no rows ──
@@ -136,7 +136,7 @@ async function main() {
           // RLS should prevent unauthorized access; count should be 0 or error
           record('RLS enforcement — unauthorized SELECT blocked', rlsResult.rows[0].count === '0');
         } catch (e) {
-          record('RLS enforcement — unauthorized SELECT blocked', true, e.message); // error = RLS working
+          record('RLS enforcement — unauthorized SELECT blocked', true, (e as Error).message); // error = RLS working
         }
 
         // ── Test 8: Fail-closed — workspace-less conversation not recoverable ──
@@ -155,7 +155,7 @@ async function main() {
           );
           record('Fail-closed: workspace-less conversation not recoverable', recoverable.rows.length === 0);
         } catch (e) {
-          record('Fail-closed: workspace-less conversation not recoverable', false, e.message);
+          record('Fail-closed: workspace-less conversation not recoverable', false, (e as Error).message);
         }
       }
     }
@@ -168,7 +168,7 @@ async function main() {
       );
       record('Subscriptions table accessible', true);
     } catch (e) {
-      record('Subscriptions table accessible', false, e.message);
+      record('Subscriptions table accessible', false, (e as Error).message);
     }
 
     // ── Test 10: Migrations applied — schema version table exists ──
@@ -176,7 +176,7 @@ async function main() {
       await client.query(`SELECT 1 FROM public.schema_migrations LIMIT 1`);
       record('Migrations applied — schema_migrations table exists', true);
     } catch (e) {
-      record('Migrations applied — schema_migrations table exists', false, e.message);
+      record('Migrations applied — schema_migrations table exists', false, (e as Error).message);
     }
 
   } finally {
@@ -201,7 +201,7 @@ async function main() {
       );
       console.log('Cleanup: test data removed from isolated test database');
     } catch (e) {
-      console.error(`Cleanup warning: ${e.message}`);
+      console.error(`Cleanup warning: ${(e as Error).message}`);
     }
     await client.end();
   }
