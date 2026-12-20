@@ -6,6 +6,12 @@ on:
         description: 'Commit SHA to qualify'
         required: true
         default: 'main'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'supabase/migrations/**'
+      - 'scripts/locpc-01-live-qualification.test.ts'
+      - '.github/workflows/database-qualification.yml'
 env:
   PG_VERSION: 17
   TEST_DB_NAME: locpc_01_test
