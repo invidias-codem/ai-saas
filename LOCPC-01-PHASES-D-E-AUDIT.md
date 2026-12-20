@@ -36,12 +36,12 @@
 
 ### Gaps (not implemented)
 
-| Gap | Detail | Recommendation |
-|-----|--------|----------------|
-| Context compaction | No compaction/truncation logic found for long conversations | Defer — existing token-budget packing in `assembleDynamicContext` (3000 token default) provides bounded context |
-| Cross-device synchronization | Genesis persistence is `localStorage` keyed by `storageKey(userId, orgId)` — device-bound; "Notes on this device" per Profile panel | Defer — cross-device sync requires new infrastructure; documented in Genesis Profile ("Local note sync: Off") |
-| Temporal knowledge consistency | Trust tiers (UNVERIFIED→SUPPORTED→CONFIRMED→AXIOM) defined but DeltaEngine promotion path not fully traced in codebase | Defer — DeltaEngine referenced in trustTag docs but not found as implementation; promotion is gated, not auto |
-| Durable task execution | `UcolExecutionMode.durable_task` exists in types (`lib/ucol/routing/types.ts`) but no durable execution infrastructure (queues, retries, state machines) traced | **Do not roll out unqualified durable execution to meet deadline.** Preserve default-off, document gap, continue roadmap. |
+|| Gap | Detail | Recommendation |
+||-----|--------|----------------|
+|| Context compaction | ContextCompactor EXISTS at `lib/context/ContextCompactor.ts` with tests at `__tests__/context/compactor.test.ts`. Implements truncate, outline, summary, atomic, and auto modes with token-budget enforcement. Already integrated via `lib/context/ContextTokenManager.ts`. NOT absent — previous characterization was incorrect. | No action needed — compactor is implemented and tested. |
+|| Cross-device synchronization | useSessionSync EXISTS at `components/chat/useSessionSync.ts` with tests at `__tests__/context/compactor.test.ts`. Handles session/device ID resolution, session memory restore/persist, and conversation-scoped cloud sync (`/api/sync/conversation`). Used by dashboard conversation client. Genesis uses separate device-bound localStorage persistence (different surface). NOT absent — previous characterization was incorrect. | No action needed — sync is implemented for dashboard surface; Genesis localStorage boundary documented in Profile panel. |
+|| Temporal knowledge consistency | Trust tiers (UNVERIFIED→SUPPORTED→CONFIRMED→AXIOM) defined but DeltaEngine promotion path not fully traced in codebase | Defer — DeltaEngine referenced in trustTag docs but not found as implementation; promotion is gated, not auto |
+|| Durable task execution | `UcolExecutionMode.durable_task` exists in types (`lib/ucol/routing/types.ts`) but no durable execution infrastructure (queues, retries, state machines) traced | **Do not roll out unqualified durable execution to meet deadline.** Preserve default-off, document gap, continue roadmap. |
 
 ### Authorization boundaries preserved
 

@@ -53,7 +53,7 @@ export async function POST(request: Request) {
     if (operation === 'attach' && !body.fileData && !body.fileDataList) return failure(400, 'File required');
     if (operation === 'chat' && (body.fileData || body.fileDataList)) return failure(400, 'Use attachment analysis');
     const scoped = new AuthorizedConversation(request, {
-      owner: userId, conversationId: thread.id, workspaceId: thread.workspace?.id ?? null, profileId: thread.profileId,
+      owner: userId, conversationId: thread.id, workspaceId: thread.workspace.id, profileId: thread.profileId,
     });
     const result = await (operation === 'chat' ? sendChat(scoped) : analyzeUpload(scoped));
     if (result.ok) waitUntil(touchNote(userId, thread, body.prompt));
