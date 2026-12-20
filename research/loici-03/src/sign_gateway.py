@@ -40,7 +40,7 @@ def canonical_json(obj: Any) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-@dataclass
+@dataclass(frozen=True)
 class Actor:
     user_id: str
     is_human: bool  # True only for Clerk-verified human users; never an LLM
@@ -148,8 +148,18 @@ class SignGateway:
         self.evidence: dict[str, Evidence] = {}
         self.processed_event_digests: set[str] = set()
         self.budgets: dict[str, float] = {}
+        self._trusted_humans: set[str] = set()  # populated by auth layer (Clerk), never by caller
         self.provider_outage: bool = False
         self.next_seq: dict[str, int] = {}
+
+    def register_human_user(self, user_id: str) -> None:
+        """Simulates the auth layer (Clerk) establishing a verified human user.
+
+        Callers cannot register themselves as human; this is the Decision Plane's
+        trust boundary. An LLM or unauthorized caller has no path to add itself
+        to this set.
+        """
+        self._trusted_humans.add(user_id)
 
     # --- internal --------------------------------------------------------
 
@@ -240,10 +250,13 @@ class SignGateway:
                 "status": EnvelopeStatus.DRAFT.value}
 
     # Contract 5: Explicit authorization (human actor only)
-    def authorize(self, envelope_id: str, actor: Actor, tenant_id: str,
+    def authorize(self, envelope_id: str, user_id: str, tenant_id: str,
                   budget_code: str, expiration: float) -> dict:
-        if not actor.is_human:
-            raise PermissionError("only a human actor may authorize; LLM cannot authorize")
+        if user_id not in self._trusted_humans:
+            raise PermissionError(
+                "only verified human users may authorize; LLM cannot authorize "
+                "(actor must be established by the Decision Plane, not self-attested)"
+            )
         env = self.envelopes.get(envelope_id)
         if not env or env.tenant_id != tenant_id:
             raise ValueError("envelope not found or tenant mismatch")
@@ -260,7 +273,7 @@ class SignGateway:
         }
         self.authorizations[authorization_id] = Authorization(
             authorization_id=authorization_id, envelope_id=envelope_id,
-            authorizing_actor=actor.user_id, tenant_id=tenant_id,
+            authorizing_actor=user_id, tenant_id=tenant_id,
             budget_code=budget_code, expiration=expiration,
             authorized_at=time.time(),
             authorization_digest=sha256_hex(canonical_json(bindings)),
@@ -413,8 +426,10 @@ class SignGateway:
 def demo() -> None:
     """Self-check: happy path through all 12 contracts."""
     gw = SignGateway()
-    human = Actor(user_id="user-1", is_human=True)
-    llm = Actor(user_id="llm-1", is_human=False)
+    # Decision Plane establishes verified human users (simulating Clerk);
+    # callers/LLMs cannot self-attest as human.
+    gw.register_human_user("user-1")
+    llm_user_id = "llm-1"  # not registered as human
 
     doc = gw.prepare_document(b"agreement content", tenant_id="t1")
     ver = gw.create_version(doc["document_id"], b"agreement content", "t1")
@@ -425,10 +440,10 @@ def demo() -> None:
         [], "t1", "budget-1", time.time() + 3600, "idem-1",
     )
     gw.envelopes[env["envelope_id"]].status = EnvelopeStatus.AWAITING_AUTHORIZATION
-    auth = gw.authorize(env["envelope_id"], human, "t1", "budget-1", time.time() + 3600)
+    auth = gw.authorize(env["envelope_id"], "user-1", "t1", "budget-1", time.time() + 3600)
     try:
-        gw.authorize(env["envelope_id"], llm, "t1", "budget-1", time.time() + 3600)
-        raise AssertionError("LLM should not authorize")
+        gw.authorize(env["envelope_id"], llm_user_id, "t1", "budget-1", time.time() + 3600)
+        raise AssertionError("unregistered user/LLM should not authorize")
     except PermissionError:
         pass
     disp = gw.dispatch(env["envelope_id"], auth["authorization_id"], "idem-1")
@@ -437,7 +452,7 @@ def demo() -> None:
     sig = hmac.new(gw.webhook_secret.encode(), canonical_json(payload), hashlib.sha256).hexdigest()
     assert gw.process_webhook_event(payload, sig, time.time())["status"] == "processed"
     assert gw.process_webhook_event(payload, sig, time.time())["status"] == "ignored"
-    gw.retrieve_signed_document(env["envelope_id"], "t1", human.user_id)
+    gw.retrieve_signed_document(env["envelope_id"], "t1", "user-1")
     gw.archive_evidence(env["envelope_id"])
     assert ver["digest"] == doc["document_digest"]
     print("demo: all 12 contracts exercised OK")
