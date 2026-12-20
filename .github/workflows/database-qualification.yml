@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq gnupg curl ca-certificates lsb-release
-          install -d /usr/share/postgresql-common/pgdg
+          mkdir -p /usr/share/postgresql-common/pgdg
           curl --fail --location --retry 3 \
             -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
             https://www.postgresql.org/media/keys/ACCC4CF8.asc
