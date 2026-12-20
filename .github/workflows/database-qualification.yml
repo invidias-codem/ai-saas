@@ -38,6 +38,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq postgresql-${PG_VERSION} postgresql-${PG_VERSION}-pgvector postgresql-contrib
           sudo pg_createcluster ${PG_VERSION} main --start
+          PG_PORT=$(sudo pg_lsclusters -h | awk '$1=="'"${PG_VERSION}"'" && $2=="main"{print $4}')
+          echo "PG_PORT=${PG_PORT}" >> "$GITHUB_ENV"
 
       - name: Start PostgreSQL and create isolated test database
         shell: bash
@@ -45,15 +47,15 @@ jobs:
           set -euo pipefail
           sudo pg_ctlcluster ${PG_VERSION} main start || true
           for i in $(seq 1 30); do
-            sudo -u postgres pg_isready -q && break
+            sudo -u postgres pg_isready -p "${PG_PORT}" -q && break
             sleep 1
           done
-          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${TEST_DB_NAME};"
-          sudo -u postgres psql -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector;"
-          sudo -u postgres psql -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'
-          sudo -u postgres psql -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE ROLE ${TEST_DB_USER} WITH LOGIN PASSWORD '${TEST_DB_PASS}';"
-          sudo -u postgres psql -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "GRANT ALL ON SCHEMA public TO ${TEST_DB_USER};"
-          echo "LOCPC_01_TEST_DB_URL=postgresql://${TEST_DB_USER}:${TEST_DB_PASS}@localhost:5432/${TEST_DB_NAME}" >> "$GITHUB_ENV"
+          sudo -u postgres psql -p "${PG_PORT}" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${TEST_DB_NAME};"
+          sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'
+          sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE ROLE ${TEST_DB_USER} WITH LOGIN PASSWORD '${TEST_DB_PASS}';"
+          sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "GRANT ALL ON SCHEMA public TO ${TEST_DB_USER};"
+          echo "LOCPC_01_TEST_DB_URL=postgresql://${TEST_DB_USER}:${TEST_DB_PASS}@localhost:${PG_PORT}/${TEST_DB_NAME}" >> "$GITHUB_ENV"
 
       - name: Apply migrations sequentially
         shell: bash
