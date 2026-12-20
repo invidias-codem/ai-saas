@@ -44,17 +44,18 @@ async function main() {
 
   let workspaceId: string | null = null;
   let conversationId: string | null = null;
+  let wsLessId: string | null = null;
 
   try {
     // ── Test 1: Database is isolated (not production) ──
-    try {
-      const dbName = await client.query(`SELECT current_database() AS db`);
-      const isProduction = PRODUCTION_HOST_PATTERNS.some(p =>
-        dbName.rows[0].db.toLowerCase().includes(p)
-      );
-      record('Database isolation — not production target', !isProduction);
-    } catch (e) {
-      record('Database isolation — not production target', false, (e as Error).message);
+    const dbName = await client.query(`SELECT current_database() AS db`);
+    const isProduction = PRODUCTION_HOST_PATTERNS.some(p =>
+      dbName.rows[0].db.toLowerCase().includes(p)
+    );
+    if (isProduction) {
+      console.error(`FATAL: Database "${dbName.rows[0].db}" matches production host pattern. Aborting.`);
+      await client.end();
+      process.exit(1);
     }
 
     // ── Test 2: Workspace creation and ownership ──
@@ -128,15 +129,20 @@ async function main() {
         }
 
         // ── Test 7: RLS enforcement — SELECT as unauthorized user returns no rows ──
+        const unauthorizedClient: Client = new Client({ connectionString: DB_URL });
+        await unauthorizedClient.connect();
         try {
-          const rlsResult = await client.query(
+          const rlsResult = await unauthorizedClient.query(
             `SELECT count(*) FROM public.conversations WHERE id = $1`,
             [conversationId]
           );
-          // RLS should prevent unauthorized access; count should be 0 or error
+          // RLS should prevent unauthorized access; count must be 0
           record('RLS enforcement — unauthorized SELECT blocked', rlsResult.rows[0].count === '0');
         } catch (e) {
-          record('RLS enforcement — unauthorized SELECT blocked', true, (e as Error).message); // error = RLS working
+          // RLS rejection error = intended behavior
+          record('RLS enforcement — unauthorized SELECT blocked', true, (e as Error).message);
+        } finally {
+          await unauthorizedClient.end();
         }
 
         // ── Test 8: Fail-closed — workspace-less conversation not recoverable ──
@@ -147,7 +153,7 @@ async function main() {
              RETURNING id`,
             [TEST_USER_ID]
           );
-          const wsLessId = wsLess.rows[0].id;
+          wsLessId = wsLess.rows[0].id;
           const recoverable = await client.query(
             `SELECT id FROM public.conversations
              WHERE id = $1 AND user_id = $2 AND workspace_id IS NOT NULL`,
@@ -180,13 +186,18 @@ async function main() {
     }
 
   } finally {
-    // ── Cleanup: remove test data ──
+    // ── Cleanup: remove every generated fixture ──
+    let cleanupFailed = false;
     try {
       if (conversationId) {
         await client.query(`DELETE FROM public.messages WHERE conversation_id = $1`, [
           conversationId,
         ]);
         await client.query(`DELETE FROM public.conversations WHERE id = $1`, [conversationId]);
+      }
+      if (wsLessId) {
+        await client.query(`DELETE FROM public.messages WHERE conversation_id = $1`, [wsLessId]);
+        await client.query(`DELETE FROM public.conversations WHERE id = $1`, [wsLessId]);
       }
       if (workspaceId) {
         await client.query(`DELETE FROM public.workspaces WHERE id = $1`, [workspaceId]);
@@ -199,11 +210,15 @@ async function main() {
         `DELETE FROM public.workspaces WHERE user_id = $1 AND name LIKE 'Qualification%'`,
         [TEST_USER_ID]
       );
-      console.log('Cleanup: test data removed from isolated test database');
+      console.log('Cleanup: all test data removed from isolated test database');
     } catch (e) {
-      console.error(`Cleanup warning: ${(e as Error).message}`);
+      cleanupFailed = true;
+      console.error(`Cleanup FAILED: ${(e as Error).message}`);
     }
     await client.end();
+    if (cleanupFailed) {
+      process.exit(1);
+    }
   }
 
   // ── Summary ──
