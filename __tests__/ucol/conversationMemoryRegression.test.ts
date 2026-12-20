@@ -55,32 +55,25 @@ describe('conversation memory capture: no duplicate user turn', () => {
     expect(meta.wmrt_unverified_turns).toBe(2); // A1 + A2
   });
 
-  test('regression: restoring the original duplicate append fails this test', () => {
-    // Simulate the ORIGINAL buggy code path:
-    //   taggedHistory.push(
-    //     { role: 'user', content: userQuery, ... },   // <-- duplicate!
-    //     tagLLMMessage(cleanedFullText, actualModelId),
-    //   );
-    const rawMessages = [
-      message('user', 'Hello'),
-      message('assistant', 'Hi there'),
-      message('user', 'Paris'), // current user query already in rawMessages
-    ];
+  test('conversationEngine.ts does not push duplicate user turn (mutation guard)', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const sourcePath = path.join(process.cwd(), 'lib/llm/conversationEngine.ts');
+    const source = fs.readFileSync(sourcePath, 'utf8');
 
-    const taggedHistory = tagMessagesForStorage(rawMessages, assistantModel);
+    // Locate the tagMessagesForStorage call in the production memory-capture path
+    const tagMessagesIndex = source.indexOf('tagMessagesForStorage(rawMessages');
+    expect(tagMessagesIndex).toBeGreaterThanOrEqual(0);
 
-    // Original buggy behavior: push the user query AGAIN
-    taggedHistory.push(
-      { role: 'user', content: 'Paris', trust_tier: 'UNVERIFIED', tagged_at: new Date().toISOString() },
-      tagLLMMessage("It's Paris.", assistantModel),
-    );
+    const afterTagMessages = source.substring(tagMessagesIndex);
 
-    // With the original bug, 'Paris' appears twice as a user turn
-    const userTurns = taggedHistory.filter((m) => m.role === 'user' && m.content === 'Paris');
-    expect(userTurns).toHaveLength(2); // this FAILS with the fix, PASSES with the bug
+    // Exactly one assistant response push after tagging history
+    const tagLLMPushCount = (afterTagMessages.match(/taggedHistory\.push\(tagLLMMessage/g) || []).length;
+    expect(tagLLMPushCount).toBe(1);
 
-    // With the fix applied (no duplicate push), this assertion would be 1 instead
-    // and the test would fail — proving the test catches the regression.
+    // Zero duplicate user turn pushes after tagging history
+    const userPushCount = (afterTagMessages.match(/taggedHistory\.push\(\s*\{\s*role:\s*'user'/g) || []).length;
+    expect(userPushCount).toBe(0);
   });
 
   test('historical messages preserved intact (no re-tagging as new turns)', () => {
