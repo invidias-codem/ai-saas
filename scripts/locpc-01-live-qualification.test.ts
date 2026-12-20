@@ -1,6 +1,7 @@
 // LOCPC-01 Live Qualification — Database Layer Verification
 // Runs against isolated PostgreSQL test database ONLY.
 // Rejects production target URLs. No credentials in logs. No destructive ops.
+// Uses genuinely distinct PostgreSQL roles (SET ROLE) for RLS identity testing.
 
 import { Client } from 'pg';
 
@@ -12,8 +13,11 @@ const PRODUCTION_HOST_PATTERNS = [
   'prod',
 ];
 
-const TEST_USER_ID = 'clerk_user_qualification_test_1';
-const UNAUTHORIZED_USER_ID = 'clerk_user_unauthorized';
+const OWNER_USER_ID = 'clerk_user_qualification_owner_1';
+const VISITOR_USER_ID = 'clerk_user_qualification_visitor_1';
+
+const OWNER_DB_ROLE = 'locpc_01_owner';
+const VISITOR_DB_ROLE = 'locpc_01_visitor';
 
 const DB_URL = process.env.LOCPC_01_TEST_DB_URL;
 
@@ -38,151 +42,213 @@ function record(name: string, passed: boolean, error?: string) {
   console.log(`${passed ? 'PASS' : 'FAIL'}: ${name}${error ? ` — ${error}` : ''}`);
 }
 
+function isRlsError(e: unknown): boolean {
+  const err = e as { code?: string };
+  return err.code === '42501'; // PostgreSQL insufficient_privilege / RLS violation
+}
+
+async function withVisitorRole<T>(client: Client, fn: () => Promise<T>): Promise<T> {
+  await client.query(`SET ROLE ${VISITOR_DB_ROLE}`);
+  try {
+    return await fn();
+  } finally {
+    await client.query(`RESET ROLE`).catch(() => {});
+  }
+}
+
 async function main() {
-  const client: Client = new Client({ connectionString: DB_URL });
-  await client.connect();
+  // Connect as owner (privileged role)
+  const ownerClient: Client = new Client({ connectionString: DB_URL });
+  await ownerClient.connect();
+
+  // Establish visitor role — genuinely distinct non-privileged authenticated identity
+  await ownerClient.query(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${VISITOR_DB_ROLE}') THEN
+        CREATE ROLE ${VISITOR_DB_ROLE} NOLOGIN;
+      END IF;
+    END $$;
+  `);
+  await ownerClient.query(`GRANT ${VISITOR_DB_ROLE} TO ${OWNER_DB_ROLE}`);
+  await ownerClient.query(`GRANT USAGE ON SCHEMA public TO ${VISITOR_DB_ROLE}`);
+  await ownerClient.query(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${VISITOR_DB_ROLE}`);
 
   let workspaceId: string | null = null;
   let conversationId: string | null = null;
   let wsLessId: string | null = null;
+  let qualificationFailed = false;
 
   try {
     // ── Test 1: Database is isolated (not production) ──
-    const dbName = await client.query(`SELECT current_database() AS db`);
+    const dbName = await ownerClient.query(`SELECT current_database() AS db`);
     const isProduction = PRODUCTION_HOST_PATTERNS.some(p =>
       dbName.rows[0].db.toLowerCase().includes(p)
     );
     if (isProduction) {
       console.error(`FATAL: Database "${dbName.rows[0].db}" matches production host pattern. Aborting.`);
-      await client.end();
-      process.exit(1);
+      qualificationFailed = true;
+      throw new Error('Production database target detected');
     }
+    record('Database isolation — not production target', true);
 
     // ── Test 2: Workspace creation and ownership ──
     try {
-      const ws = await client.query(
+      const ws = await ownerClient.query(
         `INSERT INTO public.workspaces (user_id, name, slug, kind, status, onboarding_state)
          VALUES ($1, $2, $3, 'personal', 'active', 'starter')
          RETURNING id, user_id, name, slug`,
-        [TEST_USER_ID, 'Qualification Test Workspace', 'qual-test-ws']
+        [OWNER_USER_ID, 'Qualification Test Workspace', 'qual-test-ws']
       );
       record('Workspace creation and ownership', true);
       workspaceId = ws.rows[0].id;
     } catch (e) {
       record('Workspace creation and ownership', false, (e as Error).message);
+      qualificationFailed = true;
     }
 
     if (workspaceId) {
       // ── Test 3: Conversation creation within workspace ──
       try {
-        const conv = await client.query(
+        const conv = await ownerClient.query(
           `INSERT INTO public.conversations (user_id, workspace_id, title, is_deleted, is_archived)
            VALUES ($1, $2, $3, FALSE, FALSE)
            RETURNING id, user_id, workspace_id, title`,
-          [TEST_USER_ID, workspaceId, 'Qualification Conversation']
+          [OWNER_USER_ID, workspaceId, 'Qualification Conversation']
         );
         record('Conversation creation within workspace', true);
         conversationId = conv.rows[0].id;
       } catch (e) {
         record('Conversation creation within workspace', false, (e as Error).message);
+        qualificationFailed = true;
       }
 
       if (conversationId) {
         // ── Test 4: Multi-turn conversation persistence ──
         try {
-          await client.query(
+          await ownerClient.query(
             `INSERT INTO public.messages (conversation_id, role, content)
              VALUES ($1, 'user', 'Hello Weaver'), ($1, 'bot', 'Hello! How can I help?'), ($1, 'user', 'What is 2+2?')`,
             [conversationId]
           );
-          const messages = await client.query(
+          const messages = await ownerClient.query(
             `SELECT role, content FROM public.messages WHERE conversation_id = $1 ORDER BY created_at ASC`,
             [conversationId]
           );
           record('Multi-turn conversation persistence', messages.rows.length === 3);
         } catch (e) {
           record('Multi-turn conversation persistence', false, (e as Error).message);
+          qualificationFailed = true;
         }
 
         // ── Test 5: Conversation reopening by owner ──
         try {
-          const reopened = await client.query(
+          const reopened = await ownerClient.query(
             `SELECT id, title, workspace_id FROM public.conversations
              WHERE id = $1 AND user_id = $2 AND is_deleted = FALSE AND is_archived = FALSE`,
-            [conversationId, TEST_USER_ID]
+            [conversationId, OWNER_USER_ID]
           );
           record('Conversation reopening by owner', reopened.rows.length === 1);
         } catch (e) {
           record('Conversation reopening by owner', false, (e as Error).message);
+          qualificationFailed = true;
         }
 
-        // ── Test 6: Workspace isolation — unauthorized user cannot see conversation ──
+        // ── Test 6: Workspace isolation — different authenticated user denied ──
         try {
-          const otherUser = await client.query(
-            `SELECT id FROM public.conversations
-             WHERE id = $1 AND user_id = $2`,
-            [conversationId, UNAUTHORIZED_USER_ID]
+          const visitorResult = await withVisitorRole(ownerClient, () =>
+            ownerClient.query(
+              `SELECT id FROM public.conversations WHERE id = $1 AND user_id = $2`,
+              [conversationId, VISITOR_USER_ID]
+            )
           );
-          record('Workspace isolation — unauthorized user rejected', otherUser.rows.length === 0);
+          record('Workspace isolation — different authenticated user denied', visitorResult.rows.length === 0);
         } catch (e) {
-          record('Workspace isolation — unauthorized user rejected', false, (e as Error).message);
+          record('Workspace isolation — different authenticated user denied', false, (e as Error).message);
+          qualificationFailed = true;
         }
 
-        // ── Test 7: RLS enforcement — SELECT as unauthorized user returns no rows ──
-        const unauthorizedClient: Client = new Client({ connectionString: DB_URL });
-        await unauthorizedClient.connect();
+        // ── Test 7: RLS enforcement — genuinely distinct role rejection ──
         try {
-          const rlsResult = await unauthorizedClient.query(
-            `SELECT count(*) FROM public.conversations WHERE id = $1`,
-            [conversationId]
+          const rlsResult = await withVisitorRole(ownerClient, () =>
+            ownerClient.query(
+              `SELECT count(*) FROM public.conversations WHERE id = $1`,
+              [conversationId]
+            )
           );
-          // RLS should prevent unauthorized access; count must be 0
+          // RLS should block: count must be 0
           record('RLS enforcement — unauthorized SELECT blocked', rlsResult.rows[0].count === '0');
         } catch (e) {
-          // RLS rejection error = intended behavior
-          record('RLS enforcement — unauthorized SELECT blocked', true, (e as Error).message);
-        } finally {
-          await unauthorizedClient.end();
+          // Only RLS violation errors (code 42501) count as successful authorization denial
+          if (isRlsError(e)) {
+            record('RLS enforcement — unauthorized SELECT blocked', true, (e as Error).message);
+          } else {
+            // Unexpected database error = qualification failure
+            record('RLS enforcement — unauthorized SELECT blocked', false, `Unexpected error: ${(e as Error).message}`);
+            qualificationFailed = true;
+          }
         }
 
-        // ── Test 8: Fail-closed — workspace-less conversation not recoverable ──
+        // ── Test 8: RLS-disabled mutation — authorization test fails ──
+        // With RLS disabled, visitor can see the row — proves the test detects missing RLS
         try {
-          const wsLess = await client.query(
+          await ownerClient.query(`ALTER TABLE public.conversations DISABLE ROW LEVEL SECURITY`);
+          const rlsDisabledResult = await withVisitorRole(ownerClient, () =>
+            ownerClient.query(
+              `SELECT count(*) FROM public.conversations WHERE id = $1`,
+              [conversationId]
+            )
+          );
+          await ownerClient.query(`ALTER TABLE public.conversations ENABLE ROW LEVEL SECURITY`);
+          // Authorization test correctly fails when RLS is off
+          record('RLS-disabled mutation — authorization test fails', rlsDisabledResult.rows[0].count !== '0');
+        } catch (e) {
+          await ownerClient.query(`ALTER TABLE public.conversations ENABLE ROW LEVEL SECURITY`).catch(() => {});
+          record('RLS-disabled mutation — authorization test fails', false, (e as Error).message);
+          qualificationFailed = true;
+        }
+
+        // ── Test 9: Fail-closed — workspace-less conversation not recoverable ──
+        try {
+          const wsLess = await ownerClient.query(
             `INSERT INTO public.conversations (user_id, title, workspace_id, is_deleted, is_archived)
              VALUES ($1, 'Workspace-less conversation', NULL, FALSE, FALSE)
              RETURNING id`,
-            [TEST_USER_ID]
+            [OWNER_USER_ID]
           );
           wsLessId = wsLess.rows[0].id;
-          const recoverable = await client.query(
+          const recoverable = await ownerClient.query(
             `SELECT id FROM public.conversations
              WHERE id = $1 AND user_id = $2 AND workspace_id IS NOT NULL`,
-            [wsLessId, TEST_USER_ID]
+            [wsLessId, OWNER_USER_ID]
           );
           record('Fail-closed: workspace-less conversation not recoverable', recoverable.rows.length === 0);
         } catch (e) {
           record('Fail-closed: workspace-less conversation not recoverable', false, (e as Error).message);
+          qualificationFailed = true;
         }
       }
     }
 
-    // ── Test 9: Subscriptions table exists (entitlement schema) ──
+    // ── Test 10: Subscriptions table exists (entitlement schema) ──
     try {
-      await client.query(
+      await ownerClient.query(
         `SELECT tier, stripe_status FROM public.subscriptions WHERE clerk_user_id = $1 LIMIT 1`,
-        [TEST_USER_ID]
+        [OWNER_USER_ID]
       );
       record('Subscriptions table accessible', true);
     } catch (e) {
       record('Subscriptions table accessible', false, (e as Error).message);
+      qualificationFailed = true;
     }
 
-    // ── Test 10: Migrations applied — schema version table exists ──
+    // ── Test 11: Migrations applied ──
     try {
-      await client.query(`SELECT 1 FROM public.schema_migrations LIMIT 1`);
+      await ownerClient.query(`SELECT 1 FROM public.schema_migrations LIMIT 1`);
       record('Migrations applied — schema_migrations table exists', true);
     } catch (e) {
       record('Migrations applied — schema_migrations table exists', false, (e as Error).message);
+      qualificationFailed = true;
     }
 
   } finally {
@@ -190,32 +256,33 @@ async function main() {
     let cleanupFailed = false;
     try {
       if (conversationId) {
-        await client.query(`DELETE FROM public.messages WHERE conversation_id = $1`, [
+        await ownerClient.query(`DELETE FROM public.messages WHERE conversation_id = $1`, [
           conversationId,
         ]);
-        await client.query(`DELETE FROM public.conversations WHERE id = $1`, [conversationId]);
+        await ownerClient.query(`DELETE FROM public.conversations WHERE id = $1`, [conversationId]);
       }
       if (wsLessId) {
-        await client.query(`DELETE FROM public.messages WHERE conversation_id = $1`, [wsLessId]);
-        await client.query(`DELETE FROM public.conversations WHERE id = $1`, [wsLessId]);
+        await ownerClient.query(`DELETE FROM public.messages WHERE conversation_id = $1`, [wsLessId]);
+        await ownerClient.query(`DELETE FROM public.conversations WHERE id = $1`, [wsLessId]);
       }
       if (workspaceId) {
-        await client.query(`DELETE FROM public.workspaces WHERE id = $1`, [workspaceId]);
+        await ownerClient.query(`DELETE FROM public.workspaces WHERE id = $1`, [workspaceId]);
       }
-      await client.query(
+      await ownerClient.query(
         `DELETE FROM public.conversations WHERE user_id = $1 AND title LIKE 'Qualification%'`,
-        [TEST_USER_ID]
+        [OWNER_USER_ID]
       );
-      await client.query(
+      await ownerClient.query(
         `DELETE FROM public.workspaces WHERE user_id = $1 AND name LIKE 'Qualification%'`,
-        [TEST_USER_ID]
+        [OWNER_USER_ID]
       );
+      await ownerClient.query(`DROP ROLE IF EXISTS ${VISITOR_DB_ROLE}`);
       console.log('Cleanup: all test data removed from isolated test database');
     } catch (e) {
       cleanupFailed = true;
       console.error(`Cleanup FAILED: ${(e as Error).message}`);
     }
-    await client.end();
+    await ownerClient.end();
     if (cleanupFailed) {
       process.exit(1);
     }
@@ -225,12 +292,12 @@ async function main() {
   const passed = results.filter(r => r.passed).length;
   const failed = results.filter(r => !r.passed).length;
   console.log(`\n=== Live Qualification Results: ${passed} passed, ${failed} failed ===`);
-  if (failed > 0) {
+  if (failed > 0 || qualificationFailed) {
     process.exit(1);
   }
 }
 
 main().catch((err) => {
-  console.error('Fatal:', err.message);
+  console.error('Fatal:', (err as Error).message);
   process.exit(1);
 });

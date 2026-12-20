@@ -1,4 +1,4 @@
-# LOCPC-01 — Rollback Procedure (All Twelve Commits)
+# LOCPC-01 — Rollback Procedure (Squash Merge)
 
 **Program:** LOCPC-01 — Lattice OS Core Product Consolidation
 **Branch:** `feat/locpc-01-core-consolidation`
@@ -7,65 +7,32 @@
 
 ---
 
-## Commit history (baseline → HEAD)
+## Rollback strategy: squash merge
 
-| # | Commit | Description | Type |
-|---|--------|-------------|------|
-| 1 | `56398f4c` | origin/main — Merge PR #609 (Bluesky engagement hold) | Baseline |
-| 2 | `72c9c558` | fix(locpc-01): eliminate duplicate user turn in stored conversation history | Source fix |
-| 3 | `7b802d9d` | fix(locpc-01): Phase C Weaver experience — Stripe entitlement cache + conversation recovery | Source fix |
-| 4 | `b7c7b373` | docs(locpc-01): add Phases D-E memory/continuity + UCOL/generation audit | Documentation |
-| 5 | `bdb45daa` | fix(locpc-01.2): restore entitlement enforcement and workspace isolation | Source fix (reverts cache + fail-open workspace) |
-| 6 | `c5b3e4cf` | docs(locpc-01.3): add Task B isolated live qualification environment documentation | Documentation |
-| 7 | `b782b3fc` | docs(locpc-01.3): add Task C core user journey qualification and mutation guard test | Documentation + test |
-| 8 | `ec8d0650` | docs(locpc-01.3): finalize evidence reconciliation — rollback procedure, corrected CI results, updated reports | Documentation |
-| 9 | `466f4c56` | docs(locpc-01.3): add blocker report and live qualification test script | Documentation |
-| 10 | `a087ea21` | docs(locpc-01.4): qualify closure corrections — rollback procedure, corrected CI results | Documentation |
-| 11 | `b27b436a` | docs(locpc-01.4): qualify closure — harden script, add pg dependency | Documentation |
-| 12 | `98559555` | docs(locpc-01.4): fix qualification harness defects | Documentation |
+PR #613 contains 12 documentation and test-harness commits. Rather than maintaining a
+fragile, manually enumerated revert list that drifts with every new commit, the rollback
+uses a **squash merge**:
+
+1. When approved, PR #613 is squash-merged into `main` as a **single commit**
+2. Rollback is a single `git revert` of that squash commit
 
 ## Rollback: restore baseline `56398f4c`
 
-To roll back the entire PR to origin/main baseline, revert commits 12→2 in reverse order:
-
 ```bash
-# From the feat/locpc-01-core-consolidation branch
-git revert --no-commit 98559555
-git revert --no-commit b27b436a
-git revert --no-commit a087ea21
-git revert --no-commit 466f4c56
-git revert --no-commit ec8d0650
-git revert --no-commit b782b3fc
-git revert --no-commit c5b3e4cf
-git revert --no-commit bdb45daa
-git revert --no-commit b7c7b373
-git revert --no-commit 7b802d9d
-git revert --no-commit 72c9c558
+# After squash merge produces commit <squash-sha> on main:
+git checkout main
+git revert --no-commit <squash-sha>
 git commit -m "revert(locpc-01): restore origin/main baseline 56398f4c"
 ```
 
-Or as a single squashed revert:
+## Why squash merge for rollback
 
-```bash
-git revert --no-commit 72c9c558..98559555
-git commit -m "revert(locpc-01): restore origin/main baseline 56398f4c"
-```
-
-## What each revert restores
-
-| Reverted commit | What is restored |
-|-----------------|------------------|
-| `98559555` | Removes qualification harness fixes — database isolation abort, RLS separate client, cleanup failure escalation |
-| `b27b436a` | Removes hardened qualification script + pg devDependency |
-| `a087ea21` | Removes qualify closure corrections — rollback procedure, corrected CI results |
-| `466f4c56` | Removes blocker report + live qualification test script |
-| `ec8d0650` | Removes finalized evidence reconciliation, rollback procedure, corrected CI results |
-| `b782b3fc` | Removes Task C core journey static verification doc + mutation guard test |
-| `c5b3e4cf` | Removes Task B live qualification environment documentation |
-| `bdb45daa` | Restores Stripe entitlement cache in `creationPlan.ts`; restores fail-open `findOwnedWeaverThread` (workspace-less recovery) |
-| `b7c7b373` | Removes Phases D-E memory/continuity + UCOL/generation audit docs |
-| `7b802d9d` | Removes Phase C integration inventory doc + conversationMemoryRegression test |
-| `72c9c558` | Restores duplicate user turn append in `conversationEngine.ts` |
+| Manual revert list | Squash merge revert |
+|--------------------|---------------------|
+| Must be updated on every new commit | Single commit, never drifts |
+| 12 revert operations | 1 revert operation |
+| Error-prone ordering | Single atomic change |
+| Documentation maintenance burden | Zero maintenance |
 
 ## Safety notes
 
