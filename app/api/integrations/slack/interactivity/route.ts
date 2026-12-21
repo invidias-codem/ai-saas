@@ -325,9 +325,15 @@ async function handleBlockActions(
       userId: user?.id,
     });
 
-    if (action_id === 'bluesky_approve' || action_id === 'bluesky_reject') {
+    // Legacy discovery drafts have no invitation from the author. Never publish them.
+    if (action_id === 'bluesky_approve') {
+      console.warn('[Bluesky] Approval paused. No reply sent.');
+      continue;
+    }
+
+    if (action_id === 'bluesky_reject') {
       const { handleBlueskyApproval } = await import('@/lib/bluesky/slack-approval');
-      await handleBlueskyApproval(action_id === 'bluesky_approve', value, {
+      await handleBlueskyApproval(false, value, {
         channel: channel?.id,
         messageTs: message?.ts,
         userId: user?.id,
@@ -337,7 +343,7 @@ async function handleBlockActions(
       // Telemetry: bluesky draft action
       const { logEvent } = await import('@/lib/telemetry');
       logEvent({
-        eventType: action_id === 'bluesky_approve' ? 'bluesky_draft_approved' : 'bluesky_draft_rejected',
+        eventType: 'bluesky_draft_rejected',
         userId: user?.id,
         metadata: { queueItemId: value },
       });
