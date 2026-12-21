@@ -22,6 +22,14 @@ export const NIM_MODEL_DEEPSEEK_V4_PRO = NIM_MODEL_NEMOTRON_ULTRA;
 // One shared code/agentic default; do not route to end-of-life Kimi K3.
 export const NIM_MODEL_CODE = NIM_MODEL_NEMOTRON_ULTRA;
 
+/**
+ * Nemotron 3.5 Lightning — configurable qualification candidate only.
+ * NOT activated in production. Requires confirmed access, entitlement,
+ * and owner approval before routing any traffic to it.
+ * https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b/build
+ */
+export const NIM_MODEL_NEMOTRON_35_LIGHTNING = "nvidia/nemotron-3.5-lightning-30b-a3b";
+
 export interface NvidiaNimCallOptions extends CompletionOptions {
   /** Emit reasoning_content / thinking trace into the stream (default: false). */
   includeReasoning?: boolean;
