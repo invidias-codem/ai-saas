@@ -66,6 +66,7 @@ describe('chat route deadline wiring', () => {
     });
     const response = await POST(request());
     expect(response.status).toBe(503);
+    expect((await response.json()).error).toBe('AI provider unavailable');
     expect(runRuntimeBridge).toHaveBeenCalledTimes(1);
     expect(trackFreeInteraction).not.toHaveBeenCalled();
     expect(jest.getTimerCount()).toBe(0);
