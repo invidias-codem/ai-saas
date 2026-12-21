@@ -43,6 +43,9 @@ jobs:
         run: python -m pip install --require-hashes -r scripts/lattice-cli/requirements-build.lock
       - name: Unit and security regressions
         run: python -m unittest discover -s scripts/lattice-cli/tests -v
+      - name: Verify synthetic credentials with native Keychain or Docker Compose
+        if: matrix.target == 'linux-amd64' || runner.os == 'macOS'
+        run: python scripts/lattice-cli/smoke_credentials.py
       - name: Build native executable
         run: python scripts/lattice-cli/build.py --pyinstaller
         env:

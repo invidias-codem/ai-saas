@@ -13,10 +13,9 @@ Handles the full deployment lifecycle for a Lattice OS Docker appliance:
 Supports both standard and air-gapped deployment modes.
 """
 
-import json
+import re
 import os
 import secrets
-import sys
 
 from .config import (
     LATTICE_HOME,
@@ -28,21 +27,24 @@ from .config import (
     ts,
 )
 from . import docker_ops
+from . import keychain
 
 
 def _bootstrap_env(instance_name: str, config: dict, license_tier: str) -> str:
     """Generate a .env file for the deployment.
 
-    Creates a fresh PREFLIGHT_SECRET and wires up Supabase, Clerk,
-    and other required environment variables. Missing values are
-    left empty with a comment — the user fills them in before
-    deploy proceeds.
-    """
-    env_path = LATTICE_HOME / "deployments" / f"{instance_name}.env"
+    Wires up Supabase, Clerk, and other required environment variables.
+    Missing values are left empty with a comment — the user fills them
+    in before deploy proceeds.
 
-    # Generate random secrets
-    preflight_secret = secrets.token_urlsafe(32)
-    cron_secret = secrets.token_urlsafe(32)
+    The instance name identifies the two Keychain items. No credential
+    values or caller-selectable account references go into deployment state.
+    """
+    _validate_instance(instance_name)
+    ensure_home()
+    if (LATTICE_HOME / "deployments" / f"{instance_name}.json").exists():
+        raise FileExistsError("Existing deployment state found. Recover its credentials before starting.")
+    env_path = LATTICE_HOME / "deployments" / f"{instance_name}.env"
 
     image = config.get("image", "lattice-os")
     tag = config.get("tag", "latest")
@@ -56,8 +58,11 @@ def _bootstrap_env(instance_name: str, config: dict, license_tier: str) -> str:
         f"# ─── Core ───────────────────────────────────────────────────",
         f"DEPLOYMENT_MODE=A",
         f"LATTICE_IMAGE={image}:{tag}",
-        f"PREFLIGHT_SECRET={preflight_secret}",
-        f"CRON_SECRET={cron_secret}",
+        f"# PREFLIGHT_SECRET — held in the OS keychain, not in this file.",
+        f"#   Resolved by instance name at deploy.",
+        f"",
+        f"# CRON_SECRET — same handling as PREFLIGHT_SECRET.",
+        f"",
         f"LICENSE_TIER={license_tier}",
         f"LATTICE_INSTANCE_ID={instance_name}",
         "",
@@ -86,12 +91,54 @@ def _bootstrap_env(instance_name: str, config: dict, license_tier: str) -> str:
         "",
     ]
 
-    env_path.write_text("\n".join(lines) + "\n")
+    # Reserve a new template exclusively. A failed init must never overwrite a
+    # previous deployment or delete a pre-existing Keychain item.
+    fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    created = []
     try:
-        os.chmod(env_path, 0o600)
-    except OSError:
-        pass
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            for kind in ("preflight", "cron"):
+                account = _secret_account(kind, instance_name)
+                keychain.store_secret(account, secrets.token_urlsafe(32))
+                created.append(account)
+            f.write("\n".join(lines) + "\n")
+    except BaseException:
+        env_path.unlink(missing_ok=True)
+        for account in reversed(created):
+            keychain.delete_secret(account)
+        raise
     return str(env_path)
+
+
+def _validate_instance(name: str) -> None:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
+        raise ValueError("Use a lowercase Compose project name for the instance")
+
+
+def _secret_account(kind: str, instance_name: str) -> str:
+    return f"lattice:{kind}:{instance_name}"
+
+
+def runtime_credentials(instance_name: str) -> dict[str, str]:
+    """Resolve the existing pair. Only explicit initialization creates keys."""
+    _validate_instance(instance_name)
+    values = {}
+    for kind in ("preflight", "cron"):
+        value = keychain.get_secret(_secret_account(kind, instance_name))
+        if not value:
+            raise OSError(f"Missing {kind} credential. Restore it in Keychain before deploying.")
+        values[f"{kind.upper()}_SECRET"] = value
+    return values
+
+
+def read_instance_env(env_path) -> str:
+    with open(env_path, encoding="utf-8") as f:
+        lines = f.read()
+
+    if re.search(r"(?m)^\s*(?:export\s+)?(?:PREFLIGHT_SECRET|CRON_SECRET)\s*=", lines):
+        raise ValueError("Migrate legacy runtime credentials to Keychain before deploying")
+
+    return lines
 
 
 def _validate_env(env_path: str) -> list[str]:
@@ -107,8 +154,7 @@ def _validate_env(env_path: str) -> list[str]:
     # At least one AI provider
     ai_providers = ["GOOGLE_API_KEY", "OPENAI_API_KEY"]
 
-    with open(env_path) as f:
-        lines = f.read()
+    lines = read_instance_env(env_path)
 
     for key in required:
         for line in lines.splitlines():
@@ -148,8 +194,9 @@ def cmd_init(args):
 
     env_path = _bootstrap_env(instance_name, config, license_tier)
     print(f"\n  ✓ Environment file created: {env_path}")
+    print("\n  Generated runtime credentials are stored in macOS Keychain.")
     print(f"\n  Next steps:")
-    print(f"    1. Edit {env_path} and fill in your credentials")
+    print(f"    1. Edit {env_path} and fill in your Supabase / Clerk / AI credentials")
     print(f"    2. Run: lattice deploy start --name {instance_name}")
     return 0
 
@@ -158,6 +205,7 @@ def cmd_start(args):
     """Start a Lattice OS deployment."""
     config = load_config()
     instance_name = args.name or "default"
+    _validate_instance(instance_name)
     compose_file = args.compose or config.get("compose_file", "docker-compose.yml")
     skip_preflight = args.skip_preflight
 
@@ -221,6 +269,8 @@ def cmd_start(args):
     else:
         print(f"  ⚠ No active license — running in community mode")
 
+    compose_env = runtime_credentials(instance_name)
+
     # Step 5: Pull image
     image = config.get("image", "lattice-os")
     tag = config.get("tag", "latest")
@@ -237,7 +287,8 @@ def cmd_start(args):
         print(f"    Use --compose to specify the path, or run from the project root.")
         return 1
 
-    if not docker_ops.compose_up(compose_file, str(env_path), instance_name):
+    if not docker_ops.compose_up(compose_file, str(env_path), instance_name,
+                               env=compose_env):
         print(f"  ✗ Failed to start services.")
         return 1
 
@@ -319,7 +370,7 @@ def cmd_logs(args):
 def get_subcommands():
     return {
         "init": {
-            "help": "Initialize a new deployment (generate .env with secrets)",
+            "help": "Initialize a deployment with macOS Keychain",
             "handler": cmd_init,
             "args": [
                 (("--name", "-n"), {"default": "default", "help": "Instance name"}),

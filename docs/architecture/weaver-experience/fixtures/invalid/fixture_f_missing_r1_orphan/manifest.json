@@ -1,0 +1,816 @@
+{
+  "work_package_id": "WP-IR6_7",
+  "manifest_version": "1.0",
+  "source_of_record": {
+    "component_map": "docs/architecture/weaver-experience/COMPONENT_BACKEND_MAP.md (B2, re-attested @ dcbf122f)",
+    "api_contracts": "docs/architecture/weaver-experience/API_CONTRACTS.md (B3, proposed, not implemented)",
+    "authority_matrix": "docs/architecture/weaver-experience/AUTHORITY_MATRIX.md (B4, gates G1-G7)",
+    "baseline_sha": "dcbf122f18292775c343064d1ac90d4dcee014db",
+    "report": "docs/architecture/weaver-experience/B_RECONCILE_REPORT.md"
+  },
+  "submission_status": "checkout HEAD abc4b2d768c4acb70381876f28edb2ef9c907d25 (parent commit of this revision); PR #582 head advances with this revision; final candidate SHA captured by the commit that lands this section \u2014 not embedded self-referentially.",
+  "note": "link_classification = MAPPED only when every forward chain link (UI component -> API contract -> backend service -> authority gate -> persistent state -> acceptance test) exists per the source of record AND the component's api_contract resolves to a canonical contract ID (R1-R17) either directly or as a documented sub-surface. COMPOSED = route behavior composed over an existing canonical contract without a dedicated route row (e.g. /pulse -> R3). CLIENT_ONLY = no API contract, client-side surface only. UNMAPPED = no authoritative server state; no backend state invented. SUPERSEDED = path outside the canonical registry or outside registered sub-surfaces; must never be classified MAPPED. api_contract reflects B2's Proposed API column; canonical_contract is the resolved R1-R17 identifier (null for UNMAPPED/SUPERSEDED).",
+  "components": [
+    {
+      "cid": "GP-01",
+      "component": "Pulse expression",
+      "api_contract": "POST /api/weaver/v1/pulse",
+      "canonical_contract": "R3",
+      "backend_service": "app/api/memory/events/route.ts + memory_bank",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "memory_bank / wm_events",
+      "acceptance_test": "pulse stored + retrievable",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "GP-02",
+      "component": "Discover mode",
+      "api_contract": "UNMAPPED",
+      "canonical_contract": null,
+      "backend_service": "UNMAPPED",
+      "authority_gates": [
+        "G3",
+        "G1"
+      ],
+      "persistent_state": "UNMAPPED",
+      "acceptance_test": "feed returns >= 1 item",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "GP-03",
+      "component": "Explore",
+      "api_contract": "UNMAPPED",
+      "canonical_contract": null,
+      "backend_service": "components/explore/explore-config.tsx (client config; no authoritative server backend)",
+      "authority_gates": [
+        "G3"
+      ],
+      "persistent_state": "UNMAPPED",
+      "acceptance_test": "gallery renders",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "GP-04",
+      "component": "Sense",
+      "api_contract": "GET /api/weaver/v1/sense",
+      "canonical_contract": "R5",
+      "backend_service": "lib/relay/gateway.ts (relay_observations)",
+      "authority_gates": [
+        "G2",
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "relay_observations",
+      "acceptance_test": "observations returned",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "GP-05",
+      "component": "Play",
+      "api_contract": "UNMAPPED",
+      "canonical_contract": null,
+      "backend_service": "UNMAPPED",
+      "authority_gates": [
+        "G3",
+        "G6"
+      ],
+      "persistent_state": "UNMAPPED",
+      "acceptance_test": "session creatable",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "GP-06",
+      "component": "Reframe",
+      "api_contract": "POST /api/weaver/v1/reframe",
+      "canonical_contract": "R3",
+      "backend_service": "app/api/memory/extend/route.ts",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "memory_bank",
+      "acceptance_test": "reframe stored",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "GP-07",
+      "component": "Gesture interactions",
+      "api_contract": "none (client-only, no API)",
+      "canonical_contract": null,
+      "backend_service": "none (client-only)",
+      "authority_gates": [
+        "G3"
+      ],
+      "persistent_state": "UNMAPPED",
+      "acceptance_test": "gestures respond",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "GP-08",
+      "component": "Premium chat entry",
+      "api_contract": "GET /api/weaver/v1/plan/check",
+      "canonical_contract": "R15",
+      "backend_service": "app/api/plan/check/route.ts",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "supporter_credits / plan",
+      "acceptance_test": "paywall enforces",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "GP-09",
+      "component": "Development state",
+      "api_contract": "UNMAPPED",
+      "canonical_contract": null,
+      "backend_service": "UNMAPPED",
+      "authority_gates": [
+        "G3"
+      ],
+      "persistent_state": "UNMAPPED",
+      "acceptance_test": "milestones listed",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "GP-10",
+      "component": "Evolution state",
+      "api_contract": "UNMAPPED",
+      "canonical_contract": null,
+      "backend_service": "UNMAPPED",
+      "authority_gates": [
+        "G3"
+      ],
+      "persistent_state": "UNMAPPED",
+      "acceptance_test": "events listed",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "WE-01",
+      "component": "Pulse-to-perception transition",
+      "api_contract": "UNMAPPED",
+      "canonical_contract": null,
+      "backend_service": "UNMAPPED",
+      "authority_gates": [
+        "G3",
+        "G4"
+      ],
+      "persistent_state": "UNMAPPED",
+      "acceptance_test": "perception created",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "WE-02",
+      "component": "Signal status",
+      "api_contract": "GET /api/weaver/v1/signal/status",
+      "canonical_contract": "R5",
+      "backend_service": "lib/relay/gateway.ts (relay_observations)",
+      "authority_gates": [
+        "G2",
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "relay_observations",
+      "acceptance_test": "status returned",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "WE-03",
+      "component": "Sensor capability status",
+      "api_contract": "GET /api/weaver/v1/sensors/capabilities",
+      "canonical_contract": "R2",
+      "backend_service": "lib/agents/core/capabilityManifest.ts",
+      "authority_gates": [
+        "G1",
+        "G3"
+      ],
+      "persistent_state": "ucol_tool_registry",
+      "acceptance_test": "capabilities listed",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "WE-04",
+      "component": "Journal",
+      "api_contract": "GET/POST /api/weaver/v1/journal",
+      "canonical_contract": "R6",
+      "backend_service": "app/api/memory/episodic/route.ts",
+      "authority_gates": [
+        "G3",
+        "G4"
+      ],
+      "persistent_state": "memory_bank",
+      "acceptance_test": "entry persisted",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "WE-05",
+      "component": "Environmental pulse",
+      "api_contract": "GET /api/weaver/v1/pulse/environmental",
+      "canonical_contract": "R5",
+      "backend_service": "lib/relay/gateway.ts",
+      "authority_gates": [
+        "G2",
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "relay_observations",
+      "acceptance_test": "pulse returned",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "WE-06",
+      "component": "Nearby devices",
+      "api_contract": "GET /api/weaver/v1/devices/nearby",
+      "canonical_contract": null,
+      "backend_service": "lib/deviceSync.ts (in-memory, NOT authoritative \u2014 G2)",
+      "authority_gates": [
+        "G2",
+        "G3",
+        "G4"
+      ],
+      "persistent_state": "UNMAPPED (deviceSync not authoritative \u2014 G2)",
+      "acceptance_test": "device list returned",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "WE-07",
+      "component": "Personal memory",
+      "api_contract": "GET /api/weaver/v1/memory",
+      "canonical_contract": "R6",
+      "backend_service": "lib/memory/graphStore.ts; app/api/memory/list/",
+      "authority_gates": [
+        "G3",
+        "G4"
+      ],
+      "persistent_state": "memory_bank, graph_nodes/edges",
+      "acceptance_test": "graph queryable",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "WE-08",
+      "component": "Conversation",
+      "api_contract": "POST /api/weaver/v1/conversation",
+      "canonical_contract": "R8",
+      "backend_service": "app/api/conversations/route.ts + lib/llm/conversationEngine.ts",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "conversation messages",
+      "acceptance_test": "message sent + received",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "WE-09",
+      "component": "Vision development",
+      "api_contract": "UNMAPPED",
+      "canonical_contract": null,
+      "backend_service": "UNMAPPED",
+      "authority_gates": [
+        "G1",
+        "G3"
+      ],
+      "persistent_state": "UNMAPPED",
+      "acceptance_test": "milestone visible",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "WE-10",
+      "component": "Voice development",
+      "api_contract": "UNMAPPED",
+      "canonical_contract": null,
+      "backend_service": "UNMAPPED",
+      "authority_gates": [
+        "G1",
+        "G3"
+      ],
+      "persistent_state": "UNMAPPED",
+      "acceptance_test": "milestone visible",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "WE-11",
+      "component": "Verified capability milestones",
+      "api_contract": "GET /api/weaver/v1/capabilities/verified",
+      "canonical_contract": "R2",
+      "backend_service": "capabilityManifest.ts (connected_verified)",
+      "authority_gates": [
+        "G1",
+        "G3"
+      ],
+      "persistent_state": "capability manifest + credentials",
+      "acceptance_test": "milestones listed",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "AP-01",
+      "component": "Authorized tool catalog",
+      "api_contract": "GET /api/weaver/v1/tools/authorized",
+      "canonical_contract": "R11",
+      "backend_service": "lib/agents/core/agenticToolSet.ts",
+      "authority_gates": [
+        "G1",
+        "G3",
+        "G5"
+      ],
+      "persistent_state": "ucol_tool_registry",
+      "acceptance_test": "catalog matches manifest",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "AP-02",
+      "component": "Code tools",
+      "api_contract": "POST /api/weaver/v1/tools/code",
+      "canonical_contract": "R11",
+      "backend_service": "app/api/code-builder/{build,stream}/",
+      "authority_gates": [
+        "G1",
+        "G3",
+        "G4",
+        "G5",
+        "G6"
+      ],
+      "persistent_state": "execution artifacts",
+      "acceptance_test": "code executes",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "AP-03",
+      "component": "Data tools",
+      "api_contract": "POST /api/weaver/v1/tools/data",
+      "canonical_contract": "R11",
+      "backend_service": "lib/ucol/toolRegistry.ts",
+      "authority_gates": [
+        "G1",
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "query results",
+      "acceptance_test": "query returns",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "AP-04",
+      "component": "Web research",
+      "api_contract": "POST /api/weaver/v1/research/web",
+      "canonical_contract": null,
+      "backend_service": "capabilityManifest.ts (background_web_research)",
+      "authority_gates": [
+        "G1",
+        "G3",
+        "G5"
+      ],
+      "persistent_state": "research output",
+      "acceptance_test": "research completes",
+      "link_classification": "SUPERSEDED"
+    },
+    {
+      "cid": "AP-05",
+      "component": "File access",
+      "api_contract": "GET /api/weaver/v1/files",
+      "canonical_contract": null,
+      "backend_service": "app/api/files/preview/route.ts; harness read_file",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "workspace files",
+      "acceptance_test": "file listed",
+      "link_classification": "SUPERSEDED"
+    },
+    {
+      "cid": "AP-06",
+      "component": "Artifact creation",
+      "api_contract": "POST /api/weaver/v1/artifacts",
+      "canonical_contract": null,
+      "backend_service": "app/api/conversations/[id]/runs/route.ts",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "artifact store",
+      "acceptance_test": "artifact created",
+      "link_classification": "SUPERSEDED"
+    },
+    {
+      "cid": "AP-07",
+      "component": "Compute status",
+      "api_contract": "GET /api/weaver/v1/compute/status",
+      "canonical_contract": "R12",
+      "backend_service": "lib/intelligence/execution/accountCompute/*; app/api/account/compute/",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5",
+        "G6"
+      ],
+      "persistent_state": "account_compute VMs",
+      "acceptance_test": "status accurate",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "AP-08",
+      "component": "Runtime allocation",
+      "api_contract": "POST /api/weaver/v1/runtime/allocate",
+      "canonical_contract": "R12",
+      "backend_service": "lib/intelligence/execution/reservation.ts",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5",
+        "G6"
+      ],
+      "persistent_state": "reservation RPCs",
+      "acceptance_test": "allocation confirmed",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "AP-09",
+      "component": "Workflows",
+      "api_contract": "POST /api/weaver/v1/workflows",
+      "canonical_contract": null,
+      "backend_service": "lib/ucol/runtime/durableEngine.ts -> ucol_workflows",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5",
+        "G6"
+      ],
+      "persistent_state": "UNMAPPED (ucol_workflows DDL not applied \u2014 G4)",
+      "acceptance_test": "workflow runs",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "AP-10",
+      "component": "Tasks",
+      "api_contract": "R13 /tasks",
+      "canonical_contract": "R13",
+      "backend_service": "UNMAPPED (no Weaver task store)",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "UNMAPPED",
+      "acceptance_test": "task CRUD via adapter over existing agent_tasks",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "AP-11",
+      "component": "Memory",
+      "api_contract": "GET /api/weaver/v1/memory/workspace",
+      "canonical_contract": "R6",
+      "backend_service": "lib/memory/*",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "memory_bank + graph",
+      "acceptance_test": "memory queryable",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "AP-12",
+      "component": "Devices",
+      "api_contract": "GET /api/weaver/v1/devices",
+      "canonical_contract": null,
+      "backend_service": "lib/deviceSync.ts (in-memory \u2014 G2); app/api/sync/devices/",
+      "authority_gates": [
+        "G2",
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "UNMAPPED (not authoritative \u2014 G2)",
+      "acceptance_test": "devices listed",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "AP-13",
+      "component": "Actions",
+      "api_contract": "POST /api/weaver/v1/actions",
+      "canonical_contract": "R17",
+      "canonical_contracts": [
+        "R5",
+        "R17"
+      ],
+      "backend_service": "lib/relay/gateway.ts; app/api/relay/{trigger,result}/",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "relay_commands",
+      "acceptance_test": "action executed",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "AP-14",
+      "component": "Conversation",
+      "api_contract": "POST /api/weaver/v1/conversation/pro",
+      "canonical_contract": "R8",
+      "backend_service": "app/api/conversations/route.ts; conversationEngine.ts",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "conversation messages",
+      "acceptance_test": "message sent",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "AP-15",
+      "component": "Plan and usage",
+      "api_contract": "GET /api/weaver/v1/plan/usage",
+      "canonical_contract": "R16",
+      "backend_service": "lib/credits.ts; app/api/plan/check/",
+      "authority_gates": [
+        "G3",
+        "G5"
+      ],
+      "persistent_state": "supporter_credits",
+      "acceptance_test": "usage accurate",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "AP-16",
+      "component": "Teams",
+      "api_contract": "GET/POST /api/weaver/v1/teams",
+      "canonical_contract": null,
+      "backend_service": "lib/security/workspaceAccess.ts; app/api/workspaces/",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "workspaces + organization_members",
+      "acceptance_test": "membership accurate",
+      "link_classification": "SUPERSEDED"
+    },
+    {
+      "cid": "AP-17",
+      "component": "Notifications",
+      "api_contract": "UNMAPPED",
+      "canonical_contract": null,
+      "backend_service": "UNMAPPED",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "UNMAPPED",
+      "acceptance_test": "notifications listed",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "AP-18",
+      "component": "Settings",
+      "api_contract": "GET/PUT /api/weaver/v1/settings",
+      "canonical_contract": null,
+      "backend_service": "app/api/settings/{claim,digest,keys,partner-keys}/",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "persistent_state": "user_settings table",
+      "acceptance_test": "settings persist",
+      "link_classification": "SUPERSEDED"
+    },
+    {
+      "cid": "LO-01",
+      "component": "World Model visualization",
+      "api_contract": "GET /api/weaver/v1/world-model",
+      "canonical_contract": "R10",
+      "backend_service": "lib/world-model/types.ts; DeltaEngine.ts",
+      "authority_gates": [
+        "G3",
+        "G4"
+      ],
+      "persistent_state": "wm_events + graph",
+      "acceptance_test": "graph renders",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "LO-02",
+      "component": "Delta Engine observations/corrections",
+      "api_contract": "GET /api/weaver/v1/delta",
+      "canonical_contract": "R10",
+      "backend_service": "lib/world-model/delta/DeltaEngine.ts",
+      "authority_gates": [
+        "G3",
+        "G4"
+      ],
+      "persistent_state": "wm_events (event-sourced)",
+      "acceptance_test": "deltas listed",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "LO-03",
+      "component": "Decision Plane",
+      "api_contract": "GET /api/weaver/v1/decision",
+      "canonical_contract": null,
+      "backend_service": "lib/intelligence/decision/contracts/index.ts; shadowRouter.ts",
+      "authority_gates": [
+        "G3",
+        "G4"
+      ],
+      "persistent_state": "DecisionEvent evidence",
+      "acceptance_test": "decision visible",
+      "link_classification": "SUPERSEDED"
+    },
+    {
+      "cid": "LO-04",
+      "component": "Memory inspection",
+      "api_contract": "GET /api/weaver/v1/memory/inspect",
+      "canonical_contract": "R6",
+      "backend_service": "components/memory/MemoryControlPanel.tsx; lib/memory/graphStore.ts",
+      "authority_gates": [
+        "G3",
+        "G4"
+      ],
+      "persistent_state": "memory_bank + graph_nodes",
+      "acceptance_test": "inspection returns",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "LO-05",
+      "component": "Device management",
+      "api_contract": "GET/PUT /api/weaver/v1/devices",
+      "canonical_contract": null,
+      "backend_service": "app/api/sync/devices/route.ts; lib/deviceSync.ts (G2)",
+      "authority_gates": [
+        "G2",
+        "G3",
+        "G4"
+      ],
+      "persistent_state": "UNMAPPED (not authoritative \u2014 G2)",
+      "acceptance_test": "devices manageable",
+      "link_classification": "UNMAPPED"
+    },
+    {
+      "cid": "LO-06",
+      "component": "Research and development",
+      "api_contract": "POST /api/weaver/v1/rd",
+      "canonical_contract": null,
+      "backend_service": "capabilityManifest.ts (background_web_research)",
+      "authority_gates": [
+        "G1",
+        "G3"
+      ],
+      "persistent_state": "research output",
+      "acceptance_test": "artifact produced",
+      "link_classification": "SUPERSEDED"
+    },
+    {
+      "cid": "LO-07",
+      "component": "Runtime management",
+      "api_contract": "POST /api/weaver/v1/runtime",
+      "canonical_contract": "R12",
+      "backend_service": "lib/intelligence/execution/* (env-gated OFF)",
+      "authority_gates": [
+        "G3",
+        "G4",
+        "G5",
+        "G6"
+      ],
+      "persistent_state": "account_compute VMs",
+      "acceptance_test": "lifecycle op succeeds",
+      "link_classification": "MAPPED"
+    },
+    {
+      "cid": "LO-08",
+      "component": "Workspace/org governance",
+      "api_contract": "GET/PUT /api/weaver/v1/governance",
+      "canonical_contract": null,
+      "backend_service": "lib/security/workspaceAccess.ts; app/api/workspaces/[workspaceId]/",
+      "authority_gates": [
+        "G3",
+        "G4"
+      ],
+      "persistent_state": "workspaces + org_members",
+      "acceptance_test": "governance accurate",
+      "link_classification": "SUPERSEDED"
+    }
+  ],
+  "reverse_mapping_by_contract": {
+    "R2": [
+      "WE-03",
+      "WE-11"
+    ],
+    "R3": [
+      "GP-01",
+      "GP-06"
+    ],
+    "R4": [],
+    "R5": [
+      "GP-04",
+      "WE-02",
+      "WE-05",
+      "AP-13"
+    ],
+    "R6": [
+      "WE-04",
+      "WE-07",
+      "AP-11",
+      "LO-04"
+    ],
+    "R7": [],
+    "R8": [
+      "WE-08",
+      "AP-14"
+    ],
+    "R9": [],
+    "R10": [
+      "LO-01",
+      "LO-02"
+    ],
+    "R11": [
+      "AP-01",
+      "AP-02",
+      "AP-03"
+    ],
+    "R12": [
+      "AP-07",
+      "AP-08",
+      "LO-07"
+    ],
+    "R13": [],
+    "R14": [],
+    "R15": [
+      "GP-08"
+    ],
+    "R16": [
+      "AP-15"
+    ],
+    "R17": [
+      "AP-13"
+    ]
+  },
+  "orphan_contracts": {
+    "R4 /interaction-events": "registered canonical route (API_CONTRACTS \u00a72); no component consumer \u2014 server-authoritative append-only event ledger; client input schema WeaverInteractionEventInputV1, stored record WeaverInteractionEventRecordV1.",
+    "R7 /evolution": "registry entry (B3 API_CONTRACTS \u00a72) with no UI consumer; no B2 component maps to /evolution; proposed additive surface, 501 until a store exists.",
+    "R9 /devices": "registered canonical route (API_CONTRACTS \u00a72); no MAPPED component consumer (WE-06, AP-12, LO-05 are UNMAPPED \u2014 deviceSync non-authoritative, G2).",
+    "R13 /tasks Weaver-state": "registry entry (B3 API_CONTRACTS \u00a72) with no UI consumer that owns authoritative Weaver task state; AP-10 consumes via consumer-authorized adapter over existing agent_tasks/partner task services; no duplicated task plane.",
+    "R14 /workflows": "registered canonical route (API_CONTRACTS \u00a72); no MAPPED component consumer (AP-09 UNMAPPED \u2014 ucol_workflows DDL not applied, G4).",
+    "muse_devices registry": "referenced in B5 \u00a73-4 and API_CONTRACTS MuseDeviceIdentityV1; absent from inspected relay migrations (20260517081022 \u2026 20260517135236); no server state; UNMAPPED persistent state."
+  },
+  "unmapped_consumers": {
+    "GP-02": "Discover mode \u2014 no API contract, no persistent server state (client-only feed).",
+    "GP-03": "Explore \u2014 no canonical route (/explore/features superseded outside registry); no persistent server state.",
+    "GP-05": "Play \u2014 no API contract, no persistent server state; execution plane env-gated OFF.",
+    "GP-07": "Gesture interactions \u2014 client-only surface, no API, no backend state.",
+    "GP-09": "Development state \u2014 no API contract, no persistent server state.",
+    "GP-10": "Evolution state \u2014 no API contract, no persistent server state.",
+    "WE-01": "Pulse-to-perception transition \u2014 no API contract, no persistent server state.",
+    "WE-06": "Nearby devices \u2014 API contract proposed but deviceSync non-authoritative (G2); no persistent state.",
+    "WE-09": "Vision development \u2014 UNMAPPED (B2; API_CONTRACTS R7 /evolution UNMAPPED, 501).",
+    "WE-10": "Voice development \u2014 UNMAPPED (B2; API_CONTRACTS R7 /evolution UNMAPPED, 501).",
+    "AP-09": "Workflows \u2014 no persistent server state until ucol_workflows DDL applied (G4).",
+    "AP-10": "Tasks \u2014 UNMAPPED-to-new-endpoint via consumer-authorized adapter over existing agent_tasks + partner stream; no Weaver task store; task plane NOT duplicated.",
+    "AP-12": "Devices \u2014 API contract proposed but deviceSync non-authoritative (G2); no persistent state.",
+    "AP-17": "Notifications \u2014 no API contract, no persistent server state.",
+    "LO-05": "Device management \u2014 API contract proposed but deviceSync non-authoritative (G2); no persistent state."
+  },
+  "superseded_components": {
+    "AP-04": "Web research \u2014 /research/web outside canonical registry R1-R17 (API_CONTRACTS \u00a72 superseded list); design-only, not implemented.",
+    "AP-05": "File access \u2014 /files outside canonical registry; superseded by registered routes.",
+    "AP-06": "Artifact creation \u2014 /artifacts outside canonical registry; superseded by registered routes.",
+    "AP-16": "Teams \u2014 /teams outside canonical registry; superseded by registered routes.",
+    "AP-18": "Settings \u2014 /settings outside canonical registry; superseded by registered routes.",
+    "LO-03": "Decision Plane \u2014 /decision is server-side only; no client gateway route in canonical registry.",
+    "LO-06": "Research and development \u2014 /rd outside canonical registry; superseded by registered routes.",
+    "LO-08": "Workspace/org governance \u2014 /governance outside canonical registry; superseded by registered routes."
+  },
+  "conflicting_service_ownership": {
+    "finding": "none identified",
+    "note": "R9 deviceSync is a non-authoritative single delegation target (deviceSync writes nothing to relay tables, G2), not a conflicting ownership. AP-10 reuses existing agent_tasks + partner task services via a consumer-authorized adapter; the task plane is NOT duplicated."
+  },
+  "validation_report": {
+    "components_accounted": "47/47",
+    "mapped": 24,
+    "unmapped": 15,
+    "superseded": 8,
+    "unregistered_proposed_endpoints": 0,
+    "conflicting_task_plane_ownership": 0,
+    "client_authoritative_approval_decisions": 0,
+    "premature_runtime_qualification_claims": 0,
+    "unexplained_register_discrepancies": 0,
+    "production_source_changes": 0
+  }
+}

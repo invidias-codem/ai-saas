@@ -1,0 +1,74 @@
+import { z } from 'zod';
+import type { MediaEnvelope } from '@/lib/media/envelope';
+
+export const formats = ['image', 'meme', 'gif', 'video', 'music', 'code'] as const;
+export type Format = typeof formats[number];
+
+// Cheap, reversible first pass. Never infer permission to spend from text.
+export function suggestFormat(text: string): Format | null {
+  const prompt = text.trim().toLowerCase();
+  const command = prompt.match(/^\/(image|meme|gif|video|music|code)\b/);
+  if (command) return command[1] as Format;
+  if (!/^(?:(?:hey )?weaver[, ]+)?(?:(?:can|could|would|will) you |i(?: want| need|'d like) (?:you to )?|let's )?(?:please )?(?:make|create|generate|design|draw|paint|illustrate|build|write|compose|turn|animate|produce|render|give me|send me|i want|i need)\b/.test(prompt)) return null;
+  // Prefer the requested output over a source noun in "turn X into Y".
+  const reaction = prompt.match(/\b(?:into|as) (?:an? )?(?:animated |reaction |video )?(gifs?|memes?)\b/);
+  if (reaction) return reaction[1].startsWith('gif') ? 'gif' : 'meme';
+  if (/\bvideo memes?\b/.test(prompt)) return 'meme';
+  const match = prompt.match(/\b(gifs?|memes?|videos?|clips?|animations?|songs?|music|tracks?|beats?|soundtracks?|jingles?|code|apps?|websites?|landing page|dashboard|images?|photos?|posters?|flyers?|illustrations?|logos?|pictures?|invitations?)\b/);
+  if (!match) return /^(draw|paint|illustrate) /.test(prompt) ? 'image' : null;
+  const noun = match[1];
+  if (noun.startsWith('gif')) return 'gif';
+  if (noun.startsWith('meme')) return 'meme';
+  if (/^(video|clip|animation)/.test(noun)) return 'video';
+  if (/^(song|music|track|beat|soundtrack|jingle)/.test(noun)) return 'music';
+  if (/^(code|app|website|landing|dashboard)/.test(noun)) return 'code';
+  return 'image';
+}
+
+const prompt = z.string().trim().min(1).max(5000);
+const generation = z.discriminatedUnion('format', [
+  z.object({
+    format: z.literal('image'), prompt,
+    amount: z.enum(['1', '2', '3', '4']),
+    resolution: z.enum(['1:1', '16:9', '9:16', '3:4', '4:3', '2:3', '3:2']),
+    model: z.enum(['flux-schnell', 'sdxl', 'playground-v2.5']),
+  }).strict(),
+  z.object({
+    format: z.enum(['video', 'gif', 'meme']), prompt,
+    aspectRatio: z.enum(['16:9', '9:16', '1:1']),
+    duration: z.enum(['4', '6', '8']), resolution: z.enum(['720p', '1080p']),
+  }).strict(),
+  z.object({
+    format: z.literal('music'), prompt: prompt.max(1000),
+    duration: z.enum(['8', '15', '30']),
+  }).strict(),
+  z.object({ format: z.literal('code'), prompt, mode: z.enum(['fast', 'full']) }).strict(),
+]);
+export const generationRequest = z.object({
+  conversationId: z.string().uuid(), confirmed: z.literal(true), task: generation,
+}).strict();
+export type Generation = z.infer<typeof generation>;
+
+export function routeGeneration(task: Generation) {
+  const { format, ...settings } = task;
+  switch (format) {
+    case 'image': return { target: 'image', input: settings } as const;
+    case 'music': return { target: 'music', input: { prompt: task.prompt, duration: Number(task.duration) } } as const;
+    case 'code': return { target: 'code', input: { prompt: task.prompt, mode: task.mode } } as const;
+    default: return { target: 'video', input: settings } as const;
+  }
+}
+
+// Reconstruct only known local paths, never poll arbitrary URLs from stored metadata.
+const artifact = z.union([
+  z.object({ type: z.literal('image'), urls: z.array(z.string().startsWith('/api/image-proxy?url=')).min(1).max(4) }),
+  z.object({ type: z.enum(['video', 'music']), predictionId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/) }),
+]);
+
+export function restoreMedia(value: unknown): MediaEnvelope | undefined {
+  const parsed = artifact.safeParse(value);
+  if (!parsed.success) return;
+  const data = parsed.data;
+  if (data.type === 'image') return { ...data, status: 'succeeded' };
+  return { ...data, status: 'pending', pollUrl: '/api/' + data.type + '/predictions/' + data.predictionId };
+}

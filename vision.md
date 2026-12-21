@@ -116,6 +116,12 @@ All UCOL agent system prompts are written in SudoLang (`.sudo.md`) — 20-30% fe
 tokens, typed interfaces, continuous constraints, composable. Stored in
 `lib/ucol/agents/prompts/`.
 
+### Social participation by invitation
+
+**Weaver may observe autonomously, learn continuously, and participate by invitation.**
+
+Bluesky is the reference for all current and future social connectors. Discovery is read-only. Engagement signals never authorize contact. A correct decision to abstain counts as success. See the [social connector principle](docs/architecture/social-connector-principle.md) for permission checks, publishing boundaries and qualification scenarios.
+
 ### Anti-Addiction & High-Utility Routing
 The platform actively penalizes addictive loops and optimizes for high-utility outcomes, inverting the traditional "Meaningful Social Interactions" (MSI) model.
 

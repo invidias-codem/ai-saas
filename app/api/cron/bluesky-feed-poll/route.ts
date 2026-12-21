@@ -3,9 +3,7 @@
 // Vercel Cron Route — Bluesky Feed Polling Agent
 //
 // Polls targeted AT-URI feeds for high-signal technical discourse.
-// Extracts claims → pumps into World Model → drafts replies for approval.
-//
-// Schedule: every 3 minutes (configured in vercel.json)
+// Feed ingestion is read-only on Bluesky. Discovery never creates outreach drafts.
 
 import { NextRequest, NextResponse } from "next/server";
 import { getBlueskyClient } from "@/lib/bluesky/client";
@@ -13,7 +11,6 @@ import { supabaseAdmin } from "@/lib/supabaseClient";
 import { processChunkForKnowledgeGraph } from "@/lib/workspace/entity-extraction";
 import { extractEntities } from "@/lib/workspace/entity-extraction";
 import { requireCronAuth } from "@/lib/security/cronAuth";
-import { logEvent } from "@/lib/telemetry";
 
 export const maxDuration = 300;
 const MAX_FEEDS_PER_RUN = 5;
@@ -31,7 +28,7 @@ export async function GET(req: NextRequest) {
   let feedsPolled = 0;
   let postsProcessed = 0;
   let claimsExtracted = 0;
-  let repliesDrafted = 0;
+  const repliesDrafted = 0;
   const errors: string[] = [];
 
   if (!supabaseAdmin) {
@@ -119,32 +116,6 @@ export async function GET(req: NextRequest) {
               });
 
               claimsExtracted += kgResult.nodeIds.length;
-
-              // 6. Draft a reply if we extracted meaningful claims
-              if (extraction.entities.length >= 2) {
-                const replyText = await draftReply(post, extraction);
-                if (replyText) {
-                  await supabaseAdmin.from("bluesky_reply_queue").insert({
-                    status: "pending",
-                    source_uri: post.uri,
-                    source_cid: post.cid,
-                    source_author: post.author.handle,
-                    source_text: post.text,
-                    reply_text: replyText,
-                    extracted_claims: extraction as any,
-                    causal_edges: kgResult as any,
-                    confidence: extraction.entities[0]?.confidence ?? 0.5,
-                  });
-                  repliesDrafted++;
-
-                  // Telemetry: draft created
-                  logEvent({
-                    eventType: 'bluesky_draft_created',
-                    userId: 'bluesky-agent',
-                    metadata: { source_author: post.author.handle, source_uri: post.uri },
-                  });
-                }
-              }
             }
 
             postsProcessed++;
@@ -195,17 +166,6 @@ export async function GET(req: NextRequest) {
 
     console.log(JSON.stringify({ runId, event: "bluesky_poll_complete", ...summary }));
 
-    // Notify Slack of pending approvals
-    try {
-      const { notifyPendingApprovals } = await import("@/lib/bluesky/slack-approval");
-      const notified = await notifyPendingApprovals();
-      if (notified > 0) {
-        console.log(JSON.stringify({ runId, event: "bluesky_slack_notifications", count: notified }));
-      }
-    } catch (notifyErr: any) {
-      console.warn(JSON.stringify({ runId, event: "bluesky_slack_notification_error", error: notifyErr.message }));
-    }
-
     return NextResponse.json(summary);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -223,23 +183,4 @@ export async function GET(req: NextRequest) {
       { status: 500 }
     );
   }
-}
-
-// ─── Reply Drafting ────────────────────────────────────────────────────────
-
-async function draftReply(
-  post: { author: { handle: string }; text: string },
-  extraction: { entities: any[] }
-): Promise<string | null> {
-  // Simple reply template citing extracted claims
-  // In production, this would use Gemini-Flash to craft contextual replies
-  if (extraction.entities.length < 2) return null;
-
-  const topClaims = extraction.entities.slice(0, 3);
-  const claimSummary = topClaims
-    .map((e) => `${e.entity_name}: ${e.attribute} = ${e.value}`)
-    .join("; ");
-
-  // Don't auto-post — just draft for human review
-  return `Interesting insights on ${topClaims[0]?.entity_name || "this topic"}.\n\nKey data points I'm tracking:\n${claimSummary}\n\nCurious to see how this evolves.`;
 }
