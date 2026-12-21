@@ -13,7 +13,6 @@
 // dedup primary, streaming direct, NIM DEGRADED detection).
 
 import type { ChatMessage, LLMProvider, StreamResult } from '@/lib/llm/types';
-import { MiniMaxM1Provider } from '@/lib/llm/providers/minimaxM1';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
 import { encodeModelSwitchEvent, encodeProviderErrorEvent, PROVIDER_ERROR_EVENT_PREFIX } from '@/lib/media/envelope';
 import {
@@ -61,11 +60,11 @@ export function isRetryableStatus(err: unknown): boolean {
   const s = e?.status;
   return Boolean(
     (s && s >= 500) || // 5xx
-      s === 429 || // rate limit
-      (s === 400 && String(e?.message || '').includes('DEGRADED')) || // NIM DEGRADED
-      String(e?.message || '').includes('429') ||
-      String(e?.message || '').includes('aborted') ||
-      String(e?.message || '').includes('AbortError')
+    s === 429 || // rate limit
+    // NIM DEGRADED 400 is a serving-function degradation — not transient.
+    // Do not retry; fail to the next independently qualified provider.
+    String(e?.message || '').includes('aborted') ||
+    String(e?.message || '').includes('AbortError')
   );
 }
 
@@ -85,37 +84,16 @@ export function buildFallbackChain(
     },
   ];
 
-  // MiniMax-M1 1M-token fallback — only when OpenRouter key present and not the primary.
-  const minimaxEnabled = opts.enableMiniMax !== false && Boolean(process.env.OPENROUTER_API_KEY);
-  if (minimaxEnabled && primary.modelId !== 'minimax/minimax-m1') {
-    chain.push({
-      key: 'fallback:minimax-m1',
-      providerId: 'minimax-m1',
-      modelId: 'minimax/minimax-m1',
-      provider: () => new MiniMaxM1Provider(),
-      translate: true,
-      gatedByKey: 'OPENROUTER_API_KEY',
-      isAvailable: true,
-    });
-  } else if (primary.modelId !== 'minimax/minimax-m1') {
-    // MiniMax hop configured but disabled — surface it in the audit.
-    chain.push({
-      key: 'fallback:minimax-m1',
-      providerId: 'minimax-m1',
-      modelId: 'minimax/minimax-m1',
-      provider: () => new MiniMaxM1Provider(),
-      translate: true,
-      gatedByKey: 'OPENROUTER_API_KEY',
-      isAvailable: false,
-    });
-  }
+  // MiniMax-M1 route retired — returns 404, no serving provider.
+  // Do not add it back unless an independently served, approved model
+  // and upstream provider are qualified.
 
   // Universal Gemini fallback — always last, deduped against primary.
-  if (primary.modelId !== 'gemini-2.5-flash') {
+  if (primary.modelId !== 'gemini-3.5-flash-lite') {
     chain.push({
       key: 'fallback:gemini',
       providerId: 'gemini',
-      modelId: 'gemini-2.5-flash',
+      modelId: 'gemini-3.5-flash-lite',
       provider: () => new GeminiProvider(),
       translate: true,
       gatedByKey: 'GOOGLE_API_KEY',

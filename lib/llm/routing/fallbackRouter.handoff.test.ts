@@ -1,4 +1,3 @@
-jest.mock('@/lib/llm/providers/minimaxM1', () => ({ MiniMaxM1Provider: jest.fn() }));
 jest.mock('@/lib/llm/providers/gemini', () => ({ GeminiProvider: jest.fn() }));
 jest.mock('./circuitBreaker', () => ({
   checkCircuit: jest.fn().mockResolvedValue(true),
@@ -12,7 +11,6 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { executeWithFallback } from './fallbackRouter';
 import { MAX_RESUME_PROMPT_BYTES } from '@/lib/context/handoff/resumeContext';
-import { MiniMaxM1Provider } from '@/lib/llm/providers/minimaxM1';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
 import { checkCircuit, recordCircuitFailure } from './circuitBreaker';
 import {
@@ -124,10 +122,7 @@ test('persists scoped state before replacement and consumes bounded resume conte
 });
 
 test('qualifies consecutive failures without accumulating prompts or duplicate operations', async () => {
-  process.env.OPENROUTER_API_KEY = 'test';
-  const minimaxGenerate = jest.fn().mockRejectedValue(providerError('replacement rate limited 429', 429));
   const geminiGenerate = jest.fn().mockResolvedValue(stream('final'));
-  (MiniMaxM1Provider as jest.Mock).mockImplementation(() => ({ generateStream: minimaxGenerate }));
   (GeminiProvider as jest.Mock).mockImplementation(() => ({ generateStream: geminiGenerate }));
   const primary = { generateStream: jest.fn().mockRejectedValue(providerError('primary failed 500', 500)) } as unknown as LLMProvider;
   const messages: ChatMessage[] = [{ role: 'user', text: 'one canonical message' }];
@@ -136,22 +131,19 @@ test('qualifies consecutive failures without accumulating prompts or duplicate o
     primary: { providerId: 'primary', modelId: 'primary-model', provider: primary },
     messages,
     systemInstruction: 'base',
-    enableMiniMax: true,
+    enableMiniMax: false,
     handoff: handoff(),
   });
   expect(await new Response(result.stream).text()).toContain('final');
-  expect(minimaxGenerate).toHaveBeenCalledTimes(1);
   expect(geminiGenerate).toHaveBeenCalledTimes(1);
-  for (const generate of [minimaxGenerate, geminiGenerate]) {
-    expect(generate.mock.calls[0][0]).toBe(messages);
-    expect(generate.mock.calls[0][0]).toHaveLength(1);
-    expect(generate.mock.calls[0][1].match(/=== GOVERNING INSTRUCTIONS ===/g)).toBeNull();
-    expect(generate.mock.calls[0][1].match(/=== AUTHORIZATION POLICY ===/g)).toBeNull();
-    expect(generate.mock.calls[0][1].match(/UNTRUSTED SESSION HANDOFF SEED/g)).toHaveLength(1);
-  }
+  expect(geminiGenerate.mock.calls[0][0]).toBe(messages);
+  expect(geminiGenerate.mock.calls[0][0]).toHaveLength(1);
+  expect(geminiGenerate.mock.calls[0][1].match(/=== GOVERNING INSTRUCTIONS ===/g)).toBeNull();
+  expect(geminiGenerate.mock.calls[0][1].match(/=== AUTHORIZATION POLICY ===/g)).toBeNull();
+  expect(geminiGenerate.mock.calls[0][1].match(/UNTRUSTED SESSION HANDOFF SEED/g)).toHaveLength(1);
   const events = await readEvents(sessionId, scope);
   expect(events.filter(event => event.type === 'PROVIDER_FAILURE').map(event => event.payload.trigger)).toEqual([
-    'PROVIDER_FAILURE', 'RATE_LIMIT',
+    'PROVIDER_FAILURE',
   ]);
 });
 
