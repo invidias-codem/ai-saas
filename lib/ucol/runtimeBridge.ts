@@ -30,6 +30,8 @@ export interface ExecuteRuntimeFnInput {
 }
 
 export interface ExecuteRuntimeFnResult {
+  /** An execution that failed before producing any model output. */
+  failure?: 'provider_unavailable';
   text?: string;
   stream?: ReadableStream;
   thoughtSignaturePromise?: Promise<any>;
@@ -193,6 +195,21 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
           : message,
       },
       { status: 500, headers: buildTraceHeaders(span) }
+    );
+  }
+
+  // The engine's diagnostic must never enter the completion pipeline or
+  // be charged as a model response. Failure telemetry remains non-blocking.
+  if (execResult.failure === 'provider_unavailable') {
+    span.fail('all_providers_exhausted');
+    waitUntil(logRoutingTelemetry({
+      decision: execResult.routingDecision,
+      outcome: 'failed',
+      notes: ['all_providers_exhausted'],
+    }).catch((err: any) => console.debug('[RoutingTelemetry] failure event failed:', err?.message || err)));
+    return NextResponse.json(
+      { error: 'AI provider unavailable', message: 'Weaver is temporarily unavailable. Please try again.' },
+      { status: 503, headers: { ...buildTraceHeaders(span), 'Cache-Control': 'no-store' } }
     );
   }
 
