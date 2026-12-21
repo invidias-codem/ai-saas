@@ -1,0 +1,54 @@
+name: LRL-01 isolated qualification
+on:
+  push:
+    branches: [feat/lrl-01-research-ledger]
+    paths:
+      - 'research/lrl-01/**'
+      - '.github/workflows/lrl-01-qualification.yml'
+  pull_request:
+    paths:
+      - 'research/lrl-01/**'
+      - '.github/workflows/lrl-01-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  ledger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: lrl-runner-fixture-only
+          POSTGRES_DB: lrl_01_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d lrl_01_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: lrl-runner-fixture-only
+      PGDATABASE: lrl_01_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Test restricted tool adapter
+        run: node --test research/lrl-01/mcp-tools.test.mjs
+      - name: Verify isolation, access boundaries and durable handoff
+        shell: bash
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE lrl_01_wrong'
+          if PGDATABASE=lrl_01_wrong psql -X -v ON_ERROR_STOP=1 -f research/lrl-01/schema.sql > guard.log 2>&1; then
+            echo 'Wrong target accepted'; exit 1
+          fi
+          grep -F 'disposable lrl_01_test database required' guard.log
+          test "$(psql -X -At -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'lrl_01_%'")" = 0
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS;'
+          psql -X -v ON_ERROR_STOP=1 -f research/lrl-01/schema.sql
+          psql -X -v ON_ERROR_STOP=1 -f research/lrl-01/qualify.sql
+          bash research/lrl-01/race.sh
