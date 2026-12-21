@@ -64,3 +64,23 @@ python scripts/lattice-cli/smoke_binary.py dist/cli/lattice-linux-amd64
 ```
 
 Baue nativ für jedes Betriebssystem und jede Architektur. Die GitHub-Actions-Matrix deckt fünf Ziele ab und erstellt nur einen Entwurf einer Vorabversion. PyInstaller bündelt Python-Bytecode, schützt aber kein geistiges Eigentum. Quellinstallationen benötigen Python 3.11+ und die Abhängigkeit aus requirements.txt.
+
+### Zugangsdaten für verwaltete Bereitstellungen
+
+Für verwaltete Bereitstellungen benötigt die CLI derzeit den macOS-Schlüsselbund
+und Docker Compose ab Version 2.24.4. Verwenden Sie die mitgelieferte Node-Appliance
+mit dem Dienst `app` und einer vertrauenswürdigen Compose-Datei. Auf anderen Plattformen
+laufen die CLI und die Offlinediagnose, aber verwaltete Zugangsdaten lassen sich dort noch nicht anlegen oder abrufen.
+
+`lattice deploy init` legt im Schlüsselbund zwei Einträge für den Dienst
+`xyz.gen1e.lattice-os` mit den Konten `lattice:preflight:<instance>` und
+`lattice:cron:<instance>` an. Der Instanzname bestimmt beide Verweise.
+Die Initialisierung überschreibt weder vorhandene Konfigurationen noch Schlüsselbundeinträge.
+Importieren Sie bei bestehenden Bereitstellungen die bisherigen Werte über die Schlüsselbundverwaltung.
+Prüfen Sie beide Einträge und entfernen Sie erst dann die Zuweisungen aus der Umgebungsdatei der Instanz.
+Stellen Sie fehlende Einträge vor dem Neustart wieder her. Beim Start werden Schlüssel nie unbemerkt ersetzt.
+
+Die CLI übergibt die Werte über die Prozessumgebung an Compose. Die Anwendung und die
+Zustandsprüfung lesen die von Docker verwalteten Geheimnisse unter `/run/secrets`. Schützen Sie
+den Docker-Host und den Daemon als vertrauenswürdige Komponenten. CLI-Sicherungen enthalten
+keine Schlüsselbundeinträge. Schützen Sie die Sicherungen separat, da sie andere API-Zugangsdaten enthalten können.

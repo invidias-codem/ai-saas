@@ -23,12 +23,14 @@ from .config import (
     LATTICE_HOME,
 )
 from . import docker_ops
+from .deploy import runtime_credentials, _validate_instance, read_instance_env
 
 
 def cmd_create(args):
     """Create a backup of the current deployment."""
     config = load_config()
     instance = args.instance or "default"
+    _validate_instance(instance)
     state = deployment_state(instance)
 
     output_dir = args.output or os.path.expanduser(f"~/.lattice/backups/{instance}")
@@ -47,11 +49,15 @@ def cmd_create(args):
 
     steps = []
 
+    instance_env = LATTICE_HOME / "deployments" / f"{instance}.env"
+    if instance_env.exists():
+        read_instance_env(instance_env)
+
     # 1. Config snapshot
     print(f"  [1/3] Snapshotting config ...", end=" ", flush=True)
     compose_file = config.get("compose_file", "docker-compose.yml")
     for fname in [".env", compose_file]:
-        src = os.path.join(".", fname)
+        src = instance_env if fname == ".env" else os.path.join(".", fname)
         if os.path.exists(src):
             shutil.copy2(src, os.path.join(backup_path, fname))
     print(f"✓")
@@ -59,7 +65,7 @@ def cmd_create(args):
 
     # 2. Supabase volume backup (if docker compose is running)
     print(f"  [2/3] Backing up Supabase volumes ...", end=" ", flush=True)
-    project_name = config.get("project_name", "lattice")
+    project_name = instance
 
     # Supabase local dev uses separate volume naming
     volumes = [
@@ -130,6 +136,7 @@ def cmd_restore(args):
 
     config = load_config()
     instance = args.instance or "default"
+    _validate_instance(instance)
     state = deployment_state(instance)
 
     print(f"\n  Lattice OS Restore")
@@ -158,10 +165,17 @@ def cmd_restore(args):
             print(f"  Cancelled.")
             return 1
 
+    if metadata.get("instance") != instance:
+        raise ValueError("The backup belongs to a different deployment")
+    credentials = runtime_credentials(instance)
+    env_path = str(LATTICE_HOME / "deployments" / f"{instance}.env")
+    backup_env = os.path.join(backup_path, ".env")
+    read_instance_env(backup_env if os.path.isfile(backup_env) else env_path)
+
     # Stop current services
     print(f"  [1/3] Stopping current services ...", end=" ", flush=True)
     compose_file = config.get("compose_file", "docker-compose.yml")
-    project_name = config.get("project_name", "lattice")
+    project_name = instance
     docker_ops.compose_down(compose_file, project_name)
     print(f"Done")
 
@@ -170,7 +184,7 @@ def cmd_restore(args):
     for fname in [".env", compose_file]:
         src = os.path.join(backup_path, fname)
         if os.path.exists(src):
-            shutil.copy2(src, os.path.join(".", fname))
+            shutil.copy2(src, env_path if fname == ".env" else os.path.join(".", fname))
     print(f"✓")
 
     # Restore volumes
@@ -190,8 +204,7 @@ def cmd_restore(args):
 
     # Restart
     print(f"\n  Starting services ...", end=" ", flush=True)
-    env_path = os.path.join(".", ".env")
-    ok = docker_ops.compose_up(compose_file, env_path if os.path.exists(env_path) else None, project_name)
+    ok = docker_ops.compose_up(compose_file, env_path, project_name, env=credentials)
     if ok:
         print(f"✓")
     else:
