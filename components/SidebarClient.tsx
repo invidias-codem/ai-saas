@@ -13,7 +13,6 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { routes } from "@/app/constants";
 import { ConversationHistory } from "@/components/conversation-history";
-import { clearSessionMemoryStorage } from "@/lib/sessionClientMemory";
 
 export interface ConversationSeed { id: string; workspaceId?: string | null; title: string; messageCount: number; createdAt: number; lastUpdated: number; isArchived: boolean; preview?: string; }
 
@@ -44,7 +43,9 @@ const SidebarClient = ({ onNavigate, initialConversations }: SidebarClientProps)
   const handleNewChat = async () => {
     setCreatingNew(true);
     try {
-      clearSessionMemoryStorage();
+      // No session clear: starting a new conversation does not destroy
+      // the previous conversation's cache (scoped by conversationId) or
+      // any Genesis/personalization data.
       if (onNavigate) onNavigate();
       router.push(localHref("/conversation/new"));
     } finally {

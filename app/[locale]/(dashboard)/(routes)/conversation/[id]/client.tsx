@@ -344,7 +344,7 @@ function ConversationPage({
     }
     const newConv = await createNewConversation();
     if (newConv) {
-      clearSessionMemoryStorage(conversationId);
+      clearSessionMemoryStorage(userId, conversationId);
       window.location.href = `/conversation/${newConv.id}`;
     }
   };

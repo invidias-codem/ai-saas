@@ -13,27 +13,24 @@ export function useSessionCleanup() {
   const { userId, isSignedIn } = useAuth();
 
   useEffect(() => {
-    // If user logs out, we can optionally clear session memory
-    // Set this to false to keep session memory even after logout
-    const CLEAR_ON_LOGOUT = false; // User can log back in and resume
-
-    if (isSignedIn === false) {
-      if (CLEAR_ON_LOGOUT) {
-        clearSessionMemoryStorage();
-        console.log('[SessionCleanup] Session cleared on logout');
-      } else {
-        console.log('[SessionCleanup] Keeping session memory - user can resume when logged back in');
-      }
-    }
+    // Session memory is intentionally preserved on logout so the user can
+    // resume when they log back in. No global localStorage clear is performed.
+    // eslint-disable-next-line no-unused-vars
+    const _noop = isSignedIn;
   }, [isSignedIn, userId]);
 
   return {
-    manualClear: () => {
-      clearSessionMemoryStorage();
-      console.log('[SessionCleanup] Session manually cleared');
+    // manualClear requires a conversationId — global clear is not supported.
+    manualClear: (conversationId?: string) => {
+      if (!userId || !conversationId) return;
+      clearSessionMemoryStorage(userId, conversationId);
+      console.log('[SessionCleanup] Session manually cleared for conversation', conversationId);
     },
     getStatus: () => {
-      const info = getSessionInfo();
+      if (!userId) {
+        return { active: false, messageCount: 0, ageMinutes: 0 };
+      }
+      const info = getSessionInfo(userId);
       return {
         active: info.isActive,
         messageCount: info.messageCount,

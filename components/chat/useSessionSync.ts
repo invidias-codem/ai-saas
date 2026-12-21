@@ -71,7 +71,7 @@ export function useSessionSync({
         setSessionId(sid);
         const did = getOrCreateDeviceId();
         setDeviceId(did);
-        const savedMessages = getSessionMemoryFromStorage(conversationId); // Pass conversation ID
+        const savedMessages = getSessionMemoryFromStorage(userId, conversationId); // Pass conversation ID
         if (savedMessages.length > 0) {
           const restoredMessages: SyncedMessage[] = savedMessages.map((msg) => ({
             text: msg.text,
@@ -113,7 +113,7 @@ export function useSessionSync({
       role: msg.role,
       timestamp: msg.timestamp.getTime(),
     }));
-    saveSessionMemoryToStorage(sessionMessages, "current-user", sessionId, conversationId); // Include conversationId
+    saveSessionMemoryToStorage(sessionMessages, userId, sessionId, conversationId); // Include conversationId
     if (deviceId) trackMessageSent(messages.length);
   }, [enabled, messages, sessionRestored, sessionId, deviceId, conversationId]);
 
@@ -156,7 +156,7 @@ export function useSessionSync({
                 role: msg.role,
                 timestamp: msg.timestamp.getTime(),
               })),
-              "current-user",
+              userId,
               sessionId,
               conversationId
             );

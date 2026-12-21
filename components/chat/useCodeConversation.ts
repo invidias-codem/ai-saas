@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
 import { safeLocalStorage } from "@/lib/safeStorage";
+import { useAuth } from "@clerk/nextjs";
 import {
   getSessionMemoryFromStorage,
   saveSessionMemoryToStorage,
@@ -71,6 +72,7 @@ export function useCodeConversation({
   onRestoreMessages,
   onHideGreeting,
 }: UseCodeConversationOptions) {
+  const { userId } = useAuth();
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [codeContext, setCodeContext] = useState<CodeContext>(EMPTY_CONTEXT);
 
@@ -156,7 +158,7 @@ export function useCodeConversation({
           codeContext.workspaceId,
           codeContext.operatingProfileId
         );
-        const savedMessages = getSessionMemoryFromStorage(localSessionId);
+        const savedMessages = userId ? getSessionMemoryFromStorage(userId, localSessionId) : [];
         if (savedMessages.length > 0) {
           const restoredMessages: CodeMessage[] = savedMessages.map((msg) => ({
             text: msg.text,
@@ -191,7 +193,7 @@ export function useCodeConversation({
         codeContext.workspaceId,
         codeContext.operatingProfileId
       );
-      saveSessionMemoryToStorage(sessionMessages, "current-user", "code-session", localSessionId);
+      saveSessionMemoryToStorage(sessionMessages, userId ?? "current-user", "code-session", localSessionId);
     }
   }, [messages, codeContext.workspaceId, codeContext.operatingProfileId]);
 

@@ -6,6 +6,7 @@ import { Trash2, Loader2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@clerk/nextjs";
 import {
     fetchConversations,
     deleteConversation,
@@ -57,6 +58,7 @@ function extractWorkspaceId(pathname: string | null): string | null {
 export function ConversationHistory({ onNavigate, initialConversations }: ConversationHistoryProps) {
     const router = useRouter();
     const pathname = usePathname();
+    const { userId } = useAuth();
     const [conversations, setConversations] = useState<Conversation[]>(initialConversations ?? []);
     const [loading, setLoading] = useState(!initialConversations);
     const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -112,8 +114,8 @@ export function ConversationHistory({ onNavigate, initialConversations }: Conver
             if (success) {
                 setConversations((prev) => prev.filter((c) => c.id !== id));
                 emitConversationsInvalidate();
-                if (id === activeId) {
-                    clearSessionMemoryStorage();
+                if (id === activeId && userId) {
+                    clearSessionMemoryStorage(userId, id);
                     onNavigate?.();
                     if (activeWorkspaceId) {
                         router.push(`/workspaces/${activeWorkspaceId}/conversation`);
@@ -132,7 +134,8 @@ export function ConversationHistory({ onNavigate, initialConversations }: Conver
     const handleNewConversation = async () => {
         setCreatingNew(true);
         try {
-            clearSessionMemoryStorage();
+            // No session clear: creating a new conversation does not destroy
+            // the previous conversation's cache or any Genesis/personalization data.
             if (activeWorkspaceId) {
                 // Blank-slate guarantee: resolver bypasses last-open restore.
                 router.push(`/workspaces/${activeWorkspaceId}/conversation?action=new`);

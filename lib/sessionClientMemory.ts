@@ -1,12 +1,14 @@
 /**
  * Session Client Memory System
- * 
+ *
  * Persists conversation history and session state in LocalStorage
  * - Survives browser refresh
  * - Persists through logout/login (until session restart)
  * - Automatic cleanup on session expiration
  * - Supports large conversation history (up to ~5MB)
- * 
+ * - Keys are scoped by userId + conversationId to prevent cross-account cache restoration
+ * - No global localStorage clearing — only the targeted conversation's cache is removed
+ *
  * Architecture:
  * - Client-side: LocalStorage for content, Cookie for Session ID
  * - Session-based: TTL tied to last activity
@@ -47,21 +49,25 @@ const STORAGE_CONFIG = {
 };
 
 /**
- * Get storage key for a specific conversation
+ * Get storage key for a specific conversation, scoped by userId.
+ * Including userId in the key prevents one account from reading another's cache.
  */
-function getStorageKey(conversationId: string): string {
-    return `${STORAGE_CONFIG.SESSION_MEMORY_PREFIX}${conversationId}`;
+function getStorageKey(userId: string, conversationId: string): string {
+    return `${STORAGE_CONFIG.SESSION_MEMORY_PREFIX}${userId}_${conversationId}`;
 }
 
 /**
  * Get session memory from LocalStorage (client-side)
- * Now conversation-scoped: only returns messages for the specified conversation
+ * Conversation-scoped AND account-scoped: only returns messages for the
+ * specified conversation belonging to the specified user.
+ * Returns empty array if userId or conversationId is missing, or if the
+ * cached data belongs to a different account.
  */
-export function getSessionMemoryFromStorage(conversationId?: string): SessionMessage[] {
-    if (!conversationId) return []; // No conversation ID = no messages (prevents bleed)
+export function getSessionMemoryFromStorage(userId: string, conversationId?: string): SessionMessage[] {
+    if (!userId || !conversationId) return []; // No user or conversation = no messages (prevents cross-account bleed)
 
     try {
-        const storageKey = getStorageKey(conversationId);
+        const storageKey = getStorageKey(userId, conversationId);
         const storedValue = safeLocalStorage.getItem(storageKey);
 
         if (!storedValue) return [];
@@ -70,6 +76,8 @@ export function getSessionMemoryFromStorage(conversationId?: string): SessionMes
 
         // Validate structure and conversation match
         if (!Array.isArray(data.messages)) return [];
+        // Account guard: refuse to restore another account's cache
+        if (data.userId !== userId) return [];
         if (data.activeConversationId && data.activeConversationId !== conversationId) return [];
 
         return data.messages;
@@ -81,7 +89,8 @@ export function getSessionMemoryFromStorage(conversationId?: string): SessionMes
 
 /**
  * Save session memory to LocalStorage (client-side)
- * Now conversation-scoped: stores messages with conversation ID
+ * Conversation-scoped AND account-scoped: stores messages with conversation ID
+ * and userId so the data can only be restored by the same account.
  */
 export function saveSessionMemoryToStorage(
     messages: SessionMessage[],
@@ -89,7 +98,7 @@ export function saveSessionMemoryToStorage(
     sessionId: string,
     conversationId?: string
 ): void {
-    if (!conversationId) return; // Must have conversation ID
+    if (!userId || !conversationId) return; // Must have user and conversation ID
 
     try {
         const data: SessionStorageData = {
@@ -101,7 +110,7 @@ export function saveSessionMemoryToStorage(
             activeConversationId: conversationId,
         };
 
-        const storageKey = getStorageKey(conversationId);
+        const storageKey = getStorageKey(userId, conversationId);
         safeLocalStorage.setItem(storageKey, JSON.stringify(data));
 
         console.log(`[SessionStorage] Saved ${messages.length} messages for conversation ${conversationId.substring(0, 8)}`);
@@ -111,26 +120,17 @@ export function saveSessionMemoryToStorage(
 }
 
 /**
- * Clear session memory for a specific conversation
- * Pass conversationId to clear specific, or undefined to clear all
+ * Clear session memory for a specific conversation only.
+ * Requires both userId and conversationId — never clears global storage.
+ * Preserves Genesis notes, personalization, and unrelated application data.
  */
-export function clearSessionMemoryStorage(conversationId?: string): void {
+export function clearSessionMemoryStorage(userId: string, conversationId: string): void {
+    if (!userId || !conversationId) return;
+
     try {
-        if (conversationId) {
-            const storageKey = getStorageKey(conversationId);
-            safeLocalStorage.removeItem(storageKey);
-            console.log(`[SessionStorage] Cleared session memory for ${conversationId.substring(0, 8)}`);
-        } else {
-            // Clear all conversation storage (for logout)
-            // Note: In safe mode we can't iterate keys easily across backends, so we might skip bulk clear
-            // or rely on the fact that safeLocalStorage doesn't support key iteration well yet. 
-            // For now, we will just warn or implementing clear() if needed.
-            // safeLocalStorage.clear() clears EVERYTHING which might be aggressive.
-            // Ideally we'd iterate. Let's see if we can iterate safely.
-            // safeLocalStorage doesn't expose iteration.
-            console.warn('[SessionStorage] Bulk clear not fully supported in safe mode - clearing all storage');
-            safeLocalStorage.clear();
-        }
+        const storageKey = getStorageKey(userId, conversationId);
+        safeLocalStorage.removeItem(storageKey);
+        console.log(`[SessionStorage] Cleared session memory for ${conversationId.substring(0, 8)}`);
     } catch (error) {
         console.error('[SessionStorage] Failed to clear session memory:', error);
     }
@@ -183,17 +183,27 @@ function generateSessionId(): string {
 
 /**
  * Get session info (metadata only)
- * Pass conversationId to get info for a specific conversation
+ * Pass userId and conversationId to get info for a specific conversation.
+ * Returns inactive if the cached data belongs to a different account.
  */
-export function getSessionInfo(conversationId?: string): {
+export function getSessionInfo(userId: string, conversationId?: string): {
     sessionId: string;
     messageCount: number;
     lastUpdated: number;
     isActive: boolean;
 } {
     try {
-        const storageKey = conversationId ? getStorageKey(conversationId) : null;
-        const storedValue = storageKey ? safeLocalStorage.getItem(storageKey) : null;
+        if (!userId || !conversationId) {
+            return {
+                sessionId: getOrCreateSessionId(),
+                messageCount: 0,
+                lastUpdated: 0,
+                isActive: false,
+            };
+        }
+
+        const storageKey = getStorageKey(userId, conversationId);
+        const storedValue = safeLocalStorage.getItem(storageKey);
 
         if (!storedValue) {
             return {
@@ -205,6 +215,16 @@ export function getSessionInfo(conversationId?: string): {
         }
 
         const data: SessionStorageData = JSON.parse(storedValue);
+
+        // Account guard: inactive if data belongs to a different account
+        if (data.userId !== userId) {
+            return {
+                sessionId: data.sessionId,
+                messageCount: 0,
+                lastUpdated: 0,
+                isActive: false,
+            };
+        }
 
         return {
             sessionId: data.sessionId,
@@ -225,24 +245,24 @@ export function getSessionInfo(conversationId?: string): {
 
 /**
  * Get memory stats for debugging
- * Pass conversationId to get stats for a specific conversation
+ * Pass userId and conversationId to get stats for a specific conversation.
  */
-export function getMemoryStats(conversationId?: string): {
+export function getMemoryStats(userId: string, conversationId?: string): {
     totalMessages: number;
     userMessages: number;
     botMessages: number;
     sessionAgeMinutes: number;
     storageSize: string;
 } {
-    const messages = getSessionMemoryFromStorage(conversationId);
-    const info = getSessionInfo(conversationId);
+    const messages = getSessionMemoryFromStorage(userId, conversationId);
+    const info = getSessionInfo(userId, conversationId);
 
     const userCount = messages.filter(m => m.role === 'user').length;
     const botCount = messages.filter(m => m.role === 'bot').length;
 
     let storageSize = 'N/A';
     if (conversationId) {
-        const value = safeLocalStorage.getItem(getStorageKey(conversationId)) || '';
+        const value = safeLocalStorage.getItem(getStorageKey(userId, conversationId)) || '';
         const bytes = new Blob([value]).size;
         storageSize = `${(bytes / 1024).toFixed(2)} KB`;
     }
