@@ -1,45 +1,106 @@
 import { redirect } from 'next/navigation';
-import { auth } from "@clerk/nextjs/server";
+import { auth } from '@clerk/nextjs/server';
+import { supabaseAdmin } from '@/lib/supabaseClient';
+import { requireCreationPlan, PlanAuthorizationError } from '@/lib/security/creationPlan';
+import { ensureDefaultOperatingProfile } from '@/lib/workspaces/operatingProfiles';
+import { getDefaultWorkspace } from '@/lib/workspaces/defaultWorkspace';
+import { resolveWorkspaceForNewConversation } from '@/lib/conversations/routing';
+
+export const dynamic = 'force-dynamic';
 
 /**
- * New Conversation Route
- * Creates a new conversation and redirects to it
- * GET /conversation/new
+ * Fat route handler: creates a fresh, workspace-scoped conversation and
+ * redirects into it. Guarantees a blank slate (never reuses last-open),
+ * stamps workspace_id + operating_profile_id, and updates the workspace
+ * "last open" pointer so the slice-2 resolver chain stays consistent.
+ *
+ * Supports ?workspaceId=<id> to scope creation to a non-default workspace.
  */
-export async function GET() {
-    const { userId } = await auth();
+interface RouteContext {
+  params: Promise<{ locale: string }>;
+}
 
-    if (!userId) {
-        redirect('/sign-in?redirect_url=/conversation');
+export async function GET(req: Request, { params }: RouteContext) {
+  const { locale } = await params;
+  const { userId } = await auth();
+
+  if (!userId) {
+    redirect(`/${locale}/sign-in`);
+  }
+  const { searchParams } = new URL(req.url);
+  const weaver = searchParams.get('surface') === 'weaver';
+  if (weaver) {
+    try {
+      await requireCreationPlan(userId);
+    } catch (error) {
+      if (error instanceof PlanAuthorizationError) redirect(`/${locale}/weaver/genesis#history`);
+      throw error;
     }
+  }
+  if (!supabaseAdmin) {
+    if (weaver) redirect(`/${locale}/weaver/genesis#history`);
+    console.error('[Conversation:New] Supabase admin not configured');
+    redirect(`/${locale}/dashboard`);
+  }
 
-    // Import Supabase client
-    const { supabase } = await import("@/lib/supabaseClient");
+  const requestedWorkspaceId = searchParams.get('workspaceId');
 
-    if (!supabase) {
-        console.error("Supabase client not initialized");
-        redirect('/conversation');
-    }
+  // Resolve target workspace: explicit param (validated for ownership) or default.
+  let requestedWorkspaceOwned: { id: string; default_operating_profile_id: string | null } | null = null;
 
-    // Create new conversation
-    const { data, error } = await supabase
-        .from("conversations")
-        .insert({
-            user_id: userId,
-            title: "New Conversation",
-            is_deleted: false,
-            is_archived: false,
-        })
-        .select()
-        .single();
+  if (requestedWorkspaceId) {
+    const { data } = await supabaseAdmin
+      .from('workspaces')
+      .select('id, default_operating_profile_id')
+      .eq('id', requestedWorkspaceId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    requestedWorkspaceOwned = data;
+  }
 
-    if (error || !data) {
-        console.error("[Conversation:New] Error creating conversation:", error);
-        redirect('/conversation');
-    }
+  // An expired workspace selection must never silently switch a Weaver chat.
+  if (weaver && requestedWorkspaceId !== null && !requestedWorkspaceOwned) redirect(`/${locale}/weaver/genesis#history`);
+  const defaultWorkspace = requestedWorkspaceOwned
+    ? null
+    : await getDefaultWorkspace(userId);
 
-    console.log(`[Conversation:New] Created conversation ${data.id}`);
+  const workspace = resolveWorkspaceForNewConversation({
+    requestedWorkspaceId,
+    requestedWorkspaceOwned,
+    defaultWorkspace,
+  });
 
-    // Redirect to the new conversation
-    redirect(`/conversation/${data.id}`);
+  if (!workspace) {
+    redirect(`/${locale}/onboarding`);
+  }
+
+  const profileId = workspace.default_operating_profile_id ||
+    (weaver ? (await ensureDefaultOperatingProfile(userId)).id : null);
+  const { data: conversation, error } = await supabaseAdmin
+    .from('conversations')
+    .insert({
+      user_id: userId,
+      workspace_id: workspace.id,
+      operating_profile_id: profileId,
+      title: weaver ? 'New note' : 'New Conversation',
+      is_deleted: false,
+      is_archived: false,
+    })
+    .select('id')
+    .single();
+
+  if (error || !conversation) {
+    if (weaver) redirect(`/${locale}/weaver/genesis#history`);
+    console.error('[Conversation:New] Error creating conversation:', error);
+    redirect(`/${locale}/dashboard`);
+  }
+
+  await supabaseAdmin.from('workspace_state').upsert({
+    workspace_id: workspace.id,
+    last_open_conversation_id: conversation.id,
+    last_open_tab: 'conversation',
+  });
+
+  if (weaver) redirect(`/${locale}/weaver/genesis/conversation/${conversation.id}`);
+  redirect(`/${locale}/conversation/${conversation.id}`);
 }

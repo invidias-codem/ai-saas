@@ -21,6 +21,7 @@ import shutil
 import sys
 
 from .config import (
+    LATTICE_HOME,
     load_config,
     save_config,
     deployment_state,
@@ -28,6 +29,7 @@ from .config import (
     ts,
 )
 from . import docker_ops
+from .deploy import runtime_credentials, _validate_instance, read_instance_env
 from . import license as lic
 
 
@@ -35,6 +37,7 @@ def cmd_upgrade(args):
     """Upgrade to a newer Lattice OS image tag."""
     config = load_config()
     instance = args.instance or "default"
+    _validate_instance(instance)
     state = deployment_state(instance)
 
     target_tag = args.tag or "latest"
@@ -76,6 +79,11 @@ def cmd_upgrade(args):
         return 0
     print(f"Different → upgrade required")
 
+    # Validate before changing anything or stopping the current deployment.
+    credentials = runtime_credentials(instance)
+    env_path = str(LATTICE_HOME / "deployments" / f"{instance}.env")
+    read_instance_env(env_path)
+
     # 4. Backup
     backup_path = ""
     if not args.skip_backup:
@@ -89,7 +97,8 @@ def cmd_upgrade(args):
         # Copy .env and compose file
         compose_file = config.get("compose_file", "docker-compose.yml")
         for fname in [".env", compose_file]:
-            src = os.path.join(".", fname)
+            src = (str(LATTICE_HOME / "deployments" / f"{instance}.env")
+                   if fname == ".env" else os.path.join(".", fname))
             if os.path.exists(src):
                 shutil.copy2(src, os.path.join(backup_path, fname))
         print(f"✓ ({backup_path})")
@@ -99,15 +108,14 @@ def cmd_upgrade(args):
     # 5. Stop old services
     print(f"  [5/6] Stopping current deployment ...", end=" ", flush=True)
     compose_file = config.get("compose_file", "docker-compose.yml")
-    project_name = config.get("project_name", "lattice")
+    project_name = instance
     docker_ops.compose_down(compose_file, project_name)
     print(f"Done")
 
     # 6. Update tag in .env and restart
     print(f"  [6/6] Starting {target_tag} ...", end=" ", flush=True)
-    env_path = os.path.join(".", ".env")
     if os.path.exists(env_path):
-        with open(env_path) as f:
+        with open(env_path, encoding="utf-8") as f:
             content = f.read()
         # Replace LATTICE_TAG=... or add it
         if "LATTICE_TAG=" in content:
@@ -120,10 +128,10 @@ def cmd_upgrade(args):
             content = "\n".join(lines) + "\n"
         else:
             content += f"\nLATTICE_TAG={target_tag}\n"
-        with open(env_path, "w") as f:
+        with open(env_path, "w", encoding="utf-8") as f:
             f.write(content)
 
-    ok = docker_ops.compose_up(compose_file, env_path, project_name)
+    ok = docker_ops.compose_up(compose_file, env_path, project_name, env=credentials)
     if ok:
         print(f"Done")
     else:
@@ -153,6 +161,7 @@ def cmd_rollback(args):
     """Rollback to the previous image tag."""
     config = load_config()
     instance = args.instance or "default"
+    _validate_instance(instance)
     state = deployment_state(instance)
 
     previous = state.get("upgraded_from")
