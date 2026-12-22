@@ -12,7 +12,8 @@
  */
 
 import { BskyAgent } from '@atproto/api';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { requireBlueskyAdmin } from './database';
 import type { BlueskyMention, BlueskyReplyRef } from './types';
 
 // ─── Engagement Batch Types ───────────────────────────────────────────────────
@@ -33,21 +34,6 @@ const POLL_STATE_KEY = 'last_cursor';
 
 function formatError(err: unknown) {
   return err instanceof Error ? { message: err.message, stack: err.stack } : err;
-}
-
-function getSupabaseClient(): SupabaseClient {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!url || !key) {
-    throw new Error(
-      '[MentionPoller] Missing Supabase env vars: NEXT_PUBLIC_SUPABASE_URL and/or SUPABASE_SERVICE_ROLE_KEY'
-    );
-  }
-
-  return createClient(url, key, {
-    auth: { persistSession: false },
-  });
 }
 
 // ─── MentionPoller ────────────────────────────────────────────────────────────
@@ -75,7 +61,7 @@ export class MentionPoller {
     this.handle = handle;
     this.appPassword = appPassword;
     this.agent = new BskyAgent({ service: 'https://bsky.social' });
-    this.supabase = getSupabaseClient();
+    this.supabase = requireBlueskyAdmin();
   }
 
   // ─── Auth ────────────────────────────────────────────────────────────────
@@ -99,11 +85,11 @@ export class MentionPoller {
       .from('bluesky_poll_state')
       .select('value')
       .eq('key', POLL_STATE_KEY)
-      .single();
+      .maybeSingle();
 
-    if (error && error.code !== 'PGRST116') {
-      // PGRST116 = row not found, which is expected on first run
-      console.error(JSON.stringify({ runId, event: 'poller_db_read_cursor_error', error: formatError(error) }));
+    if (error) {
+      console.error(JSON.stringify({ runId, event: 'poller_db_read_cursor_error', code: error.code }));
+      throw new Error('Bluesky cursor unavailable');
     }
 
     return data?.value ?? undefined;
@@ -129,12 +115,12 @@ export class MentionPoller {
       .from('bluesky_interactions')
       .select('mention_uri');
 
-    if (error) {
-      console.error(JSON.stringify({ runId, event: 'poller_db_fetch_uris_error', error: formatError(error) }));
-      return new Set();
+    if (error || !Array.isArray(data)) {
+      console.error(JSON.stringify({ runId, event: 'poller_db_fetch_uris_error', code: error?.code }));
+      throw new Error('Bluesky interaction history unavailable');
     }
 
-    return new Set((data ?? []).map((row: { mention_uri: string }) => row.mention_uri));
+    return new Set(data.map((row: { mention_uri: string }) => row.mention_uri));
   }
 
   // ─── Poll ────────────────────────────────────────────────────────────────
@@ -145,10 +131,9 @@ export class MentionPoller {
    * Deduplicates against previously logged interactions.
    */
   async poll(runId?: string): Promise<{ mentions: BlueskyMention[], newCursor?: string }> {
-    await this.ensureAuth();
-
     const lastCursor = await this.getLastCursor(runId);
     const processedUris = await this.getAlreadyProcessedUris(runId);
+    await this.ensureAuth();
 
     console.log(JSON.stringify({
       runId,

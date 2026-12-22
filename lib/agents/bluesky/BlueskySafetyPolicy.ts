@@ -1,4 +1,5 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { requireBlueskyAdmin } from './database';
 import { qualifiedExactCount } from '@/lib/qualifiedExactCount';
 
 const DEFAULT_WINDOW_HOURS = 24;
@@ -6,13 +7,6 @@ const DEFAULT_MAX_LIKES = 20;
 const DEFAULT_MAX_REPLIES = 8;
 const DEFAULT_MAX_POSTS = 3;
 const LIKE_ROUTES = ['discovery-like', 'mention-like'];
-
-function getSupabaseClient(): SupabaseClient {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) throw new Error('[BlueskySafetyPolicy] Missing Supabase env vars');
-  return createClient(url, key, { auth: { persistSession: false } });
-}
 
 function parseIntEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -24,7 +18,7 @@ export class BlueskySafetyPolicy {
   private supabase: SupabaseClient;
 
   constructor() {
-    this.supabase = getSupabaseClient();
+    this.supabase = requireBlueskyAdmin();
   }
 
   private windowStart(): string {
