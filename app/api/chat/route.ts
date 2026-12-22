@@ -11,7 +11,7 @@ import { withAbort, createDeadline } from '@/lib/runtime/abort';
 import { encodeProviderErrorEvent } from '@/lib/media/envelope';
 import { NextResponse } from 'next/server';
 import { currentUser } from '@clerk/nextjs/server';
-import { generateConversationReply, ConversationRequestSchema } from '@/lib/llm/conversationEngine';
+import { generateConversationReply, ConversationRequestSchema, type ConversationEngineResult } from '@/lib/llm/conversationEngine';
 import { requireAuth, handleAuthError, getClientIP } from '@/lib/security/apiAuth';
 import { limitApiEndpoint } from '@/lib/security/rateLimit';
 import { promptSchema, validateRequestSize, ValidationError, fileUploadSchema } from '@/lib/security/inputValidation';
@@ -19,7 +19,8 @@ import { resolveRuntimeContext } from '@/lib/ucol/runtimeContextResolver';
 import { buildInitialRoutingDecision } from '@/lib/ucol/routing/decision';
 import { calculateInteractionCost, deductUserCredits, getUserCredits } from '@/lib/subscription/credits';
 import { checkDocumentEntitlement } from '@/lib/entitlements/documents';
-import { runRuntimeBridge } from '@/lib/ucol/runtimeBridge';
+import { runRuntimeBridge, type ExecuteRuntimeFnResult } from '@/lib/ucol/runtimeBridge';
+import { permitsAutomaticReprint, REPRINT_HEADER, REPRINT_PROTOCOL } from '@/lib/ucol/reprintProtocol';
 import { logger } from '@/lib/logger';
 import type { UcolRequestPacket } from '@/lib/ucol/routing/types';
 import type { FileAttachmentInput } from '@/lib/types/attachments';
@@ -71,6 +72,8 @@ export async function POST(req: Request) {
 }
 
 async function handleChat(req: Request, signal: AbortSignal, requestId: string) {
+    // Leave room for one bounded retry inside the original 270s deadline.
+    const retryBefore = Date.now() + 120_000;
     try {
         const user = await withAbort(requireAuth(), signal);
         const clerkUser = await withAbort(currentUser(), signal);
@@ -305,6 +308,37 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
             }
         }
 
+        const automaticReprint = permitsAutomaticReprint({
+            enabled: process.env.WEAVER_AUTOMATIC_REPRINT_ENABLED === 'true',
+            authorized: scope !== null,
+            negotiated: req.headers.get(REPRINT_HEADER) === REPRINT_PROTOCOL,
+            resolvedMode: resolved.mode,
+            effectiveMode,
+            executionMode: routingDecision.executionPlan.mode,
+            hasAttachments: Boolean(body.fileData || body.fileDataList || rawDocumentIds?.length),
+            explicitMemoryWrite: Boolean(body.saveToMemory),
+        });
+        // Negotiation is not authorization: only an owned, admitted prepared-text
+        // request can receive a server-created reprint callback.
+        const adaptReply = (reply: ConversationEngineResult): ExecuteRuntimeFnResult => {
+            if (reply.debug?.error === 'all_providers_exhausted') {
+                return { failure: 'provider_unavailable', routingDecision };
+            }
+            return {
+                stream: reply.stream,
+                completion: reply.completion,
+                ...(automaticReprint && reply.reprint ? {
+                    reprint: async (retrySignal: AbortSignal) => adaptReply(await reply.reprint!(retrySignal)),
+                } : {}),
+                thoughtSignaturePromise: reply.thoughtSignaturePromise,
+                modelId: reply.debug?.model || 'unknown',
+                requestedModelId: reply.requestedModelId,
+                actualModelId: reply.actualModelId,
+                systemProvider: reply.systemProvider,
+                routingDecision,
+            };
+        };
+
         signal.throwIfAborted();
         const result = await withAbort(runRuntimeBridge({
             surface: 'chat',
@@ -325,6 +359,7 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
             },
             requestId: requestPacket.requestId,
             featureType: 'chat',
+            ...(automaticReprint ? { automaticReprint: { signal, retryBefore } } : {}),
             body: {
                 ...body,
                 prompt,
@@ -359,6 +394,7 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
                     },
                     {
                         signal,
+                        allowAutomaticReprint: automaticReprint,
                         requestId,
                         mode: effectiveMode,
                         memoryPlan: routingDecision.memoryPlan,
@@ -367,22 +403,7 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
                     }
                 );
 
-                // Provider exhaustion is a diagnostic, not a generated answer.
-                // Keep it outside the completion, billing and memory pipeline.
-                if (reply.debug?.error === 'all_providers_exhausted') {
-                    return { failure: 'provider_unavailable' as const, routingDecision };
-                }
-
-                return {
-                    stream: reply.stream,
-                    completion: reply.completion,
-                    thoughtSignaturePromise: reply.thoughtSignaturePromise,
-                    modelId: reply.debug?.model || 'unknown',
-                    requestedModelId: reply.requestedModelId,
-                    actualModelId: reply.actualModelId,
-                    systemProvider: reply.systemProvider,
-                    routingDecision,
-                };
+                return adaptReply(reply);
             },
         }), signal);
 

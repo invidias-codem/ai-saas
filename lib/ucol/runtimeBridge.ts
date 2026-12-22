@@ -19,6 +19,8 @@ import { emitInteractionAudit } from '@/lib/telemetry/emit';
 import { deriveContextRole } from '@/lib/telemetry/governance';
 import { logRoutingTelemetry } from '@/lib/ucol/routing/telemetryLogger';
 import type { StreamCompletionState } from '@/lib/llm/types';
+import { createReprintStream } from './reprintStream';
+import { REPRINT_HEADER, REPRINT_PROTOCOL } from './reprintProtocol';
 
 export interface ExecuteRuntimeFnInput {
   resolved: RuntimeContextResult;
@@ -36,6 +38,8 @@ export interface ExecuteRuntimeFnResult {
   text?: string;
   stream?: ReadableStream;
   completion?: StreamCompletionState;
+  /** Only returned by the authorized prepared-context execution path. */
+  reprint?: (signal: AbortSignal) => Promise<ExecuteRuntimeFnResult>;
   thoughtSignaturePromise?: Promise<any>;
   modelId?: string;
   requestedModelId?: string;
@@ -57,6 +61,7 @@ export interface RuntimeBridgeOptions {
   body: any;
   execute: ExecuteRuntimeFn;
   billing?: (input: BillingInput) => Promise<BillingResult>;
+  automaticReprint?: { signal: AbortSignal; retryBefore: number };
 }
 
 export interface BillingInput {
@@ -220,27 +225,44 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
 
   const effectiveStream = execResult.stream;
   if (effectiveStream && surface === 'chat') {
-    const [readerStream, writerStream] = effectiveStream.tee();
-    execResult = { ...execResult, stream: writerStream };
+    const initial = execResult;
+    const reprint = options.automaticReprint && initial.reprint && initial.completion
+      ? createReprintStream({
+          first: initial,
+          retry: initial.reprint,
+          ...options.automaticReprint,
+        })
+      : undefined;
+
+    let responseStream: ReadableStream;
+    let settlement: Promise<{ text: string; thoughtSignature: any; completed: boolean; result: ExecuteRuntimeFnResult; reprintRequested?: boolean }>;
+    if (reprint) {
+      responseStream = reprint.stream;
+      settlement = reprint.outcome.then(async ({ result, text, completed, reprintRequested }) => ({
+        result, text, completed, reprintRequested,
+        thoughtSignature: completed ? await Promise.resolve(result.thoughtSignaturePromise).catch(() => null) : null,
+      }));
+    } else {
+      const [readerStream, writerStream] = effectiveStream.tee();
+      responseStream = writerStream;
+      settlement = drainStreamForPostGen(
+        readerStream.getReader(),
+        new TextDecoder(),
+        () => Promise.resolve(initial.thoughtSignaturePromise).catch(() => null),
+        initial.completion,
+      ).then(value => ({ ...value, result: initial }));
+    }
 
     let terminalSuccess = false;
     waitUntil(
-      drainStreamForPostGen(
-        readerStream.getReader(),
-        new TextDecoder(),
-        () =>
-          Promise.resolve(execResult.thoughtSignaturePromise)
-            .then((v: any) => v)
-            .catch(() => null),
-        execResult.completion,
-      ).then(({ text, thoughtSignature, completed }) => {
+      settlement.then(({ text, thoughtSignature, completed, result: execResult, reprintRequested }) => {
         const resultSpan = execResult.span || span;
         if (!completed) {
           resultSpan.fail('stream_interrupted_or_empty');
           return logRoutingTelemetry({
             decision: execResult.routingDecision,
             outcome: 'failed',
-            notes: ['stream_interrupted_or_empty'],
+            notes: ['stream_interrupted_or_empty', ...(reprintRequested ? ['automatic_reprint_requested'] : [])],
           }).catch((err: any) => console.debug('[RoutingTelemetry] failure event failed:', err?.message || err));
         }
         terminalSuccess = true;
@@ -265,6 +287,7 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
             latencyMs: resultSpan.durationMs,
             estimatedCostUsd: billing.cost,
             outcome: streamOutcome,
+            ...(reprintRequested ? { notes: ['automatic_reprint_requested'] } : {}),
             userCorrectionSignal: streamCorrectionSignal,
           }).catch((err: any) => console.debug('[RoutingTelemetry] stream failed:', err?.message || err))
         );
@@ -302,14 +325,10 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
           .catch((telemetryErr: any) => console.debug('[RoutingTelemetry] failure event failed:', telemetryErr?.message || telemetryErr));
       })
     );
-  }
-
-  if (effectiveStream && surface === 'chat') {
-    const responseStream = execResult.stream || effectiveStream;
-
     return new NextResponse(responseStream, {
       headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Type': reprint ? 'application/x-ndjson; charset=utf-8' : 'text/plain; charset=utf-8',
+        ...(reprint ? { [REPRINT_HEADER]: REPRINT_PROTOCOL, 'Cache-Control': 'no-store' } : {}),
         'X-Debug-Model': execResult.modelId || 'unknown',
         'X-Debug-Agent-Mode': resolved.mode,
         'X-Debug-Execution-Mode': execResult.routingDecision?.executionPlan?.mode || 'direct',
