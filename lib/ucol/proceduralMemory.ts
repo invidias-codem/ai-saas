@@ -11,11 +11,10 @@
  *   - fire-and-forget writes: recordExecution() never blocks the hot path
  *
  * Security:
- *   - Uses SUPABASE_SERVICE_ROLE_KEY only — server-side module, never bundled
- *     for the browser.
+ *   - Uses the shared server admin client. Disable persistence if it is unavailable.
  */
 
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { supabaseAdmin } from '@/lib/supabaseClient';
 import { generateEmbedding } from '@/lib/memory/embedding';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -111,26 +110,6 @@ export function _clearCache(): void {
   _cache.clear();
 }
 
-// ─── Supabase Client (service-role, server-only) ──────────────────────────────
-
-let _supabase: SupabaseClient | null = null;
-
-export function _resetSupabase(): void { _supabase = null; }
-function getSupabase(): SupabaseClient | null {
-  if (_supabase) return _supabase;
-
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!url || !key) {
-    console.warn('[ProceduralMemory] SUPABASE_SERVICE_ROLE_KEY or URL missing — disabled');
-    return null;
-  }
-
-  _supabase = createClient(url, key);
-  return _supabase;
-}
-
 // ─── Row → ProceduralRecord ───────────────────────────────────────────────────
 
 interface DbRow {
@@ -199,7 +178,7 @@ async function _recordExecutionAsync(
   latencyMs: number
 ): Promise<void> {
   try {
-    const db = getSupabase();
+    const db = supabaseAdmin;
     if (!db) return;
 
     const embedding = await generateEmbedding(taskDescription);
@@ -302,7 +281,7 @@ export async function findMatchingProcedure(
   }
 
   try {
-    const db = getSupabase();
+    const db = supabaseAdmin;
     if (!db) return null;
 
     const embedding = await generateEmbedding(taskDescription);
@@ -353,7 +332,7 @@ export async function findMatchingProcedure(
  * Sets promoted_at = now() and evicts cache entries for this id.
  */
 export async function promoteToMacro(id: string): Promise<void> {
-  const db = getSupabase();
+  const db = supabaseAdmin;
   if (!db) return;
 
   const { error } = await db
@@ -375,7 +354,7 @@ export async function promoteToMacro(id: string): Promise<void> {
  * the generated confidence column below any useful threshold.
  */
 export async function invalidateProcedure(id: string): Promise<void> {
-  const db = getSupabase();
+  const db = supabaseAdmin;
   if (!db) return;
 
   const { error } = await db
