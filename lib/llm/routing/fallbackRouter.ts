@@ -299,11 +299,12 @@ export async function executeWithFallback(params: FallbackParams): Promise<Fallb
   const deadline = createDeadline(params.totalTimeoutMs ?? 240_000, params.signal);
   try {
     const result = await executeFallbackChain({ ...params, signal: deadline.signal });
-    return { ...result, stream: abortableStream(result.stream, deadline.signal, deadline.dispose, () =>
-      params.signal?.aborted ? undefined : new TextEncoder().encode(encodeProviderErrorEvent({
+    return { ...result, stream: abortableStream(result.stream, deadline.signal, deadline.dispose, () => {
+      if (result.completion) result.completion.status = 'interrupted';
+      return params.signal?.aborted ? undefined : new TextEncoder().encode(encodeProviderErrorEvent({
         provider: result.systemProvider, model: result.actualModelId, reason: 'request_deadline',
-      }))
-    ) };
+      }));
+    }) };
   } catch (error) {
     deadline.dispose();
     throw error;
@@ -430,6 +431,7 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
               }
               controller.close();
             } catch (e: any) {
+              if (result.completion) result.completion.status = 'interrupted';
               // Providers clean-close on mid-stream death, so this is
               // belt-and-braces: never error() a client-facing stream.
               try {
@@ -445,12 +447,14 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
           // Client disconnect must reach the provider — cancel the gated
           // stream so the upstream reader/request actually stops.
           cancel(reason) {
+            if (result.completion) result.completion.status = 'interrupted';
             return reader.cancel(reason).catch(() => {});
           },
         });
 
         return {
           stream: fallbackStream,
+          completion: result.completion,
           thoughtSignaturePromise: result.thoughtSignaturePromise,
           debug: result.debug,
           actualModelId: hop.modelId,
@@ -464,6 +468,7 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
       // First (primary) hop succeeded — no switch.
       return {
         stream: gatedStream,
+        completion: result.completion,
         thoughtSignaturePromise: result.thoughtSignaturePromise,
         debug: result.debug,
         actualModelId: hop.modelId,
