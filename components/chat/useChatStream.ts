@@ -1,6 +1,7 @@
 "use client";
 
 import { resolveStyle, type Style } from "@/lib/ucol/routing/weaverStyle";
+import { ReprintDecoder, REPRINT_HEADER, REPRINT_PROTOCOL } from "@/lib/ucol/reprintProtocol";
 import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
 import { useRef, useState } from "react";
 import { Source } from "@/components/chat/SourceDisplay";
@@ -158,6 +159,7 @@ export function useChatStream({
         headers: {
           "Content-Type": "application/json",
           ...(weaver ? { ...operationHeaders(hasFiles ? "attach" : "chat"), "X-Weaver-Style": responseStyle ?? "Standard" } : {}),
+          ...(weaver && !hasFiles && !uploadedDocs.length ? { [REPRINT_HEADER]: REPRINT_PROTOCOL } : {}),
         },
         body: JSON.stringify({
           conversationId,
@@ -204,7 +206,38 @@ export function useChatStream({
       let done = false;
       let accum = "";
 
-      if (reader) {
+      const framed = response.headers.get(REPRINT_HEADER) === REPRINT_PROTOCOL;
+      if (framed) {
+        const protocol = new ReprintDecoder();
+        if (!reader) throw new Error("Weaver lost the response connection. Please try again.");
+        let terminalStatus: 'completed' | 'interrupted';
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            for (const frame of protocol.push(value)) {
+              if (frame.kind === 'reset') {
+                accum = "";
+                setStreamingContent("");
+              } else if (frame.kind === 'delta') {
+                accum += frame.text;
+                setStreamingContent(accum.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, ""));
+              }
+            }
+          }
+          terminalStatus = protocol.finish();
+        } catch (error) {
+          void reader.cancel(error).catch(() => {});
+          setStreamingContent("");
+          throw new Error("Weaver lost the response connection. Please try again.");
+        } finally {
+          reader.releaseLock();
+        }
+        if (terminalStatus !== 'completed') {
+          setStreamingContent("");
+          throw new Error("Weaver could not complete the answer. No credits were charged.");
+        }
+      } else if (reader) {
         while (!done) {
           const { value, done: doneReading } = await reader.read();
           done = doneReading;
@@ -253,7 +286,7 @@ export function useChatStream({
       // stream, stripping them from prose so they don't render as raw text.
       const mediaLines: MediaEnvelope[] = [];
       let accumWithoutMedia = accum;
-      const mediaEventLines = accum.match(/__MEDIA_EVENT__[^\n]*\n?/g) ?? [];
+      const mediaEventLines = framed ? [] : (accum.match(/__MEDIA_EVENT__[^\n]*\n?/g) ?? []);
       for (const line of mediaEventLines) {
         const envelope = decodeMediaEvent(line.trim());
         if (envelope) mediaLines.push(envelope);
@@ -264,7 +297,7 @@ export function useChatStream({
 
       // Extract any human-in-the-loop approval request.
       let approvalRequest: ApprovalEnvelope | undefined;
-      const approvalEventMatch = accumWithoutMedia.match(/__APPROVAL_EVENT__[^\n]*\n?/);
+      const approvalEventMatch = framed ? null : accumWithoutMedia.match(/__APPROVAL_EVENT__[^\n]*\n?/);
       if (approvalEventMatch) {
         approvalRequest = decodeApprovalEvent(approvalEventMatch[0].trim()) ?? undefined;
         if (approvalRequest) {
@@ -290,7 +323,7 @@ export function useChatStream({
       let providerError: ProviderErrorEvent | undefined;
       const providerErrorMatch = accumWithoutMedia.match(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/);
       if (providerErrorMatch) {
-        providerError = decodeProviderErrorEvent(providerErrorMatch[0].trim()) ?? undefined;
+        providerError = framed ? undefined : (decodeProviderErrorEvent(providerErrorMatch[0].trim()) ?? undefined);
         accumWithoutMedia = accumWithoutMedia.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, "");
       }
 
@@ -299,7 +332,7 @@ export function useChatStream({
       // trailing JSON envelope and surface only the clean `answer` so the user
       // never sees raw payload JSON or truncated-manifest noise.
       let cleanedAccum = accumWithoutMedia;
-      const donePayload = extractDonePayload(accumWithoutMedia);
+      const donePayload = framed ? null : extractDonePayload(accumWithoutMedia);
       if (donePayload) {
         cleanedAccum = donePayload.answer ?? donePayload.status ?? '';
       }

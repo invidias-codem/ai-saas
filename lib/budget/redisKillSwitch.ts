@@ -143,14 +143,16 @@ export class RedisKillSwitch {
    *   - Enforcement is disabled (ENABLE_LLM_BUDGET_ENFORCEMENT != "true")
    *   - Redis is unavailable (non-fatal degradation)
    */
-  async checkBudget(userId: string): Promise<BudgetCheckResult> {
+  async checkBudget(userId: string, requireLedger = false): Promise<BudgetCheckResult> {
     // Feature-flag short-circuit
     if (!ENFORCEMENT_ENABLED) {
+      if (requireLedger) throw new Error('Reprint requires budget enforcement');
       return { allowed: true, userSpendUSD: 0, globalSpendUSD: 0 };
     }
 
     const redis = getRedis();
     if (!redis) {
+      if (requireLedger) throw new Error('Reprint budget ledger unavailable');
       console.warn(
         "[BudgetKillSwitch] Redis unavailable — allowing request through"
       );
@@ -164,6 +166,9 @@ export class RedisKillSwitch {
         redis.get<string>(GLOBAL_KEY),
       ]);
 
+      if (requireLedger && [userRaw ?? '0', globalRaw ?? '0', PER_USER_LIMIT_USD, GLOBAL_LIMIT_USD].some(value => !Number.isFinite(Number(value)) || Number(value) < 0)) {
+        throw new Error('Invalid reprint budget ledger');
+      }
       const userSpendUSD = parseFloat(userRaw ?? "0") || 0;
       const globalSpendUSD = parseFloat(globalRaw ?? "0") || 0;
 
@@ -193,6 +198,7 @@ export class RedisKillSwitch {
 
       return { allowed: true, userSpendUSD, globalSpendUSD };
     } catch (err) {
+      if (requireLedger) throw err;
       // Non-fatal — Redis error should never block a user request
       console.warn(
         "[BudgetKillSwitch] checkBudget failed (allowing through):",
@@ -211,7 +217,8 @@ export class RedisKillSwitch {
     userId: string,
     inputTokens: number,
     outputTokens: number,
-    model: string
+    model: string,
+    requireLedger = false,
   ): Promise<SpendRecord> {
     const costUSD = calculateCostUSD(inputTokens, outputTokens, model);
     const record: SpendRecord = { inputTokens, outputTokens, model, costUSD };
@@ -219,7 +226,10 @@ export class RedisKillSwitch {
     if (costUSD <= 0) return record;
 
     const redis = getRedis();
-    if (!redis) return record;
+    if (!redis) {
+      if (requireLedger) throw new Error('Reprint spend ledger unavailable');
+      return record;
+    }
 
     try {
       const uk = userKey(userId);
@@ -249,6 +259,7 @@ export class RedisKillSwitch {
           ` (model=${model}, in=${inputTokens}, out=${outputTokens})`
       );
     } catch (err) {
+      if (requireLedger) throw err;
       // Non-fatal
       console.warn("[BudgetKillSwitch] recordSpend failed (non-blocking):", err);
     }

@@ -142,11 +142,14 @@ export type ConversationEngineOptions = {
 
   /** Optional persona session for the Chameleon Consultant layer. */
   personaSession?: import("@/lib/consultant/personaSession").PersonaSession;
+  /** Server-authorized, prepared-text-only automatic reprint. */
+  allowAutomaticReprint?: boolean;
 };
 
 export type ConversationEngineResult = {
   stream: ReadableStream;
   completion?: StreamCompletionState;
+  reprint?: (signal: AbortSignal) => Promise<ConversationEngineResult>;
   thoughtSignaturePromise?: Promise<string | null>;
   sources?: Source[];
   modelId?: string;
@@ -616,7 +619,6 @@ export async function generateConversationReply(
   // Sovereign telemetry: the initially-requested model (before any confidence
   // override or 429 fallback) and the serving provider id.
   const requestedModelId = actualModelId;
-  const systemProvider = providerResolution.providerId;
 
   const userQuery = messages[messages.length - 1]?.text || "";
   // Strip file metadata tags appended by the client (e.g., "[Attached File: ...]")
@@ -1039,9 +1041,6 @@ export async function generateConversationReply(
     catch { return 'general' as const; }
   })();
 
-  // Track stream start time for latency scoring in flush().
-  const streamStartMs = Date.now();
-
   // ── logQuery(): fire-and-forget — never blocks the user response ─────────────
   void (async () => {
     try {
@@ -1058,475 +1057,505 @@ export async function generateConversationReply(
   })();
   // ─────────────────────────────────────────────────────────────────────────────
 
-  let streamResult;
-  const trace = createTrace({
-    traceName: 'conversation',
-    userId,
-    sessionId: conversationId || undefined,
-    tags: [agentMode, actualModelId, wmDomain],
-    metadata: { hasAttachments, contextFactsCount: intelligentFacts.length },
-  });
-
-  const updateTrace = (patch: Record<string, unknown>) => {
-    try { trace?.update(patch); } catch {}
-  };
-  try {
-    const { executeWithFallback } = await import('@/lib/llm/routing/fallbackRouter');
-    const fallbackResult = await executeWithFallback({
-      primary: {
-        providerId: providerResolution.providerId,
-        modelId: actualModelId,
-        provider,
-      },
-      messages: history,
-      systemInstruction: enhancedSystemInstruction,
-      options: { temperature: 0.9, maxTokens: 2048 },
-      enableMiniMax: true,
-      signal: options.signal,
-      requestId: options.requestId,
+  // Reuse the already-authorized prepared context and immutable request history.
+  // Each attempt gets separate completion state, provider metadata and learning.
+  const primaryModelId = actualModelId;
+  async function executePreparedAttempt(attemptSignal: AbortSignal | undefined, allowReprint: boolean): Promise<ConversationEngineResult> {
+    let actualModelId = primaryModelId;
+    let systemProvider: string = providerResolution.providerId;
+    let interruptedSpend: Promise<unknown> | undefined;
+    const streamStartMs = Date.now();
+    let streamResult;
+    const trace = createTrace({
+      traceName: 'conversation',
+      userId,
+      sessionId: conversationId || undefined,
+      tags: [agentMode, actualModelId, wmDomain],
+      metadata: { hasAttachments, contextFactsCount: intelligentFacts.length },
     });
 
-    streamResult = fallbackResult;
-    // Persist the actual serving model so downstream side-effects, telemetry,
-    // and the client-facing headers reflect the real (possibly fallback) model.
-    if (fallbackResult.switched) {
-      actualModelId = fallbackResult.actualModelId;
-      console.warn(
-        `[ConversationEngine] Fallback engaged: ${fallbackResult.previousModelId} → ${fallbackResult.actualModelId} (${fallbackResult.systemProvider})`
-      );
-    }
+    const updateTrace = (patch: Record<string, unknown>) => {
+      try { trace?.update(patch); } catch {}
+    };
     try {
-      updateTrace({
-        metadata: {
-          completionStatus: 'streaming',
-          model: actualModelId,
-          ...(fallbackResult.switched
-            ? { fallbackFrom: fallbackResult.previousModelId, switched: true }
-            : {}),
+      const { executeWithFallback } = await import('@/lib/llm/routing/fallbackRouter');
+      const fallbackResult = await executeWithFallback({
+        primary: {
+          providerId: providerResolution.providerId,
+          modelId: actualModelId,
+          provider,
+        },
+        messages: history,
+        systemInstruction: enhancedSystemInstruction,
+        options: { temperature: 0.9, maxTokens: 2048 },
+        enableMiniMax: true,
+        signal: attemptSignal,
+        requestId: options.requestId,
+      });
+
+      streamResult = fallbackResult;
+      // Persist the actual serving model so downstream side-effects, telemetry,
+      // and the client-facing headers reflect the real (possibly fallback) model.
+      if (fallbackResult.switched) {
+        actualModelId = fallbackResult.actualModelId;
+        systemProvider = fallbackResult.systemProvider;
+        console.warn(
+          `[ConversationEngine] Fallback engaged: ${fallbackResult.previousModelId} → ${fallbackResult.actualModelId} (${fallbackResult.systemProvider})`
+        );
+      }
+      try {
+        updateTrace({
+          metadata: {
+            completionStatus: 'streaming',
+            model: actualModelId,
+            ...(fallbackResult.switched
+              ? { fallbackFrom: fallbackResult.previousModelId, switched: true }
+              : {}),
+          },
+        });
+      } catch {}
+    } catch (err: any) {
+      attemptSignal?.throwIfAborted();
+      try {
+        updateTrace({ metadata: { error: err?.message || String(err) } });
+      } catch {}
+
+      // Fallback chain exhausted — surface a graceful degradation message stream
+      // rather than a hard 500, so the client's streaming reader still consumes a body.
+      console.error(`[ConversationEngine] All providers exhausted: ${err?.message || String(err)}`);
+      const textEncoder = new TextEncoder();
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            textEncoder.encode('The AI provider is temporarily unavailable. Please try again in a few minutes.')
+          );
+          controller.close();
         },
       });
-    } catch {}
-  } catch (err: any) {
-    options.signal?.throwIfAborted();
-    try {
-      updateTrace({ metadata: { error: err?.message || String(err) } });
-    } catch {}
+      return {
+        stream,
+        sources: [],
+        debug: {
+          model: actualModelId,
+          userQuery,
+          error: 'all_providers_exhausted',
+        },
+      };
+    }
 
-    // Fallback chain exhausted — surface a graceful degradation message stream
-    // rather than a hard 500, so the client's streaming reader still consumes a body.
-    console.error(`[ConversationEngine] All providers exhausted: ${err?.message || String(err)}`);
+    // ── Sovereign telemetry: emit UDIF 2.0 interaction-audit (non-blocking) ──
+      // Captures requested vs actual model routing + serving provider. The client
+      // IndexedDB persistence + enterprise Supabase flush are wired in later phases.
+      try {
+        const { calculateInteractionCost } = await import("@/lib/subscription/credits");
+        const creditCost = calculateInteractionCost({
+          hasAttachments,
+          mode: agentMode as any,
+        });
+        emitInteractionAudit({
+          requestedModelId,
+          actualModelId,
+          systemProvider,
+          agentName: agentMode,
+          agentRole: "chat",
+          creditCost,
+          contextRole: deriveContextRole({ workspaceId, agentMode }),
+          macroWorkflowId: conversationId ?? undefined,
+        });
+      } catch (telemetryErr) {
+        // Telemetry must never break the main flow.
+        if (process.env.NODE_ENV !== "production") {
+          console.debug("[telemetry] conversationEngine emit failed (non-blocking):", telemetryErr);
+        }
+      }
+
+      const { stream: originalStream, thoughtSignaturePromise, completion } = streamResult;
+
+    // Wrap stream to capture full text for side effects
     const textEncoder = new TextEncoder();
-    const stream = new ReadableStream({
-      start(controller) {
-        controller.enqueue(
-          textEncoder.encode('The AI provider is temporarily unavailable. Please try again in a few minutes.')
-        );
-        controller.close();
+    const textDecoder = new TextDecoder();
+    let fullText = '';
+
+    // Snapshot facts at call time so the closure captures the ranked list
+    const factsForRouting = intelligentFacts.slice(0, 5);
+
+    const transformedStream = new TransformStream({
+      transform(chunk, controller) {
+        const text = textDecoder.decode(chunk, { stream: true });
+        fullText += text;
+        controller.enqueue(chunk);
       },
+      flush() {
+        fullText += textDecoder.decode();
+        // A clean HTTP close is not proof of provider completion. The provider
+        // owns this receipt independently of prose and transport sentinels.
+        if (completion && completion.status !== 'completed') {
+          updateTrace({ metadata: { completionStatus: 'interrupted' } });
+          if (!options.disableSideEffects) {
+            const partialText = fullText.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, '').replace(/__MODEL_SWITCH_EVENT__:[^\n]*\n?/g, '');
+            const tokensUsed = estimateTokenCount(userQuery + partialText);
+            // Keep estimating incurred provider spend even when customer credits
+            // are not charged. Never promote an interrupted answer to memory.
+            interruptedSpend = allowReprint
+              ? budgetKillSwitch.recordSpend(userId, Math.round(tokensUsed * 0.30), Math.round(tokensUsed * 0.70), actualModelId, true)
+              : budgetKillSwitch.recordSpend(userId, Math.round(tokensUsed * 0.30), Math.round(tokensUsed * 0.70), actualModelId);
+            waitUntil(interruptedSpend.catch((err) => console.warn('[BudgetKillSwitch] interrupted spend record failed (non-blocking):', err)));
+          }
+          return;
+        }
+        // Clean fullText once before any side effects
+        const cleanedFullText = fullText ? fullText.replace(/<thought_signature>[\s\S]*?<\/thought_signature>/gi, '').trim() : '';
+
+        try { updateTrace({ metadata: { completionStatus: 'completed', responseLength: cleanedFullText.length } }); } catch {}
+
+        // Side effects after stream completes
+        if (!options.disableSideEffects && fullText) {
+          waitUntil((async () => {
+            try {
+              const tokensUsed = estimateTokenCount(userQuery + cleanedFullText);
+
+              // ── Budget Kill Switch: record actual spend (fire-and-forget) ────
+              // Uses estimated token counts since providers stream without usage metadata.
+              // estimateTokenCount approximates total tokens; split 30/70 input/output.
+              const estimatedInputTokens  = Math.round(tokensUsed * 0.30);
+              const estimatedOutputTokens = Math.round(tokensUsed * 0.70);
+              budgetKillSwitch
+                .recordSpend(userId, estimatedInputTokens, estimatedOutputTokens, actualModelId)
+                .catch((err) =>
+                  console.warn("[BudgetKillSwitch] recordSpend failed (non-blocking):", err)
+                );
+              // ─────────────────────────────────────────────────────────────────
+
+              const tags = extractTags(userQuery);
+              const summary = generateSummary([
+                { role: 'user', content: userQuery },
+                { role: 'assistant', content: cleanedFullText },
+              ]);
+
+              // ── RFC-001 WMRT: Tag all messages with trust tier before storage ──
+              // Raw LLM output is always UNVERIFIED at write time.
+              // Only DeltaEngine can promote to CONFIRMED/SUPPORTED after scoring.
+              const rawMessages = messages.map((msg) => ({
+                role: (msg.role === 'bot' ? 'assistant' : 'user') as 'user' | 'assistant' | 'system',
+                content: msg.text,
+              }));
+              const taggedHistory = tagMessagesForStorage(rawMessages, actualModelId);
+              // Append the current turn — assistant response tagged as UNVERIFIED
+              taggedHistory.push(
+                { role: 'user', content: userQuery, trust_tier: 'UNVERIFIED', tagged_at: new Date().toISOString() },
+                tagLLMMessage(cleanedFullText, actualModelId),
+              );
+              const wmrtMeta = extractWMRTMetadata(taggedHistory, actualModelId);
+              // ──────────────────────────────────────────────────────────────────
+
+              await captureMemory(
+                userId,
+                'conversation',
+                userQuery.substring(0, 50) || 'Conversation',
+                summary,
+                taggedHistory,
+                tokensUsed,
+                tags,
+                {
+                  userName: userContext.fullName,
+                  userEmail: userContext.email,
+                  responseLength: cleanedFullText.length,
+                  interactionStyle: userContext.interactionStyle,
+                  agentMode,
+                  ...wmrtMeta,
+                }
+              );
+
+              // LLM-powered fact extraction + graph updates — runs unless ENABLE_HEAVY_CONTEXT=false.
+              // These populate the knowledge graph that the DeltaEngine queries.
+              if (process.env.ENABLE_HEAVY_CONTEXT !== 'false') {
+                try {
+                  const extractedFacts = await extractFactsFromConversation(userQuery, cleanedFullText);
+                  console.log(`[ConversationEngine] Extracted ${extractedFacts.length} structured facts`);
+                } catch (factErr) {
+                  console.warn('[ConversationEngine] Fact extraction failed (non-blocking):', factErr);
+                }
+              }
+
+              // Knowledge graph update — extract ALL tags and link co-occurring concepts
+              if (process.env.ENABLE_HEAVY_CONTEXT !== 'false' && tags.length > 0) {
+                const nodeIds: (string | null)[] = await Promise.all(
+                  tags.slice(0, 10).map(tag =>
+                    addNode(userId, tag, 'concept', `Extracted from conversation: "${userQuery.substring(0, 80)}"`)
+                  )
+                );
+
+                // Strengthen edges between co-occurring concepts (weight increases with repetition)
+                const validNodes = nodeIds.filter((id): id is string => id !== null);
+                if (validNodes.length > 1) {
+                  const edgePromises: Promise<string | null>[] = [];
+                  for (let i = 0; i < validNodes.length; i++) {
+                    for (let j = i + 1; j < validNodes.length; j++) {
+                      edgePromises.push(
+                        strengthenEdge(userId, validNodes[i], validNodes[j], 'co-occurred')
+                      );
+                    }
+                  }
+                  await Promise.allSettled(edgePromises);
+                }
+              }
+              // ── World Model: Delta Engine + Benchmark (Phase 3 — fully wired) ──
+              // Run delta audit and feed real claim verdicts into the benchmark.
+              // Both run in the same waitUntil block — still fully non-blocking.
+              if (process.env.ENABLE_DELTA_AUDIT !== 'false') {
+                try {
+                  // 1. Score claims — returns real ClaimAuditResult[] from the graph
+                  const deltaResults = await deltaEngine.scoreClaims(
+                    fullText,
+                    userId,
+                    actualModelId,
+                  );
+
+                  // 2. Build a real AIOutputAudit from delta results
+                  //    Bridge: delta/types ClaimAuditResult → world-model/types ClaimAuditResult
+                  const overallDeltaScore = deltaEngine.computeDeltaScore(deltaResults);
+                  const hallucinationCount = deltaResults.filter(
+                    r => r.verdict === 'CONTRADICTED' || r.verdict === 'MISATTRIBUTED'
+                  ).length;
+                  const hallucinationRate = deltaResults.length > 0
+                    ? hallucinationCount / deltaResults.length
+                    : 0;
+
+                  const realAudit: AIOutputAudit = {
+                    id: crypto.randomUUID(),
+                    created_at: new Date(),
+                    session_id: userId,
+                    model: actualModelId,
+                    // Map delta internal ClaimAuditResult → outer ClaimAuditResult shape
+                    claims: deltaResults.map(r => ({
+                      claim_text: r.claim.text,
+                      verdict: r.verdict,
+                      confidence: r.claim.confidence,
+                      delta_score: r.deltaScore,
+                      domain: r.claim.domain,
+                      supporting_edge_id: r.graphEdgeId,
+                      contradicting_node_id: r.contradictsNodeId,
+                      explanation: r.explanation,
+                    })),
+                    overall_delta_score: overallDeltaScore,
+                    hallucination_rate: hallucinationRate,
+                    domain: wmDomain,
+                  };
+
+                  // 3. Feed real audit into benchmark (replaces stub)
+                  await wmBenchmark.scoreResponse({
+                    sessionId: userId,
+                    model: actualModelId,
+                    domain: wmDomain,
+                    audit: realAudit,
+                    latencyMs: Date.now() - streamStartMs,
+                  });
+
+                  // 4. Trust tier promotion: upgrade taggedHistory messages that were
+                  //    confirmed/supported by the delta engine.
+                  //    CONFIRMED claims → promote last assistant turn to SUPPORTED.
+                  //    (Full CONFIRMED requires ≥3 corroborations per RFC-001.)
+                  const hasConfirmedClaims = deltaResults.some(r => r.verdict === 'CONFIRMED');
+                  const hasSupportedClaims = deltaResults.some(r => r.verdict === 'SUPPORTED');
+                  if (hasConfirmedClaims || hasSupportedClaims) {
+                    const promotionTier = hasConfirmedClaims ? 'SUPPORTED' : 'SUPPORTED';
+                    // Re-tag the assistant message with promoted tier + avg delta score
+                    const lastAssistantIdx = taggedHistory.map(m => m.role).lastIndexOf('assistant');
+                    if (lastAssistantIdx >= 0) {
+                      const { promoteMessageTrust } = await import('@/lib/world-model/trustTag');
+                      taggedHistory[lastAssistantIdx] = promoteMessageTrust(
+                        taggedHistory[lastAssistantIdx],
+                        promotionTier,
+                        overallDeltaScore,
+                      );
+                    }
+                  }
+
+                  if (overallDeltaScore > 0.6) {
+                    console.warn(
+                      `[DeltaEngine] High delta score for ${actualModelId}: ${overallDeltaScore.toFixed(2)} ` +
+                      `(${hallucinationCount}/${deltaResults.length} hallucinations)`
+                    );
+                  }
+
+                } catch (err) {
+                  // Delta Engine must never crash the response pipeline
+                  console.error('[DeltaEngine/Benchmark] wired audit failed (non-blocking):', err);
+                }
+              }
+
+              // ── OutputCritic + PersonaConsistencyCritic: parallel async quality gate ──
+              // Never awaited — critic must never add latency to the hot path.
+              // Both critics run in parallel to minimize TTFB impact.
+              if (options.personaSession) {
+                // Run persona consistency critic alongside existing critic
+                Promise.all([
+                  critiqueLLMOutput(cleanedFullText, { userId, taskType: agentMode }),
+                  (async () => {
+                    const { evaluatePersonaConsistency } = await import("@/lib/consultant/PersonaConsistencyCritic");
+                    return evaluatePersonaConsistency(options.personaSession!, userQuery, cleanedFullText);
+                  })(),
+                ]).then(([outputVerdict, personaVerdict]) => {
+                  // Handle existing OutputCritic verdict
+                  if (outputVerdict.severity === 'block') {
+                    console.error('[OutputCritic] BLOCK verdict:', outputVerdict.overallReason);
+                  }
+                  if (!outputVerdict.passed) {
+                    console.warn('[OutputCritic] Warnings:', outputVerdict.checks.filter(c => !c.passed));
+                  }
+
+                  // Handle PersonaConsistencyCritic verdict — tiered action
+                  // Note: Response is already streaming to client. We emit
+                  // telemetry events that the client subscribes to for UI warnings.
+                  if (personaVerdict.driftLevel === 'SEVERE_VIOLATION') {
+                    console.error('[PersonaCritic] SEVERE VIOLATION:', personaVerdict.reason);
+                    // Emit telemetry for client-side warning banner
+                    // Client receives this via SSE and overlays a system warning
+                    logEvent({
+                      eventType: 'persona_critic_verdict',
+                      userId,
+                      metadata: {
+                        driftLevel: 'SEVERE_VIOLATION',
+                        reason: personaVerdict.reason,
+                        conversationId,
+                        personaId: options.personaSession?.personaId,
+                        action: 'warn_user',
+                      },
+                    });
+                  } else if (personaVerdict.driftLevel === 'DRIFT_DETECTED') {
+                    console.warn('[PersonaCritic] Drift detected:', personaVerdict.reason);
+                    // Emit telemetry for client-side soft warning
+                    logEvent({
+                      eventType: 'persona_critic_verdict',
+                      userId,
+                      metadata: {
+                        driftLevel: 'DRIFT_DETECTED',
+                        reason: personaVerdict.reason,
+                        conversationId,
+                        personaId: options.personaSession?.personaId,
+                        action: 'flag_response',
+                      },
+                    });
+                  }
+                }).catch(() => { /* critic never crashes the hot path */ });
+              } else {
+                // No persona session — run existing critic only
+                critiqueLLMOutput(cleanedFullText, { userId, taskType: agentMode }).then(verdict => {
+                  if (verdict.severity === 'block') {
+                    console.error('[OutputCritic] BLOCK verdict:', verdict.overallReason);
+                  }
+                  if (!verdict.passed) {
+                    console.warn('[OutputCritic] Warnings:', verdict.checks.filter(c => !c.passed));
+                  }
+                }).catch(() => { /* critic never crashes the hot path */ });
+              }
+              // ────────────────────────────────────────────────────────────────────
+
+            } catch (e) {
+              console.error('Side effect processing failed', e);
+            }
+          })());
+        }
+
+        // ── UCOL Agent Router: confidence-aware fire-and-forget dispatch ──────────
+        // Passes the ranked memory facts so the router can use confidence scoring
+        // to make a smarter dispatch decision. Never blocks the user response.
+        if (!options.disableSideEffects && fullText && process.env.JKLAW_API_KEY) {
+          waitUntil((async () => {
+            try {
+              // Pass factsForRouting — enables the two-axis (task + confidence) routing
+              // Note: Only pass userQuery as context, NOT the full text
+              // The router only needs the user's intent, not the document content
+              const decision = await classifyQuery(
+                sanitizedQuery,
+                sanitizedQuery, // Pass sanitized query only — NOT cleanedFullText (prevents context distraction)
+                factsForRouting,
+              );
+
+              if (decision.targetNode === 'jklaw') {
+                const { getAgentRouter } = await import('@/lib/ucol/agentRouter');
+                const router = getAgentRouter();
+                const dispatch = await router.dispatchToJKlaw(
+                  {
+                    query: userQuery,
+                    context: cleanedFullText.substring(0, 400),
+                    userId, // tenant scope — required
+                    goalContext: {
+                      // Surface the "why" behind this task to JKlaw (T-007)
+                      sessionIntent: messages.at(-2)?.text?.substring(0, 150),
+                      recentTopics: extractTags(userQuery).slice(0, 5),
+                      userTier: 'free', // Tier inference from T-004 budgetGuard; wire here when exposed on userContext
+                    },
+                  },
+                  decision,
+                  false // fire-and-forget
+                );
+                if (dispatch.dispatched) {
+                  console.log('[UCOL] JKlaw dispatch acknowledged', { taskType: decision.taskType });
+                } else {
+                  console.warn('[UCOL] JKlaw dispatch not acknowledged', { taskType: decision.taskType, error: dispatch.error });
+                }
+              }
+            } catch (e) {
+              // Non-blocking — never surface routing errors to users
+              console.warn('[UCOL] Agent router dispatch failed (non-blocking):', e);
+            }
+          })());
+        }
+      }
     });
+
+    const stream = originalStream.pipeThrough(transformedStream);
+
+    try { updateTrace({ metadata: { completionStatus: 'streaming', model: actualModelId } }); } catch {}
+
+    let reprintUsed = false;
     return {
       stream,
-      sources: [],
+      completion,
+      ...(allowReprint && completion ? {
+        reprint: async (signal: AbortSignal) => {
+          signal.throwIfAborted();
+          if (reprintUsed || completion.status !== 'interrupted' || !interruptedSpend) {
+            throw new Error('Reprint unavailable');
+          }
+          reprintUsed = true;
+          // Do not race the recorded cost of the discarded attempt.
+          await withAbort(interruptedSpend, signal);
+          const budget = await withAbort(budgetKillSwitch.checkBudget(userId, true), signal);
+          if (!budget.allowed) throw new Error('Reprint budget unavailable');
+          signal.throwIfAborted();
+          return executePreparedAttempt(signal, false);
+        },
+      } : {}),
+      thoughtSignaturePromise,
+      modelId: actualModelId,
+      requestedModelId,
+      actualModelId,
+      systemProvider,
+      sources: [
+        ...intelligentFacts.map(f => ({ id: f.id || `fact-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`, title: (f.content || "").substring(0, 50) + "...", type: 'fact', similarity: 1 })),
+        ...(memorySources || [])
+      ],
       debug: {
         model: actualModelId,
         userQuery,
-        error: 'all_providers_exhausted',
+        // Surface confidence signal in debug output for observability
+        ...(confidenceSignal ? {
+          confidenceSignal: {
+            contextConfidence: confidenceSignal.contextConfidence,
+            recommendedTier: confidenceSignal.recommendedTier,
+            overrideApplied: confidenceOverrideApplied,
+          }
+        } : {}),
+        context: {
+          factsCount: intelligentFacts.length,
+          graphEntitiesCount: preparedContext.metrics.graphRelatedCount,
+          researchResultsCount: preparedContext.metrics.researchResultsCount,
+        },
       },
     };
   }
-
-  // ── Sovereign telemetry: emit UDIF 2.0 interaction-audit (non-blocking) ──
-    // Captures requested vs actual model routing + serving provider. The client
-    // IndexedDB persistence + enterprise Supabase flush are wired in later phases.
-    try {
-      const { calculateInteractionCost } = await import("@/lib/subscription/credits");
-      const creditCost = calculateInteractionCost({
-        hasAttachments,
-        mode: agentMode as any,
-      });
-      emitInteractionAudit({
-        requestedModelId,
-        actualModelId,
-        systemProvider,
-        agentName: agentMode,
-        agentRole: "chat",
-        creditCost,
-        contextRole: deriveContextRole({ workspaceId, agentMode }),
-        macroWorkflowId: conversationId ?? undefined,
-      });
-    } catch (telemetryErr) {
-      // Telemetry must never break the main flow.
-      if (process.env.NODE_ENV !== "production") {
-        console.debug("[telemetry] conversationEngine emit failed (non-blocking):", telemetryErr);
-      }
-    }
-
-    const { stream: originalStream, thoughtSignaturePromise, completion } = streamResult;
-
-  // Wrap stream to capture full text for side effects
-  const textEncoder = new TextEncoder();
-  const textDecoder = new TextDecoder();
-  let fullText = '';
-
-  // Snapshot facts at call time so the closure captures the ranked list
-  const factsForRouting = intelligentFacts.slice(0, 5);
-
-  const transformedStream = new TransformStream({
-    transform(chunk, controller) {
-      const text = textDecoder.decode(chunk, { stream: true });
-      fullText += text;
-      controller.enqueue(chunk);
-    },
-    flush() {
-      fullText += textDecoder.decode();
-      // A clean HTTP close is not proof of provider completion. The provider
-      // owns this receipt independently of prose and transport sentinels.
-      if (completion && completion.status !== 'completed') {
-        updateTrace({ metadata: { completionStatus: 'interrupted' } });
-        if (!options.disableSideEffects) {
-          const partialText = fullText.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, '').replace(/__MODEL_SWITCH_EVENT__:[^\n]*\n?/g, '');
-          const tokensUsed = estimateTokenCount(userQuery + partialText);
-          // Keep estimating incurred provider spend even when customer credits
-          // are not charged. Never promote an interrupted answer to memory.
-          waitUntil(budgetKillSwitch.recordSpend(userId, Math.round(tokensUsed * 0.30), Math.round(tokensUsed * 0.70), actualModelId)
-            .catch((err) => console.warn('[BudgetKillSwitch] interrupted spend record failed (non-blocking):', err)));
-        }
-        return;
-      }
-      // Clean fullText once before any side effects
-      const cleanedFullText = fullText ? fullText.replace(/<thought_signature>[\s\S]*?<\/thought_signature>/gi, '').trim() : '';
-
-      try { updateTrace({ metadata: { completionStatus: 'completed', responseLength: cleanedFullText.length } }); } catch {}
-
-      // Side effects after stream completes
-      if (!options.disableSideEffects && fullText) {
-        waitUntil((async () => {
-          try {
-            const tokensUsed = estimateTokenCount(userQuery + cleanedFullText);
-
-            // ── Budget Kill Switch: record actual spend (fire-and-forget) ────
-            // Uses estimated token counts since providers stream without usage metadata.
-            // estimateTokenCount approximates total tokens; split 30/70 input/output.
-            const estimatedInputTokens  = Math.round(tokensUsed * 0.30);
-            const estimatedOutputTokens = Math.round(tokensUsed * 0.70);
-            budgetKillSwitch
-              .recordSpend(userId, estimatedInputTokens, estimatedOutputTokens, actualModelId)
-              .catch((err) =>
-                console.warn("[BudgetKillSwitch] recordSpend failed (non-blocking):", err)
-              );
-            // ─────────────────────────────────────────────────────────────────
-
-            const tags = extractTags(userQuery);
-            const summary = generateSummary([
-              { role: 'user', content: userQuery },
-              { role: 'assistant', content: cleanedFullText },
-            ]);
-
-            // ── RFC-001 WMRT: Tag all messages with trust tier before storage ──
-            // Raw LLM output is always UNVERIFIED at write time.
-            // Only DeltaEngine can promote to CONFIRMED/SUPPORTED after scoring.
-            const rawMessages = messages.map((msg) => ({
-              role: (msg.role === 'bot' ? 'assistant' : 'user') as 'user' | 'assistant' | 'system',
-              content: msg.text,
-            }));
-            const taggedHistory = tagMessagesForStorage(rawMessages, actualModelId);
-            // Append the current turn — assistant response tagged as UNVERIFIED
-            taggedHistory.push(
-              { role: 'user', content: userQuery, trust_tier: 'UNVERIFIED', tagged_at: new Date().toISOString() },
-              tagLLMMessage(cleanedFullText, actualModelId),
-            );
-            const wmrtMeta = extractWMRTMetadata(taggedHistory, actualModelId);
-            // ──────────────────────────────────────────────────────────────────
-
-            await captureMemory(
-              userId,
-              'conversation',
-              userQuery.substring(0, 50) || 'Conversation',
-              summary,
-              taggedHistory,
-              tokensUsed,
-              tags,
-              {
-                userName: userContext.fullName,
-                userEmail: userContext.email,
-                responseLength: cleanedFullText.length,
-                interactionStyle: userContext.interactionStyle,
-                agentMode,
-                ...wmrtMeta,
-              }
-            );
-
-            // LLM-powered fact extraction + graph updates — runs unless ENABLE_HEAVY_CONTEXT=false.
-            // These populate the knowledge graph that the DeltaEngine queries.
-            if (process.env.ENABLE_HEAVY_CONTEXT !== 'false') {
-              try {
-                const extractedFacts = await extractFactsFromConversation(userQuery, cleanedFullText);
-                console.log(`[ConversationEngine] Extracted ${extractedFacts.length} structured facts`);
-              } catch (factErr) {
-                console.warn('[ConversationEngine] Fact extraction failed (non-blocking):', factErr);
-              }
-            }
-
-            // Knowledge graph update — extract ALL tags and link co-occurring concepts
-            if (process.env.ENABLE_HEAVY_CONTEXT !== 'false' && tags.length > 0) {
-              const nodeIds: (string | null)[] = await Promise.all(
-                tags.slice(0, 10).map(tag =>
-                  addNode(userId, tag, 'concept', `Extracted from conversation: "${userQuery.substring(0, 80)}"`)
-                )
-              );
-
-              // Strengthen edges between co-occurring concepts (weight increases with repetition)
-              const validNodes = nodeIds.filter((id): id is string => id !== null);
-              if (validNodes.length > 1) {
-                const edgePromises: Promise<string | null>[] = [];
-                for (let i = 0; i < validNodes.length; i++) {
-                  for (let j = i + 1; j < validNodes.length; j++) {
-                    edgePromises.push(
-                      strengthenEdge(userId, validNodes[i], validNodes[j], 'co-occurred')
-                    );
-                  }
-                }
-                await Promise.allSettled(edgePromises);
-              }
-            }
-            // ── World Model: Delta Engine + Benchmark (Phase 3 — fully wired) ──
-            // Run delta audit and feed real claim verdicts into the benchmark.
-            // Both run in the same waitUntil block — still fully non-blocking.
-            if (process.env.ENABLE_DELTA_AUDIT !== 'false') {
-              try {
-                // 1. Score claims — returns real ClaimAuditResult[] from the graph
-                const deltaResults = await deltaEngine.scoreClaims(
-                  fullText,
-                  userId,
-                  actualModelId,
-                );
-
-                // 2. Build a real AIOutputAudit from delta results
-                //    Bridge: delta/types ClaimAuditResult → world-model/types ClaimAuditResult
-                const overallDeltaScore = deltaEngine.computeDeltaScore(deltaResults);
-                const hallucinationCount = deltaResults.filter(
-                  r => r.verdict === 'CONTRADICTED' || r.verdict === 'MISATTRIBUTED'
-                ).length;
-                const hallucinationRate = deltaResults.length > 0
-                  ? hallucinationCount / deltaResults.length
-                  : 0;
-
-                const realAudit: AIOutputAudit = {
-                  id: crypto.randomUUID(),
-                  created_at: new Date(),
-                  session_id: userId,
-                  model: actualModelId,
-                  // Map delta internal ClaimAuditResult → outer ClaimAuditResult shape
-                  claims: deltaResults.map(r => ({
-                    claim_text: r.claim.text,
-                    verdict: r.verdict,
-                    confidence: r.claim.confidence,
-                    delta_score: r.deltaScore,
-                    domain: r.claim.domain,
-                    supporting_edge_id: r.graphEdgeId,
-                    contradicting_node_id: r.contradictsNodeId,
-                    explanation: r.explanation,
-                  })),
-                  overall_delta_score: overallDeltaScore,
-                  hallucination_rate: hallucinationRate,
-                  domain: wmDomain,
-                };
-
-                // 3. Feed real audit into benchmark (replaces stub)
-                await wmBenchmark.scoreResponse({
-                  sessionId: userId,
-                  model: actualModelId,
-                  domain: wmDomain,
-                  audit: realAudit,
-                  latencyMs: Date.now() - streamStartMs,
-                });
-
-                // 4. Trust tier promotion: upgrade taggedHistory messages that were
-                //    confirmed/supported by the delta engine.
-                //    CONFIRMED claims → promote last assistant turn to SUPPORTED.
-                //    (Full CONFIRMED requires ≥3 corroborations per RFC-001.)
-                const hasConfirmedClaims = deltaResults.some(r => r.verdict === 'CONFIRMED');
-                const hasSupportedClaims = deltaResults.some(r => r.verdict === 'SUPPORTED');
-                if (hasConfirmedClaims || hasSupportedClaims) {
-                  const promotionTier = hasConfirmedClaims ? 'SUPPORTED' : 'SUPPORTED';
-                  // Re-tag the assistant message with promoted tier + avg delta score
-                  const lastAssistantIdx = taggedHistory.map(m => m.role).lastIndexOf('assistant');
-                  if (lastAssistantIdx >= 0) {
-                    const { promoteMessageTrust } = await import('@/lib/world-model/trustTag');
-                    taggedHistory[lastAssistantIdx] = promoteMessageTrust(
-                      taggedHistory[lastAssistantIdx],
-                      promotionTier,
-                      overallDeltaScore,
-                    );
-                  }
-                }
-
-                if (overallDeltaScore > 0.6) {
-                  console.warn(
-                    `[DeltaEngine] High delta score for ${actualModelId}: ${overallDeltaScore.toFixed(2)} ` +
-                    `(${hallucinationCount}/${deltaResults.length} hallucinations)`
-                  );
-                }
-
-              } catch (err) {
-                // Delta Engine must never crash the response pipeline
-                console.error('[DeltaEngine/Benchmark] wired audit failed (non-blocking):', err);
-              }
-            }
-
-            // ── OutputCritic + PersonaConsistencyCritic: parallel async quality gate ──
-            // Never awaited — critic must never add latency to the hot path.
-            // Both critics run in parallel to minimize TTFB impact.
-            if (options.personaSession) {
-              // Run persona consistency critic alongside existing critic
-              Promise.all([
-                critiqueLLMOutput(cleanedFullText, { userId, taskType: agentMode }),
-                (async () => {
-                  const { evaluatePersonaConsistency } = await import("@/lib/consultant/PersonaConsistencyCritic");
-                  return evaluatePersonaConsistency(options.personaSession!, userQuery, cleanedFullText);
-                })(),
-              ]).then(([outputVerdict, personaVerdict]) => {
-                // Handle existing OutputCritic verdict
-                if (outputVerdict.severity === 'block') {
-                  console.error('[OutputCritic] BLOCK verdict:', outputVerdict.overallReason);
-                }
-                if (!outputVerdict.passed) {
-                  console.warn('[OutputCritic] Warnings:', outputVerdict.checks.filter(c => !c.passed));
-                }
-
-                // Handle PersonaConsistencyCritic verdict — tiered action
-                // Note: Response is already streaming to client. We emit
-                // telemetry events that the client subscribes to for UI warnings.
-                if (personaVerdict.driftLevel === 'SEVERE_VIOLATION') {
-                  console.error('[PersonaCritic] SEVERE VIOLATION:', personaVerdict.reason);
-                  // Emit telemetry for client-side warning banner
-                  // Client receives this via SSE and overlays a system warning
-                  logEvent({
-                    eventType: 'persona_critic_verdict',
-                    userId,
-                    metadata: {
-                      driftLevel: 'SEVERE_VIOLATION',
-                      reason: personaVerdict.reason,
-                      conversationId,
-                      personaId: options.personaSession?.personaId,
-                      action: 'warn_user',
-                    },
-                  });
-                } else if (personaVerdict.driftLevel === 'DRIFT_DETECTED') {
-                  console.warn('[PersonaCritic] Drift detected:', personaVerdict.reason);
-                  // Emit telemetry for client-side soft warning
-                  logEvent({
-                    eventType: 'persona_critic_verdict',
-                    userId,
-                    metadata: {
-                      driftLevel: 'DRIFT_DETECTED',
-                      reason: personaVerdict.reason,
-                      conversationId,
-                      personaId: options.personaSession?.personaId,
-                      action: 'flag_response',
-                    },
-                  });
-                }
-              }).catch(() => { /* critic never crashes the hot path */ });
-            } else {
-              // No persona session — run existing critic only
-              critiqueLLMOutput(cleanedFullText, { userId, taskType: agentMode }).then(verdict => {
-                if (verdict.severity === 'block') {
-                  console.error('[OutputCritic] BLOCK verdict:', verdict.overallReason);
-                }
-                if (!verdict.passed) {
-                  console.warn('[OutputCritic] Warnings:', verdict.checks.filter(c => !c.passed));
-                }
-              }).catch(() => { /* critic never crashes the hot path */ });
-            }
-            // ────────────────────────────────────────────────────────────────────
-
-          } catch (e) {
-            console.error('Side effect processing failed', e);
-          }
-        })());
-      }
-
-      // ── UCOL Agent Router: confidence-aware fire-and-forget dispatch ──────────
-      // Passes the ranked memory facts so the router can use confidence scoring
-      // to make a smarter dispatch decision. Never blocks the user response.
-      if (!options.disableSideEffects && fullText && process.env.JKLAW_API_KEY) {
-        waitUntil((async () => {
-          try {
-            // Pass factsForRouting — enables the two-axis (task + confidence) routing
-            // Note: Only pass userQuery as context, NOT the full text
-            // The router only needs the user's intent, not the document content
-            const decision = await classifyQuery(
-              sanitizedQuery,
-              sanitizedQuery, // Pass sanitized query only — NOT cleanedFullText (prevents context distraction)
-              factsForRouting,
-            );
-
-            if (decision.targetNode === 'jklaw') {
-              const { getAgentRouter } = await import('@/lib/ucol/agentRouter');
-              const router = getAgentRouter();
-              const dispatch = await router.dispatchToJKlaw(
-                {
-                  query: userQuery,
-                  context: cleanedFullText.substring(0, 400),
-                  userId, // tenant scope — required
-                  goalContext: {
-                    // Surface the "why" behind this task to JKlaw (T-007)
-                    sessionIntent: messages.at(-2)?.text?.substring(0, 150),
-                    recentTopics: extractTags(userQuery).slice(0, 5),
-                    userTier: 'free', // Tier inference from T-004 budgetGuard; wire here when exposed on userContext
-                  },
-                },
-                decision,
-                false // fire-and-forget
-              );
-              if (dispatch.dispatched) {
-                console.log('[UCOL] JKlaw dispatch acknowledged', { taskType: decision.taskType });
-              } else {
-                console.warn('[UCOL] JKlaw dispatch not acknowledged', { taskType: decision.taskType, error: dispatch.error });
-              }
-            }
-          } catch (e) {
-            // Non-blocking — never surface routing errors to users
-            console.warn('[UCOL] Agent router dispatch failed (non-blocking):', e);
-          }
-        })());
-      }
-    }
-  });
-
-  const stream = originalStream.pipeThrough(transformedStream);
-
-  try { updateTrace({ metadata: { completionStatus: 'streaming', model: actualModelId } }); } catch {}
-
-  return {
-    stream,
-    completion,
-    thoughtSignaturePromise,
-    modelId: actualModelId,
-    requestedModelId,
-    actualModelId,
-    systemProvider,
-    sources: [
-      ...intelligentFacts.map(f => ({ id: f.id || `fact-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`, title: (f.content || "").substring(0, 50) + "...", type: 'fact', similarity: 1 })),
-      ...(memorySources || [])
-    ],
-    debug: {
-      model: actualModelId,
-      userQuery,
-      // Surface confidence signal in debug output for observability
-      ...(confidenceSignal ? {
-        confidenceSignal: {
-          contextConfidence: confidenceSignal.contextConfidence,
-          recommendedTier: confidenceSignal.recommendedTier,
-          overrideApplied: confidenceOverrideApplied,
-        }
-      } : {}),
-      context: {
-        factsCount: intelligentFacts.length,
-        graphEntitiesCount: preparedContext.metrics.graphRelatedCount,
-        researchResultsCount: preparedContext.metrics.researchResultsCount,
-      },
-    },
-  };
+  return executePreparedAttempt(options.signal, Boolean(options.allowAutomaticReprint && !options.disableSideEffects
+    && !hasAttachments && !documentIds?.length && (agentMode === 'fast' || agentMode === 'quality')));
 }
