@@ -1,0 +1,149 @@
+name: Database Qualification
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+env:
+  PG_VERSION: 17
+  TEST_DB_NAME: locpc_01_test
+  TEST_DB_USER: locpc_01_tester
+  TEST_DB_PASS: locpc_01_test_pass
+jobs:
+  qualification:
+    name: Database qualification
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    if: github.event.pull_request.number == 613 && github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Checkout PR head SHA
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gnupg curl ca-certificates lsb-release
+          mkdir -p /usr/share/postgresql-common/pgdg
+          curl --fail --location --retry 3 \
+            -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          sudo sh -c 'echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-${PG_VERSION} postgresql-${PG_VERSION}-pgvector postgresql-contrib
+          sudo pg_createcluster ${PG_VERSION} main --start
+          PG_PORT=$(sudo pg_lsclusters -h | awk '$1=="'"${PG_VERSION}"'" && $2=="main"{print $3}')
+          echo "PG_PORT=${PG_PORT}" >> "$GITHUB_ENV"
+
+      - name: Start PostgreSQL and create isolated test database
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo pg_ctlcluster ${PG_VERSION} main start || true
+          for i in $(seq 1 30); do
+            sudo -u postgres pg_isready -p "${PG_PORT}" -q && break
+            sleep 1
+          done
+          sudo -u postgres psql -p "${PG_PORT}" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${TEST_DB_NAME};"
+          sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'
+          sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE ROLE ${TEST_DB_USER} WITH LOGIN PASSWORD '${TEST_DB_PASS}' SUPERUSER;"
+          sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "CREATE ROLE locpc_01_owner NOLOGIN;"
+          sudo -u postgres psql -p "${PG_PORT}" -d "${TEST_DB_NAME}" -v ON_ERROR_STOP=1 -c "GRANT ALL ON SCHEMA public TO ${TEST_DB_USER};"
+          echo "LOCPC_01_TEST_DB_URL=postgresql://${TEST_DB_USER}:${TEST_DB_PASS}@localhost:${PG_PORT}/${TEST_DB_NAME}" >> "$GITHUB_ENV"
+
+      - name: Apply qualification schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          DB_URL="${LOCPC_01_TEST_DB_URL}"
+          echo "Applying minimal qualification schema (PostgreSQL-only)..."
+          if psql "${DB_URL}" -v ON_ERROR_STOP=1 -f supabase/migrations/locpc_01_minimal_qualification_schema.sql; then
+            echo "  OK: locpc_01_minimal_qualification_schema.sql"
+          else
+            echo "  FAIL: locpc_01_minimal_qualification_schema.sql"
+            exit 1
+          fi
+          # Verify core tables exist
+          TABLES=$(psql "${DB_URL}" -t -A -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('workspaces', 'conversations', 'messages', 'subscriptions', 'schema_migrations');" 2>/dev/null)
+          echo "Core tables found: ${TABLES}/5"
+          if [ "${TABLES}" != "5" ]; then
+            echo "ERROR: Missing core tables"
+            exit 1
+          fi
+          echo "MIGRATION_FAILURES=0" >> "$GITHUB_ENV"
+          echo "All core tables present."
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+        with:
+          version: 11.6.0
+      - name: Install Node dependencies
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Typecheck qualification script
+        run: |
+          npx tsc --noEmit --skipLibCheck --strict --target ES2022 --module ESNext --moduleResolution bundler scripts/locpc-01-live-qualification.test.ts
+
+      - name: Run qualification harness
+        shell: bash
+        run: |
+          set +e
+          npx tsx scripts/locpc-01-live-qualification.test.ts
+          TEST_EXIT=$?
+          echo "QUALIFICATION_EXIT=${TEST_EXIT}" >> "$GITHUB_ENV"
+          if [ "${TEST_EXIT}" -ne 0 ]; then
+            echo "Qualification harness FAILED with exit ${TEST_EXIT}"
+            exit 1
+          fi
+
+      - name: Verify fixture cleanup and teardown
+        shell: bash
+        run: |
+          set +e
+          REMAINING=$(psql "${LOCPC_01_TEST_DB_URL}" -t -A -c "SELECT count(*) FROM public.workspaces WHERE name LIKE 'Qualification%';" 2>/dev/null || echo "ERR")
+          echo "Remaining test workspaces: ${REMAINING}"
+          CLEANUP_EXIT=0
+          if [ "${REMAINING}" != "0" ]; then
+            echo "ERROR: Test fixtures not cleaned up (remaining: ${REMAINING})"
+            CLEANUP_EXIT=1
+          fi
+          echo "CLEANUP_EXIT=${CLEANUP_EXIT}" >> "$GITHUB_ENV"
+          sudo pg_ctlcluster ${PG_VERSION} main stop || true
+          if [ "${CLEANUP_EXIT}" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Publish results
+        shell: bash
+        if: always()
+        run: |
+          echo "=== Database Qualification Results ==="
+          echo "Candidate SHA: ${{ github.event.pull_request.head.sha }}"
+          echo "Migration failures: ${MIGRATION_FAILURES:-0}"
+          echo "Qualification exit: ${QUALIFICATION_EXIT:-0}"
+          echo "Cleanup exit: ${CLEANUP_EXIT:-0}"
+          if [ "${QUALIFICATION_EXIT:-0}" = "0" ] && [ "${CLEANUP_EXIT:-0}" = "0" ]; then
+            echo "STATUS=PASS"
+          else
+            echo "STATUS=FAIL"
+          fi
+
+      - name: Upload qualification script
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qualification-script
+          path: scripts/locpc-01-live-qualification.test.ts
+          retention-days: 7

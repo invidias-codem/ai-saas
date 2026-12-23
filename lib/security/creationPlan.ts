@@ -47,7 +47,5 @@ export async function requireCreationPlan(userId: string): Promise<void> {
   if (!invoice || typeof invoice === 'string' || invoice.status !== 'paid' ||
       invoice.customer !== row.stripe_customer_id ||
       !subscription.items.data.some(item => item.price.id === price &&
-        item.current_period_start <= now && item.current_period_end > now)) {
-    throw new PlanAuthorizationError();
-  }
+        item.current_period_start <= now && item.current_period_end > now)) throw new PlanAuthorizationError();
 }

@@ -28,6 +28,17 @@ export async function weaverAccess(userId: string): Promise<Access> {
 }
 
 // Call only after requireCreationPlan, including for bookmarked URLs.
+//
+// Workspace isolation: three conditions are distinguished:
+//  1. Owned conversation with a genuinely null workspace_id → not recoverable
+//     via Genesis (returns null). Documented usability limitation.
+//  2. Owned conversation with a valid, owned workspace → returned normally.
+//  3. Conversation referencing a missing or unauthorized workspace → fail closed
+//     (returns null) before any model execution, retrieval, generation dispatch
+//     or credit consumption can occur.
+//
+// Workspace-less conversation recovery cannot be safely qualified today and is
+// intentionally left as a documented limitation rather than a fail-open path.
 export async function findOwnedWeaverThread(userId: string, id: string) {
   const filter = conversationAccessFilter(id, userId);
   if (!filter || !id) return null;
@@ -41,7 +52,7 @@ export async function findOwnedWeaverThread(userId: string, id: string) {
   const space = await supabaseAdmin.from('workspaces').select('id, name, default_operating_profile_id')
     .eq('id', data.workspace_id).eq('user_id', userId).maybeSingle();
   if (space.error) throw new Error('Workspace lookup failed');
-  if (!space.data) return null;
+  if (!space.data) return null; // missing or unauthorized workspace — fail closed
   return { id: data.id, title: data.title, workspace: space.data, profileId: data.operating_profile_id ?? space.data.default_operating_profile_id };
 }
 
