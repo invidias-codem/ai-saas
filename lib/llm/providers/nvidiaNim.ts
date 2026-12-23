@@ -267,13 +267,18 @@ export class NvidiaNimProvider implements LLMProvider {
     let firstChunk = true;
     let terminal = false;
     const completion: StreamCompletionState = { status: 'pending' };
+    let doneReceived = false;
     const toolCalls: NimToolCall[] = [];
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     const clearIdle = () => clearTimeout(idleTimer);
     const finish = (reason?: unknown) => {
       if (terminal) return;
       terminal = true;
-      if (completion.status === 'pending') completion.status = reason === undefined ? 'completed' : 'interrupted';
+      if (completion.status === 'pending') {
+        // Only [DONE] establishes verified completion. Bare EOF, errors, and
+        // cancellations are interrupted — never verified without terminal evidence.
+        completion.status = doneReceived && reason === undefined ? 'completed' : 'interrupted';
+      }
       clearIdle();
       clearTimeout(budgetTimer);
       logger.info('[NvidiaNimProvider] stream finished', {
@@ -289,6 +294,7 @@ export class NvidiaNimProvider implements LLMProvider {
       if (!line.startsWith('data:')) return 0;
       const payload = line.slice(5).trim();
       if (payload === '[DONE]') {
+        doneReceived = true;
         finish();
         controller.close();
         return 0;
@@ -297,6 +303,11 @@ export class NvidiaNimProvider implements LLMProvider {
       try { json = JSON.parse(payload); } catch { return 0; }
       if (json.error) throw new Error(`NIM stream error: ${JSON.stringify(json.error).slice(0, 300)}`);
       const delta = json.choices?.[0]?.delta ?? {};
+      // Provider finish_reason is authoritative: token-limit truncation is
+      // interrupted, never verified completion — even if [DONE] follows.
+      if (delta.finish_reason === 'length') {
+        completion.status = 'interrupted';
+      }
       if (firstChunk && (delta.content || delta.reasoning_content || delta.thinking)) {
         firstChunk = false;
         logger.info(`[NvidiaNimProvider] TTFT ${Date.now() - started}ms`, {
