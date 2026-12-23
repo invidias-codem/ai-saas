@@ -18,6 +18,7 @@ import { startUcolSpan, type UcolSpan } from '@/lib/ucol/observability/span';
 import { emitInteractionAudit } from '@/lib/telemetry/emit';
 import { deriveContextRole } from '@/lib/telemetry/governance';
 import { logRoutingTelemetry } from '@/lib/ucol/routing/telemetryLogger';
+import type { CompletionState } from '@/lib/llm/types';
 
 export interface ExecuteRuntimeFnInput {
   resolved: RuntimeContextResult;
@@ -32,6 +33,7 @@ export interface ExecuteRuntimeFnInput {
 export interface ExecuteRuntimeFnResult {
   text?: string;
   stream?: ReadableStream;
+  completionStatePromise?: Promise<CompletionState>;
   thoughtSignaturePromise?: Promise<any>;
   modelId?: string;
   requestedModelId?: string;
@@ -44,6 +46,24 @@ export interface ExecuteRuntimeFnResult {
 }
 
 export type ExecuteRuntimeFn = (input: ExecuteRuntimeFnInput) => Promise<ExecuteRuntimeFnResult>;
+
+/**
+ * B.1 — Strict completion contract: only settle credits when the provider
+ * signals verified completion. Non-verified states (interrupted, truncated,
+ * provider failure, user cancellation, unknown) result in no charge.
+ */
+async function settleCreditsIfVerified(
+  userId: string,
+  remaining: number,
+  cost: number,
+  completionStatePromise?: Promise<CompletionState>,
+): Promise<void> {
+  const completionState = await (completionStatePromise ?? Promise.resolve('unknown'));
+  if (completionState !== 'verified') {
+    return;
+  }
+  await deductUserCredits(userId, remaining, cost);
+}
 
 export interface RuntimeBridgeOptions {
   surface: 'chat' | 'code' | string;
@@ -209,14 +229,17 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
           Promise.resolve(execResult.thoughtSignaturePromise)
             .then((v: any) => v)
             .catch(() => null)
-      ).then(({ text, thoughtSignature }) => {
+      ).then(async ({ text, thoughtSignature }) => {
         const resultSpan = execResult.span || span;
         resultSpan.end({ responseLength: text.length });
         emitAuditFromResult(resultSpan, execResult, resolved, user.userId, billing, featureType);
-        // 3A: 'success' here is COMPLETION-grade only (text produced), NOT
-        // task-quality. Quality evidence (verification/critic/correction)
-        // is a separate future signal; do not read this as task success.
-        const streamOutcome = text ? 'success' : 'failed';
+        // B.1: completion-grade only — billing-eligible only when the
+        // provider signals verified completion. Nonempty text alone is not
+        // sufficient; interrupted/truncated/provider failures are 'failed'.
+        const streamCompletionState = await (
+          execResult.completionStatePromise ?? Promise.resolve('unknown')
+        );
+        const streamOutcome = streamCompletionState === 'verified' ? 'success' : 'failed';
         // 3A: high urgency is NOT a correction signal. Synthetic inference
         // removed — correctionSignal stays 'none' until real evidence
         // (regenerate, rollback, explicit user correction) is wired in.
@@ -265,7 +288,12 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
   if (effectiveStream && surface === 'chat') {
     if (billing.cost > 0 && !billing.bypass) {
       waitUntil(
-        deductUserCredits(user.userId, Math.max(0, billing.remaining), billing.cost)
+        settleCreditsIfVerified(
+          user.userId,
+          Math.max(0, billing.remaining),
+          billing.cost,
+          execResult.completionStatePromise,
+        ),
       );
     }
 
@@ -291,15 +319,22 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
 
   if (billing.cost > 0 && !billing.bypass) {
     waitUntil(
-      deductUserCredits(user.userId, Math.max(0, billing.remaining), billing.cost)
+      settleCreditsIfVerified(
+        user.userId,
+        Math.max(0, billing.remaining),
+        billing.cost,
+        execResult.completionStatePromise,
+      ),
     );
   }
 
   span.end({ responseVia: 'json' });
   emitAuditFromResult(span, execResult, resolved, user.userId, billing, featureType);
 
-  // 3A: completion-grade only — see stream path comment.
-  const outcome = execResult.text ? 'success' : 'failed';
+  // B.1 — completion-grade only: billing-eligible only when the provider
+  // signals verified completion. Nonempty text alone is not sufficient.
+  const completionState = await (execResult.completionStatePromise ?? Promise.resolve('unknown'));
+  const outcome = completionState === 'verified' ? 'success' : 'failed';
   // 3A: synthetic correction inference removed.
   const userCorrectionSignal = 'none' as const;
 

@@ -1,4 +1,4 @@
-import { ChatMessage, CompletionOptions, LLMProvider, StreamResult } from "../types";
+import { ChatMessage, CompletionOptions, LLMProvider, StreamResult, CompletionState } from "../types";
 import { foldToolCallDeltas, type NimToolCall } from "../toolCallTypes";
 import { logger } from "@/lib/logger";
 import { nvidiaNimConfig } from "@/lib/env";
@@ -277,9 +277,29 @@ export class NvidiaNimProvider implements LLMProvider {
     const toolCalls: NimToolCall[] = [];
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     const clearIdle = () => clearTimeout(idleTimer);
+    let completionStateResolve!: (state: CompletionState) => void;
+    const completionStatePromise = new Promise<CompletionState>((resolve) => {
+      completionStateResolve = resolve;
+    });
+    const mapFinishReason = (reason?: unknown): CompletionState => {
+      if (reason === undefined || reason === 'complete') return 'verified';
+      if (reason instanceof Error) {
+        if (reason.name === 'AbortError' || reason.message === 'idle_timeout') {
+          return reason.name === 'AbortError' ? 'user_cancelled' : 'interrupted';
+        }
+        return 'provider_failure';
+      }
+      if (typeof reason === 'string') {
+        if (reason === 'idle_timeout') return 'interrupted';
+        if (reason === 'complete') return 'verified';
+        return 'provider_failure';
+      }
+      return 'unknown';
+    };
     const finish = (reason?: unknown) => {
       if (terminal) return;
       terminal = true;
+      completionStateResolve(mapFinishReason(reason));
       clearIdle();
       clearTimeout(budgetTimer);
       logger.info('[NvidiaNimProvider] stream finished', {
@@ -361,6 +381,7 @@ export class NvidiaNimProvider implements LLMProvider {
     return {
       stream,
       debug: { model: modelId, provider: this.id, upstreamLatencyMs },
+      completionStatePromise,
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
     };
   }

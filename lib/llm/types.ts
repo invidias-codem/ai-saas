@@ -65,10 +65,34 @@ export interface CompletionOptions {
     tool_choice?: import('./toolCallTypes').NimToolChoice;
 }
 
+/**
+ * Terminal execution state for a provider stream.
+ *
+ * 'verified'      — Provider signaled completion ([DONE] / final chunk received, no truncation).
+ * 'interrupted'   — Stream terminated by idle timeout, network failure, or external cancellation.
+ * 'truncated'     — Response cut short by a token limit or model-imposed ceiling.
+ * 'provider_failure' — Provider returned an error mid-stream.
+ * 'user_cancelled'    — Client cancelled the request (controller closed).
+ * 'unknown'       — Cannot determine completion state (safe default: no charge).
+ */
+export type CompletionState =
+  | 'verified'
+  | 'interrupted'
+  | 'truncated'
+  | 'provider_failure'
+  | 'user_cancelled'
+  | 'unknown';
+
 export interface StreamResult {
     stream: ReadableStream;
     debug?: any;
     thoughtSignaturePromise?: Promise<string | null>;
+    /**
+     * Promise that resolves to the terminal completion state once the stream
+     * has fully settled. Providers must populate this; 'unknown' is the safe
+     * default (no charge when state cannot be verified).
+     */
+    completionStatePromise?: Promise<CompletionState>;
     /** Accumulated tool calls (OpenAI-compatible providers) — undefined for text-only providers. */
     toolCalls?: import('./toolCallTypes').NimToolCall[];
 }

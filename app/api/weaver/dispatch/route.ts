@@ -14,7 +14,8 @@ import { UnifiedContextOrchestrator, TaskType, TierFloor } from "@/lib/consultan
 import { ProviderHealthChecker } from "@/lib/consultant/persona-state/provider-health";
 import { canonicalPersonaBytes } from "@/lib/consultant/persona-state/canonicalize";
 import type { SupabaseKV } from "@/lib/state/kv";
-import { timingSafeCompare } from "@/lib/auth";
+import { requireAuth } from "@/lib/security/apiAuth";
+import { requireCreationPlan } from "@/lib/security/creationPlan";
 
 const DispatchRequestSchema = z.object({
   taskType: TaskType,
@@ -179,15 +180,9 @@ async function appendAudit(
 // ── Route ───────────────────────────────────────────────────────────
 
 export async function POST(request: Request) {
-  // TEMP: bypass auth for local PH dry-run
-  // const authHeader = request.headers.get("authorization");
-  // const secret = process.env.AGENTMEMORY_SECRET;
-  // const expected = `Bearer ${secret ?? ""}`;
-  // const authOk = authHeader ? timingSafeCompare(authHeader, expected) : false;
-  // if (!authOk) {
-  //   console.error("[Weaver] Auth failed", { received: authHeader, expected });
-  //   return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  // }
+  // B.0 — Authorization boundary: caller identity, tenant ownership, and
+  // spending authorization must be established before any provider execution.
+  const { userId } = await requireAuth();
 
   let body: unknown;
   try {
@@ -205,6 +200,10 @@ export async function POST(request: Request) {
   }
 
   const req = parsed.data;
+
+  // Entitlement / spending authorization: Pro subscription required before
+  // provider execution. Unauthorized requests cannot incur provider expenses.
+  await requireCreationPlan(userId);
 
   let personaMachine: PersonaStateMachine;
   let kv: SupabaseKV;
