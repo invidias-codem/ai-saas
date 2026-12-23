@@ -12,3 +12,7 @@ Dependencies: S1 #451, S2a/S2b #453 and S2c.1 #454 are on main. S2c.2 #455, S2c.
 6. **S6: Trusted distribution.** Signing, SBOM/provenance, final-byte verification, qualified releases and product-specific download catalog activation.
 
 Each slice goes through PR review. S1, S2a and S2b do not enable downloads or qualify an installer. Copilot/Teams enrollment, offline inference and OS-level child-process egress isolation retain their own qualification gates. See [the native host contract](docs/operations/native-desktop-host.md) for current guarantees and limits.
+
+## Weaver Execution Kernel (WEK-01)
+
+Independently reviewable runtime consolidation; see [the epic](tasks/weaver-execution-kernel.md) and [execution contract](docs/architecture/weaver-execution-kernel.md). Phase A adds pure queue/ownership policy and tests only. This work does not advance the desktop slices or authorize production activation, migrations, new inference expenditure or changes to LOCPC billing gates.
