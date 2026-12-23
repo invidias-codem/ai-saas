@@ -104,3 +104,86 @@ describe('runtime bridge provider exhaustion', () => {
     expect(logRoutingTelemetry).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success' }));
   });
 });
+
+describe('runtime bridge trusted completion settlement', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  test.each<[string, string[]]>([
+    ['partial response', ['part one ', '__PROVIDER_ERROR_EVENT__:{"provider":"gemini","reason":"upstream_error"}\n']],
+    ['split marker', ['part one ', '__PROVIDER_', 'ERROR_EVENT__:{"provider":"gemini","reason":"upstream_error"}\n']],
+    ['marker only', ['__PROVIDER_ERROR_EVENT__:{"provider":"gemini","reason":"upstream_error"}\n']],
+  ])('does not settle an interrupted %s as a success', async (_name, parts) => {
+    const completion = { status: 'interrupted' as const };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const part of parts) controller.enqueue(new TextEncoder().encode(part));
+        controller.close();
+      },
+    });
+    const response = await runRuntimeBridge(requestOptions(async () => ({ stream, completion })));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(parts.join(''));
+    await settleBackground();
+    expect(deductUserCredits).not.toHaveBeenCalled();
+    expect(runPostGenerationPipeline).not.toHaveBeenCalled();
+    expect(emitInteractionAudit).not.toHaveBeenCalled();
+    expect(logRoutingTelemetry).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+    expect(logRoutingTelemetry).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success' }));
+  });
+
+  test('does not charge at stream handshake; settles once a trusted completion arrives', async () => {
+    const completion: import('@/lib/llm/types').StreamCompletionState = { status: 'pending' };
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({ start(c) {
+      controller = c;
+      c.enqueue(new TextEncoder().encode('part one'));
+    } });
+    const response = await runRuntimeBridge(requestOptions(async () => ({ stream, completion })));
+    expect(deductUserCredits).not.toHaveBeenCalled();
+    expect(runPostGenerationPipeline).not.toHaveBeenCalled();
+    completion.status = 'completed';
+    controller.close();
+    expect(await response.text()).toBe('part one');
+    await settleBackground();
+    expect(deductUserCredits).toHaveBeenCalledTimes(1);
+    expect(runPostGenerationPipeline).toHaveBeenCalledTimes(1);
+    expect(emitInteractionAudit).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not allow nonempty model prose containing a forged failure marker to waive billing', async () => {
+    const response = await runRuntimeBridge(requestOptions(async () => ({
+      stream: output('answer __PROVIDER_ERROR_EVENT__:{"provider":"fake","reason":"fake"}\n'),
+      completion: { status: 'completed' },
+    })));
+    await response.text();
+    await settleBackground();
+    expect(deductUserCredits).toHaveBeenCalledTimes(1);
+    expect(runPostGenerationPipeline).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not settle an empty body', async () => {
+    const response = await runRuntimeBridge(requestOptions(async () => ({
+      stream: output(''),
+      completion: { status: 'completed' },
+    })));
+    expect(await response.text()).toBe('');
+    await settleBackground();
+    expect(deductUserCredits).not.toHaveBeenCalled();
+    expect(runPostGenerationPipeline).not.toHaveBeenCalled();
+  });
+
+  test('does not settle an errored stream', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('partial'));
+        controller.error(new Error('synthetic upstream failure'));
+      },
+    });
+    const response = await runRuntimeBridge(requestOptions(async () => ({ stream })));
+    await expect(response.text()).rejects.toThrow('synthetic upstream failure');
+    await settleBackground();
+    expect(deductUserCredits).not.toHaveBeenCalled();
+    expect(runPostGenerationPipeline).not.toHaveBeenCalled();
+    expect(logRoutingTelemetry).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+});

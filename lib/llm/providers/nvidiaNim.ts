@@ -1,4 +1,4 @@
-import { ChatMessage, CompletionOptions, LLMProvider, StreamResult } from "../types";
+import { ChatMessage, CompletionOptions, LLMProvider, StreamResult, StreamCompletionState } from "../types";
 import { foldToolCallDeltas, type NimToolCall } from "../toolCallTypes";
 import { logger } from "@/lib/logger";
 import { nvidiaNimConfig } from "@/lib/env";
@@ -266,12 +266,14 @@ export class NvidiaNimProvider implements LLMProvider {
     let buffer = '';
     let firstChunk = true;
     let terminal = false;
+    const completion: StreamCompletionState = { status: 'pending' };
     const toolCalls: NimToolCall[] = [];
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     const clearIdle = () => clearTimeout(idleTimer);
     const finish = (reason?: unknown) => {
       if (terminal) return;
       terminal = true;
+      if (completion.status === 'pending') completion.status = reason === undefined ? 'completed' : 'interrupted';
       clearIdle();
       clearTimeout(budgetTimer);
       logger.info('[NvidiaNimProvider] stream finished', {
@@ -347,11 +349,12 @@ export class NvidiaNimProvider implements LLMProvider {
           controller.close();
         }
       },
-      cancel(reason) { finish(reason); },
+      cancel(reason) { completion.status = 'interrupted'; finish(reason); },
     });
 
     return {
       stream,
+      completion,
       debug: { model: modelId, provider: this.id, upstreamLatencyMs },
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
     };

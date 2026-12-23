@@ -375,6 +375,7 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
 
                 return {
                     stream: reply.stream,
+                    completion: reply.completion,
                     thoughtSignaturePromise: reply.thoughtSignaturePromise,
                     modelId: reply.debug?.model || 'unknown',
                     requestedModelId: reply.requestedModelId,
