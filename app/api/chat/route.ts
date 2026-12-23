@@ -314,7 +314,8 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
             negotiated: req.headers.get(REPRINT_HEADER) === REPRINT_PROTOCOL,
             resolvedMode: resolved.mode,
             effectiveMode,
-            executionMode: routingDecision.executionPlan.mode,
+            // Unknown execution metadata cannot authorize automatic reprinting.
+            executionMode: routingDecision.executionPlan?.mode ?? '',
             hasAttachments: Boolean(body.fileData || body.fileDataList || rawDocumentIds?.length),
             explicitMemoryWrite: Boolean(body.saveToMemory),
         });
