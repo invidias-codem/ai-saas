@@ -1,4 +1,4 @@
-export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support', 'telegram', 'linkedin', 'slack', 'docs', 'models'] as const;
+export const destinations = ['sovereign', 'downloads', 'blog', 'privacy', 'support', 'telegram', 'linkedin', 'slack', 'docs', 'models', 'explore'] as const;
 export type Destination = typeof destinations[number];
 
 export function destinationFor(path: string): Destination | undefined {
@@ -78,6 +78,15 @@ export function strand(page: Destination, i: number) {
       // Each layer folds around the same center at a different angle.
       const angle = u * Math.PI * .82;
       return oval(150 - 64 * u, 44 + 48 * u, angle - 1.18);
+    }
+    case 'explore': {
+      // A tilted globe of meridians and two bands of orbital rings.
+      if (i < 21) {
+        const width = i < 10 ? (i + 1) * 10.8 : 2 + (i - 10) * 10.1;
+        return oval(width, 108, -.43 + (i < 10 ? Math.PI / 2 : 0));
+      }
+      const radius = 154 + (i - 21) * 5 + (i > 26 ? 15 : 0);
+      return oval(radius, radius * .21, -.43);
     }
     case 'support': {
       const x = 140 + 45 * u, y = 138 - 63 * u;

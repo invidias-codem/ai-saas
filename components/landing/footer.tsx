@@ -10,6 +10,7 @@ import { TELEGRAM_STATUS_URL, SUPPORT_URL } from "@/lib/constants/contact";
 const GITHUB_PROFILE_URL = "https://github.com/invidias-codem";
 
 const NAV_LINKS = [
+  { href: "/explore", label: "Explore" },
   { href: "/blog", label: "Blog" },
   { href: "/docs", label: "Docs" },
   { href: "/downloads", label: "Downloads" },

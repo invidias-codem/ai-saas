@@ -45,11 +45,11 @@ const connections = [
 ];
 
 const previewLinks = [
+  { href: "/explore", label: "Explore" },
   { href: "/sovereign", label: "Lattice OS" },
   { href: "/models", label: "Models" },
   { href: "/docs", label: "Docs" },
   { href: "/downloads", label: "Downloads" },
-  { href: "/support", label: "Support" },
 ];
 
 export function LandingNavbar() {

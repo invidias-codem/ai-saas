@@ -119,6 +119,8 @@ export default withMDX(
         { source: '/privacy', destination: '/en/privacy', permanent: false },
         { source: '/docs', destination: '/en/docs', permanent: false },
         { source: '/explore', destination: '/en/explore', permanent: false },
+        { source: '/explore/:feature', destination: '/en/explore/:feature', permanent: false },
+        { source: '/:locale(th|vi|es|fr|de)/explore/:path*', destination: '/en/explore/:path*', permanent: false },
       ];
     },
     async headers() {

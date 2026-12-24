@@ -9,6 +9,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     const blogSlugs = getAllPostSlugs();
 
     const sitemap: MetadataRoute.Sitemap = [
+        { url: `${baseUrl}/en/explore`, changeFrequency: 'monthly', priority: 0.8 },
         { url: `${baseUrl}/en/models`, changeFrequency: 'monthly', priority: 0.8 },
     ];
 

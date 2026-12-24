@@ -3,6 +3,9 @@ import { curve, destinationFor, destinations, origin, strand, strandCount } from
 describe('Weaver public pages', () => {
   it('limits the preview to the selected English destinations and their children', () => {
     for (const page of destinations) expect(destinationFor('/en/' + page)).toBe(page);
+    expect(destinationFor('/en/explore')).toBe('explore');
+    expect(destinationFor('/en/explore/memory')).toBe('explore');
+    expect(destinationFor('/en/explorers')).toBeUndefined();
     expect(destinationFor('/en/linkedin')).toBe('linkedin');
     expect(destinationFor('/en/slack')).toBe('slack');
     expect(destinationFor('/en/models')).toBe('models');
