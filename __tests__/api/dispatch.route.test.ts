@@ -43,14 +43,26 @@ jest.mock("@/lib/security/creationPlan", () => ({
 
 // Mock persona-state imports so they don't load real dependencies
 jest.mock("@/lib/consultant/persona-state/state-machine", () => ({
-  PersonaStateMachine: { create: jest.fn() },
+  PersonaStateMachine: {
+    create: jest.fn(() => ({
+      getCurrent: jest.fn().mockReturnValue({ state: "CONSULTING" }),
+      transition: jest.fn().mockResolvedValue({ documentId: "doc-1", nonce: "nonce-1", previousVersionHash: "prev-1", signatureHash: "hash-1", state: "HALTED", domainBoundaries: { allowedNamespaces: ["*"], forbiddenNamespaces: [], toneLock: {} } }),
+    })),
+  },
   initializePersonaStateMachine: jest.fn(),
 }));
 jest.mock("@/lib/consultant/persona-state/persona-schema", () => ({
   AUTHORIZED_TRIGGERS: [],
+  PersonaChainVerifier: jest.fn(),
 }));
 jest.mock("@/lib/consultant/persona-state/boundary-critic", () => ({
-  BoundaryCritic: jest.fn(),
+  BoundaryCritic: jest.fn(() => ({
+    evaluate: jest.fn(() => ({
+      decision: "PASS",
+      causalViolations: [],
+      auditTrail: { interceptNonce: "nonce", degradedReason: null },
+    })),
+  })),
 }));
 jest.mock("@/lib/consultant/persona-state/router", () => {
   const z = jest.requireActual("zod");
@@ -64,13 +76,50 @@ jest.mock("@/lib/consultant/persona-state/router", () => {
     ]),
   };
 });
+
+// Track provider invocations to assert zero calls on denied requests
+const mockDeepSeekGenerate = jest.fn();
+const mockGeminiGenerate = jest.fn();
+jest.mock("@/lib/llm/providers/deepseek", () => ({
+  DeepSeekProvider: jest.fn(() => ({
+    generateStream: mockDeepSeekGenerate.mockReturnValue({
+      stream: new ReadableStream(),
+      completion: { status: "completed" as const },
+    }),
+  })),
+}));
+jest.mock("@/lib/llm/providers/gemini", () => ({
+  GeminiProvider: jest.fn(() => ({
+    generateStream: mockGeminiGenerate.mockReturnValue({
+      stream: new ReadableStream(),
+      completion: { status: "completed" as const },
+    }),
+  })),
+}));
+jest.mock("uuid", () => ({ v7: jest.fn(() => "test-uuid") }));
 jest.mock("@/lib/consultant/persona-state/provider-health", () => ({
   ProviderHealthChecker: jest.fn(),
 }));
 jest.mock("@/lib/consultant/persona-state/canonicalize", () => ({
   canonicalPersonaBytes: jest.fn(),
 }));
-jest.mock("@/lib/state/kv", () => ({}));
+jest.mock("@/lib/state/kv", () => ({
+  createStateKV: jest.fn(() => ({
+    getCurrentPersona: jest.fn().mockResolvedValue({
+      document_id: "doc-1",
+      signature_hash: "hash-1",
+      previous_version_hash: "prev-1",
+      state: "CONSULTING",
+      allowed_namespaces: ["*"],
+      forbidden_namespaces: [],
+      tone_lock: {},
+      transition_audit: [],
+    }),
+    setCurrentPersona: jest.fn().mockResolvedValue(undefined),
+    setProviderHealth: jest.fn().mockResolvedValue(undefined),
+    appendAuditEntry: jest.fn().mockResolvedValue(undefined),
+  })),
+}));
 jest.mock("@/lib/auth", () => ({ timingSafeCompare: jest.fn() }));
 
 import { POST } from "@/app/api/weaver/dispatch/route";
@@ -177,6 +226,60 @@ describe("dispatch authorization boundary", () => {
       sessionId: "s",
     });
     expect(res.status).toBe(400);
+  });
+
+  test("denied requests cause zero provider invocations", async () => {
+    // IP rate limit denied
+    mockLimitApiEndpoint.mockResolvedValue({ success: false });
+    await makeRequest(validRequestBody);
+    expect(mockDeepSeekGenerate).not.toHaveBeenCalled();
+    expect(mockGeminiGenerate).not.toHaveBeenCalled();
+
+    // Unauthenticated
+    mockLimitApiEndpoint.mockResolvedValue({ success: true });
+    const authErr = new Error("Authentication required");
+    authErr.name = "AuthenticationError";
+    mockRequireAuth.mockRejectedValue(authErr);
+    await makeRequest(validRequestBody);
+    expect(mockDeepSeekGenerate).not.toHaveBeenCalled();
+    expect(mockGeminiGenerate).not.toHaveBeenCalled();
+
+    // Non-Pro
+    mockRequireAuth.mockResolvedValue({ userId: "user-1" });
+    const planErr = new Error("Pro subscription required");
+    planErr.name = "PlanAuthorizationError";
+    mockRequireCreationPlan.mockRejectedValue(planErr);
+    await makeRequest(validRequestBody);
+    expect(mockDeepSeekGenerate).not.toHaveBeenCalled();
+    expect(mockGeminiGenerate).not.toHaveBeenCalled();
+
+    expect(mockDeepSeekGenerate).not.toHaveBeenCalled();
+    expect(mockGeminiGenerate).not.toHaveBeenCalled();
+  });
+
+  test("non-admin user cannot mutate global persona state on HARD_BLOCK", async () => {
+    // Force BoundaryCritic to return HARD_BLOCK so the route attempts
+    // persona state mutation, which requireAdmin must deny.
+    const { BoundaryCritic } = await import("@/lib/consultant/persona-state/boundary-critic");
+    const mockCritic = BoundaryCritic as jest.Mock;
+    mockCritic.mockImplementation(() => ({
+      evaluate: () => ({
+        decision: "HARD_BLOCK",
+        causalViolations: [],
+        auditTrail: { interceptNonce: "nonce", degradedReason: "test" },
+      }),
+    }));
+
+    mockLimitApiEndpoint.mockResolvedValue({ success: true });
+    mockRequireAuth.mockResolvedValue({ userId: "user-1", sessionClaims: {} });
+    mockRequireCreationPlan.mockResolvedValue(undefined);
+    mockRequireAdmin.mockRejectedValue(new AuthorizationErrorImpl());
+
+    const res = await makeRequest(validRequestBody);
+    // requireAdmin was invoked to guard the mutation
+    expect(mockRequireAdmin).toHaveBeenCalled();
+    // Route returns HARD_BLOCK response, not a crash
+    expect(res.status).toBe(403);
   });
 });
 
