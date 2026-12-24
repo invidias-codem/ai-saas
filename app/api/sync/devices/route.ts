@@ -11,7 +11,6 @@
 
 import { auth } from '@clerk/nextjs/server';
 import { NextResponse } from 'next/server';
-import { mergeUserPreferences } from '@/lib/memorySyncUtils';
 import { db } from '@/lib/firebaseAdmin';
 import type { QueryDocumentSnapshot } from 'firebase-admin/firestore';
 
@@ -84,94 +83,6 @@ export async function GET() {
     console.error('[API:SyncDevices] Error:', error);
     return NextResponse.json(
       { error: 'Failed to fetch devices' },
-      { status: 500 }
-    );
-  }
-}
-
-export async function DELETE(req: Request) {
-  try {
-    const { userId } = await auth();
-
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    // Extract deviceId from URL
-    const url = new URL(req.url);
-    const pathParts = url.pathname.split('/');
-    const deviceId = pathParts[pathParts.length - 1];
-
-    if (!deviceId || deviceId === 'route.ts') {
-      return NextResponse.json(
-        { error: 'Device ID required' },
-        { status: 400 }
-      );
-    }
-
-    // 1. Remove device
-    const deviceRef = db.collection('users').doc(userId).collection('devices').doc(deviceId);
-    await deviceRef.delete();
-
-    // 2. Get remaining device preferences for reconciliation
-    const devicePrefsRef = db
-      .collection('users')
-      .doc(userId)
-      .collection('devicePreferences');
-
-    await devicePrefsRef.doc(deviceId).delete();
-
-    const remainingPrefs = await devicePrefsRef.get();
-    const prefMap = new Map();
-
-    remainingPrefs.docs.forEach((doc: QueryDocumentSnapshot) => {
-      prefMap.set(doc.id, doc.data());
-    });
-
-    // 3. Remerge preferences from remaining devices
-    const mergedPreferences = mergeUserPreferences(prefMap);
-
-    // 4. Update merged preferences
-    const memoryRef = db.collection('users').doc(userId).collection('memory');
-    await memoryRef.doc('preferences').set(
-      {
-        data: mergedPreferences,
-        deviceCount: prefMap.size,
-        lastUpdated: new Date(),
-        source: 'merged',
-        removedDevice: deviceId,
-      },
-      { merge: true }
-    );
-
-    // 5. Log device removal
-    await db
-      .collection('users')
-      .doc(userId)
-      .collection('syncEvents')
-      .add({
-        type: 'device_removed',
-        timestamp: new Date(),
-        removedDeviceId: deviceId,
-        remainingDeviceCount: prefMap.size,
-      });
-
-    console.log('[API:SyncDevices] Device removed:', {
-      userId: userId.substring(0, 8),
-      deviceId: deviceId.substring(0, 12),
-      remainingDevices: prefMap.size,
-    });
-
-    return NextResponse.json({
-      success: true,
-      removedDeviceId: deviceId,
-      remainingDevices: prefMap.size,
-      mergedPreferences,
-    });
-  } catch (error) {
-    console.error('[API:SyncDevices] DELETE Error:', error);
-    return NextResponse.json(
-      { error: 'Failed to remove device' },
       { status: 500 }
     );
   }
