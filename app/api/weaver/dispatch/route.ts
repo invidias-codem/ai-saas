@@ -14,7 +14,7 @@ import { UnifiedContextOrchestrator, TaskType, TierFloor } from "@/lib/consultan
 import { ProviderHealthChecker } from "@/lib/consultant/persona-state/provider-health";
 import { canonicalPersonaBytes } from "@/lib/consultant/persona-state/canonicalize";
 import type { SupabaseKV } from "@/lib/state/kv";
-import { requireAuth, handleAuthError, getClientIP } from "@/lib/security/apiAuth";
+import { requireAuth, handleAuthError, getClientIP, requireAdmin } from "@/lib/security/apiAuth";
 import { limitApiEndpoint } from "@/lib/security/rateLimit";
 import { requireCreationPlan } from "@/lib/security/creationPlan";
 
@@ -185,8 +185,10 @@ export async function POST(request: Request) {
   // spending authorization must be established before any provider execution.
   // Fails closed with 401/403/429 before reaching dispatchProviderCall.
   const ip = getClientIP(request);
-  const rateLimit = await limitApiEndpoint(null, ip, 'ai');
-  if (!rateLimit.success) {
+
+  // IP-based rate limit (applies before auth, protects against anonymous abuse)
+  const ipRateLimit = await limitApiEndpoint(null, ip, 'ai');
+  if (!ipRateLimit.success) {
     return NextResponse.json(
       { error: 'Too Many Requests', message: 'Rate limit exceeded. Please try again later.' },
       { status: 429 },
@@ -198,6 +200,15 @@ export async function POST(request: Request) {
     user = await requireAuth();
   } catch (error) {
     return handleAuthError(error);
+  }
+
+  // Per-user rate limit (applies after auth, protects against authenticated abuse)
+  const userRateLimit = await limitApiEndpoint(user.userId, ip, 'ai');
+  if (!userRateLimit.success) {
+    return NextResponse.json(
+      { error: 'Too Many Requests', message: 'Rate limit exceeded. Please try again later.' },
+      { status: 429 },
+    );
   }
 
   // Entitlement / spending authorization: Pro subscription required before
@@ -313,7 +324,10 @@ export async function POST(request: Request) {
   });
 
   if (criticResult.decision === "HARD_BLOCK") {
+    // Global persona state mutations require admin privileges. Ordinary
+    // users cannot modify the shared persona row for all tenants.
     try {
+      await requireAdmin(user);
       const next = await personaMachine.transition(
         "HALTED",
         "BOUNDARY_VIOLATION",
@@ -321,7 +335,8 @@ export async function POST(request: Request) {
       );
       await persistTransition(kv, next, "CONSULTING_TO_HALTED");
     } catch {
-      // HALTED transition failed — log but return the block
+      // Non-admin users cannot mutate global persona state; the HARD_BLOCK
+      // response is still enforced, but global state is left unchanged.
     }
 
     return NextResponse.json(

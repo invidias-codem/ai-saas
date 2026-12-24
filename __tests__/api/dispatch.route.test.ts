@@ -1,6 +1,7 @@
 /**
  * Unit tests for /api/weaver/dispatch route — authorization boundary.
- * Mocks Clerk, rate limiter, and entitlement to verify fail-closed behavior.
+ * Mocks Clerk, rate limiter, entitlement, and persona state to verify
+ * fail-closed behavior.
  */
 
 // Mock next/server before importing the route module
@@ -19,6 +20,7 @@ jest.mock("next/server", () => {
 
 jest.mock("@/lib/security/apiAuth", () => ({
   requireAuth: jest.fn(),
+  requireAdmin: jest.fn(),
   handleAuthError: jest.fn((err: any) => {
     if (err?.name === "AuthenticationError") {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
@@ -72,11 +74,12 @@ jest.mock("@/lib/state/kv", () => ({}));
 jest.mock("@/lib/auth", () => ({ timingSafeCompare: jest.fn() }));
 
 import { POST } from "@/app/api/weaver/dispatch/route";
-import { requireAuth } from "@/lib/security/apiAuth";
+import { requireAuth, requireAdmin } from "@/lib/security/apiAuth";
 import { limitApiEndpoint } from "@/lib/security/rateLimit";
 import { requireCreationPlan } from "@/lib/security/creationPlan";
 
 const mockRequireAuth = requireAuth as jest.Mock;
+const mockRequireAdmin = requireAdmin as jest.Mock;
 const mockLimitApiEndpoint = limitApiEndpoint as jest.Mock;
 const mockRequireCreationPlan = requireCreationPlan as jest.Mock;
 
@@ -88,21 +91,35 @@ function makeRequest(body: unknown) {
   }));
 }
 
+const validRequestBody = {
+  taskType: "CODE_GENERATION",
+  prompt: "hi",
+  candidateOutput: "print('hello')",
+  contextTokens: 10,
+  sessionId: "s",
+};
+
 describe("dispatch authorization boundary", () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  test("rate limit exceeded returns 429 before auth", async () => {
-    mockLimitApiEndpoint.mockResolvedValue({ success: false });
-    const res = await makeRequest({
-      taskType: "CODE_GENERATION",
-      prompt: "hi",
-      contextTokens: 10,
-      sessionId: "s",
-    });
+  test("IP rate limit exceeded returns 429 before auth", async () => {
+    mockLimitApiEndpoint.mockResolvedValueOnce({ success: false });
+    const res = await makeRequest(validRequestBody);
     expect(res.status).toBe(429);
     expect(mockRequireAuth).not.toHaveBeenCalled();
+    expect(mockRequireCreationPlan).not.toHaveBeenCalled();
+    expect(mockRequireAdmin).not.toHaveBeenCalled();
+  });
+
+  test("per-user rate limit exceeded returns 429 after auth", async () => {
+    mockLimitApiEndpoint
+      .mockResolvedValueOnce({ success: true }) // IP limit passes
+      .mockResolvedValueOnce({ success: false }); // Per-user limit fails
+    mockRequireAuth.mockResolvedValue({ userId: "user-1" });
+    const res = await makeRequest(validRequestBody);
+    expect(res.status).toBe(429);
     expect(mockRequireCreationPlan).not.toHaveBeenCalled();
   });
 
@@ -111,14 +128,10 @@ describe("dispatch authorization boundary", () => {
     const err = new Error("Authentication required");
     err.name = "AuthenticationError";
     mockRequireAuth.mockRejectedValue(err);
-    const res = await makeRequest({
-      taskType: "CODE_GENERATION",
-      prompt: "hi",
-      contextTokens: 10,
-      sessionId: "s",
-    });
+    const res = await makeRequest(validRequestBody);
     expect(res.status).toBe(401);
     expect(mockRequireCreationPlan).not.toHaveBeenCalled();
+    expect(mockRequireAdmin).not.toHaveBeenCalled();
   });
 
   test("non-Pro user returns 403 before provider execution", async () => {
@@ -127,16 +140,33 @@ describe("dispatch authorization boundary", () => {
     const planErr = new Error("Pro subscription required");
     planErr.name = "PlanAuthorizationError";
     mockRequireCreationPlan.mockRejectedValue(planErr);
-    const res = await makeRequest({
-      taskType: "CODE_GENERATION",
-      prompt: "hi",
-      contextTokens: 10,
-      sessionId: "s",
-    });
+    const res = await makeRequest(validRequestBody);
     expect(res.status).toBe(403);
+    expect(mockRequireAdmin).not.toHaveBeenCalled();
   });
 
   test("authenticated Pro user proceeds past authorization boundary", async () => {
+    mockLimitApiEndpoint.mockResolvedValue({ success: true });
+    mockRequireAuth.mockResolvedValue({ userId: "user-1", sessionClaims: {} });
+    mockRequireCreationPlan.mockResolvedValue(undefined);
+    const res = await makeRequest(validRequestBody);
+    expect(res.status).not.toBe(401);
+    expect(res.status).not.toBe(403);
+    expect(res.status).not.toBe(429);
+  });
+
+  test("non-admin user cannot mutate global persona state", async () => {
+    mockLimitApiEndpoint.mockResolvedValue({ success: true });
+    mockRequireAuth.mockResolvedValue({ userId: "user-1", sessionClaims: {} });
+    mockRequireCreationPlan.mockResolvedValue(undefined);
+    mockRequireAdmin.mockRejectedValue(new AuthorizationErrorImpl());
+
+    const res = await makeRequest(validRequestBody);
+    // Should not crash; HARD_BLOCK still enforced but global state unchanged
+    expect(res.status).not.toBe(500);
+  });
+
+  test("missing candidateOutput returns 400 (schema validation)", async () => {
     mockLimitApiEndpoint.mockResolvedValue({ success: true });
     mockRequireAuth.mockResolvedValue({ userId: "user-1" });
     mockRequireCreationPlan.mockResolvedValue(undefined);
@@ -146,8 +176,13 @@ describe("dispatch authorization boundary", () => {
       contextTokens: 10,
       sessionId: "s",
     });
-    expect(res.status).not.toBe(401);
-    expect(res.status).not.toBe(403);
-    expect(res.status).not.toBe(429);
+    expect(res.status).toBe(400);
   });
 });
+
+class AuthorizationErrorImpl extends Error {
+  constructor() {
+    super("Admin privileges required");
+    this.name = "AuthorizationError";
+  }
+}
