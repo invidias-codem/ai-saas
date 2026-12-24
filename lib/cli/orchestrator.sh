@@ -100,69 +100,10 @@ fi
 
 # ─── Prompt primitive ─────────────────────────────────────────────────────────
 # Usage: lattice_prompt <user_input>
-# Streams SSE from /api/cli/stream and writes text payloads to /dev/tty.
+# Do not forward user input to the retired shared-token generation route.
 lattice_prompt() {
-  local user_input="${1:-}"
-  if [[ -z "$user_input" ]]; then
-    warn "lattice_prompt: empty input"
-    return 1
-  fi
-
-  ensure_lattice_home
-  local tmpdir
-  tmpdir=$(mktemp -d)
-  local url="${LATTICE_API}/api/cli/stream"
-  local payload
-  payload=$(jq -cn --arg text "$user_input" '{messages: [{role: "user", text: $text}], options: {}}')
-
-  # Stream SSE and parse event/data lines
-  curl -sS -N \
-    -X POST \
-    -H "Content-Type: application/json" \
-    -H "x-lattice-user-id: ${LATTICE_USER_ID:-local}" \
-    ${LATTICE_TOKEN:+-H "Authorization: Bearer $LATTICE_TOKEN"} \
-    -d "$payload" \
-    "$url" \
-    | while IFS= read -r line; do
-        case "$line" in
-          '')
-            continue
-            ;;
-          event:*)
-            continue
-            ;;
-          data:*)
-            raw="${line#data: }"
-            if [[ "$raw" == \{* ]]; then
-              continue
-            fi
-            if [[ -t 1 ]]; then
-              printf '%s' "$raw" > /dev/tty
-            else
-              printf '%s' "$raw"
-            fi
-            # Accumulate unbracketed text fragments for compaction bookkeeping
-            if [[ -n "$raw" ]]; then
-              tmp_ctx="${tmpdir}/context.append"
-              printf '%s
-' "$raw" >> "$tmp_ctx"
-            fi
-            ;;
-        esac
-      done
-
-  if [[ -f "${tmpdir}/context.append" ]]; then
-    append_context "$(cat "${tmpdir}/context.append")" "$LATTICE_CONTEXT_FILE"
-  fi
-  if context_threshold_exceeded "$LATTICE_CONTEXT_FILE"; then
-    warn "Context high-water mark reached; running compaction"
-    if lattice_compact "$LATTICE_CONTEXT_FILE" "$LATTICE_HOME/context.summary.json" >/dev/null; then
-      flush_context "$LATTICE_CONTEXT_FILE" "$LATTICE_HOME/context.summary.json"
-    else
-      warn "Compaction checkpoint failed; existing context preserved"
-      return 1
-    fi
-  fi
+  warn "CLI execution is unavailable pending authorized admission."
+  return 1
 }
 
 # ─── Tool primitive ───────────────────────────────────────────────────────────

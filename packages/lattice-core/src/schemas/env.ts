@@ -11,6 +11,8 @@ export type SupportedProvider = z.infer<typeof supportedProvidersSchema>;
 
 export const envSchema = z.object({
   DEPLOYMENT_MODE: z.string().optional(),
+  ENABLE_CONVERSATION_CONTINUITY: z.enum(['true', 'false']).optional(),
+  ENABLE_CLI_RUN_READ: z.enum(['true', 'false']).optional(),
   PREFLIGHT_SECRET: z.string().optional(),
   LATTICE_INSTANCE_ID: z.string().uuid().optional(),
 
