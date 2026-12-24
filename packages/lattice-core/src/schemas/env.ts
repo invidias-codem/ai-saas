@@ -148,6 +148,13 @@ export const envSchema = z.object({
   GITHUB_APP_CLIENT_ID: z.string().optional(),
   GITHUB_APP_CLIENT_SECRET: z.string().optional(),
 
+  // Each machine ingress is inactive until the corresponding service is qualified.
+  ENABLE_GITHUB_PUSH_INGRESS: z.enum(['true', 'false']).optional(),
+  ENABLE_INNGEST_INGRESS: z.enum(['true', 'false']).optional(),
+  ENABLE_DOCUMENT_ARCHIVAL_INGRESS: z.enum(['true', 'false']).optional(),
+  QSTASH_CURRENT_SIGNING_KEY: z.string().optional(),
+  QSTASH_NEXT_SIGNING_KEY: z.string().optional(),
+
   // Inngest Cloud — Durable background execution
   INNGEST_EVENT_KEY: z.string().optional(),
   INNGEST_SIGNING_KEY: z.string().optional(),

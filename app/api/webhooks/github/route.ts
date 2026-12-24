@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
   verifyGitHubWebhookSignature,
@@ -42,7 +43,7 @@ export async function POST(request: NextRequest) {
       console.warn("[GitHub Webhook] Signature verification failed:", err.message);
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    throw err;
+    return NextResponse.json({ error: "Verification unavailable" }, { status: 503 });
   }
 
   // 3. Handle ping (GitHub sends this when you first configure a webhook)
@@ -117,7 +118,9 @@ export async function POST(request: NextRequest) {
     },
   };
 
-  await inngest.send(syncEvent);
+  // Signed bytes are stable across redelivery. Headers alone are not identity.
+  const id = "github-push-" + createHash("sha256").update(rawBody).digest("hex");
+  await inngest.send({ ...syncEvent, id });
 
   console.log(
     `[GitHub Webhook] Queued push sync for ${repoFullName} @ ${commitSha.substring(0, 7)}`
