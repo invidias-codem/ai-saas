@@ -1,6 +1,11 @@
 import { Pool } from 'pg';
 
-const CONNECTION_STRING = 'postgres://postgres@localhost:5432/weaver_test';
+// This fixture resets synthetic wallets. Never infer a target from PG* defaults.
+const database = process.env.LOCI_RESERVATION_DB;
+if (database !== 'hold_candidate' && database !== 'weaver_test') {
+  throw new Error('Select a disposable local qualification database with LOCI_RESERVATION_DB');
+}
+const CONNECTION_STRING = 'postgres://postgres@127.0.0.1:5432/' + database;
 
 async function withClient<T>(fn: (client: import('pg').PoolClient) => Promise<T>): Promise<T> {
   const pool = new Pool({ connectionString: CONNECTION_STRING });
@@ -211,6 +216,69 @@ describe('WEK-01B.1 / LOCPC-03.2C.1 — Credit Reservation Foundation', () => {
 
       // Cleanup
       await callRpc(client, 'release_credits', [userId, 100, reserve2.reservation_id]);
+    });
+  });
+});
+
+describe('LOCI-01 reservation identity and amount conservation', () => {
+  const owner = 'loci-reservation-owner';
+  beforeEach(() => withClient(c => setupUser(c, owner)));
+  const hold = (amount = 20, key = 'loci-hold', metadata = '{}') =>
+    withClient(c => callRpc(c, 'reserve_credits', [owner, amount, key, 'test', metadata]));
+
+  test('replay with changed amount or intent is a conflict, even on another connection', async () => {
+    const [a, b] = await Promise.all([hold(), hold()]);
+    expect(a.success && b.success).toBe(true);
+    expect(a.reservation_id).toBe(b.reservation_id);
+    expect((await hold(30)).success).toBe(false);
+    expect((await hold(20, 'loci-hold', '{"other":true}')).success).toBe(false);
+    expect(await withClient(c => getBalance(c, owner))).toEqual({ balance: 100, reserved: 20 });
+  });
+
+  test('release uses the owned amount and is replay-safe without creating a new hold', async () => {
+    const { reservation_id: id } = await hold();
+    await withClient(async c => {
+      for (const amount of [10, 30, -1, null]) {
+        expect((await callRpc(c, 'release_credits', [owner, amount, id])).success).toBe(false);
+      }
+      expect((await callRpc(c, 'release_credits', ['foreign', 20, id])).success).toBe(false);
+      expect(await getBalance(c, owner)).toEqual({ balance: 100, reserved: 20 });
+      expect((await callRpc(c, 'release_credits', [owner, 20, id])).success).toBe(true);
+      expect((await callRpc(c, 'release_credits', [owner, 20, id])).duplicate).toBe(true);
+      expect((await hold()).success).toBe(false);
+      expect(await getBalance(c, owner)).toEqual({ balance: 100, reserved: 0 });
+    });
+  });
+
+  test('settlement key belongs to one reservation and reports actual spendable credits', async () => {
+    const a = await hold();
+    const b = await hold(10, 'another-hold');
+    await withClient(async c => {
+      const settle = (id: string, amount: number) => callRpc(c, 'settle_credits', [owner, amount, id, 'loci-settle']);
+      expect((await settle(a.reservation_id, 20)).remaining_spendable).toBe(70);
+      expect((await settle(a.reservation_id, 20)).duplicate).toBe(true);
+      expect((await settle(a.reservation_id, 10)).success).toBe(false);
+      expect((await settle(b.reservation_id, 10)).success).toBe(false);
+      expect((await hold()).success).toBe(false);
+      expect(await getBalance(c, owner)).toEqual({ balance: 80, reserved: 10 });
+    });
+  });
+
+  test('competing release and settlement have one winner', async () => {
+    const { reservation_id: id } = await hold();
+    const [released, settled] = await Promise.all([
+      withClient(c => callRpc(c, 'release_credits', [owner, 20, id])),
+      withClient(c => callRpc(c, 'settle_credits', [owner, 20, id, 'loci-race'])),
+    ]);
+    expect([released, settled].filter(r => r.success)).toHaveLength(1);
+    expect(await withClient(c => getBalance(c, owner))).toEqual({ balance: settled.success ? 80 : 100, reserved: 0 });
+  });
+
+  test('no unkeyed reservation or negative legacy spend', async () => {
+    expect((await hold(20, ' ')).success).toBe(false);
+    await withClient(async c => {
+      expect((await callRpc(c, 'spend_credits', [owner, -10, 'invalid'])).success).toBe(false);
+      expect(await getBalance(c, owner)).toEqual({ balance: 100, reserved: 0 });
     });
   });
 });
