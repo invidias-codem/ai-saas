@@ -81,7 +81,6 @@ const isPublicRoute = createRouteMatcher([
     '/api/webhooks/vercel-logs',
     '/api/cli/stream',
     '/api/memory/cli',
-    '/api/code',
     '/api/conversation(.*)',
     '/api/conversations(.*)',
     '/api/workspaces(.*)',
@@ -141,17 +140,15 @@ export default clerkMiddleware(async (auth, req) => {
     const isApi = req.nextUrl.pathname.startsWith('/api') || req.nextUrl.pathname.startsWith('/trpc');
 
     // ─── DESKTOP STATIC EXPORT BYPASS ──────────
-    if (process.env.NEXT_PUBLIC_IS_DESKTOP === 'true') {
+    if (!isApi && process.env.NEXT_PUBLIC_IS_DESKTOP === 'true') {
         const res = NextResponse.next();
-        if (!isApi) {
-            res.cookies.set(GUEST_COOKIE, guestId, {
-                maxAge: GUEST_COOKIE_MAX_AGE,
-                path: '/',
-                sameSite: 'lax',
-                secure: process.env.NODE_ENV === 'production',
-                httpOnly: true,
-            });
-        }
+        res.cookies.set(GUEST_COOKIE, guestId, {
+            maxAge: GUEST_COOKIE_MAX_AGE,
+            path: '/',
+            sameSite: 'lax',
+            secure: process.env.NODE_ENV === 'production',
+            httpOnly: true,
+        });
         return res;
     }
     // ───────────────────────────────────────────

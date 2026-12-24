@@ -71,7 +71,7 @@ describe('Middleware public-route contract', () => {
   it('does not let a non-wildcard public route expose a sibling path', () => {
     // Exact entries must not be wildcard entries.
     const exact = PUBLIC.filter((p) => !p.includes('(') && !p.endsWith('/'));
-    expect(exact).toContain('/api/code');
+    expect(exact).not.toContain('/api/code');
     // A non-wildcard exact match like /api/code must not also be /api/code(.*) unless intended.
     expect(PUBLIC).not.toContain('/api/code(.*)');
   });
