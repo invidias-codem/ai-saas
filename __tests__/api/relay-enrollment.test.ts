@@ -23,7 +23,7 @@ test('startup shows the pause, exits and never consumes saved tokens or starts m
   const quit=jest.fn(), showMessageBox=jest.fn(async()=>({response:0}));
   const forbidden=jest.fn(()=>{ throw new Error('unexpected background import'); });
   jest.doMock('electron',()=>({app:{whenReady:()=>Promise.resolve(),quit},dialog:{showMessageBox}}),{virtual:true});
-  for (const module of ['auth','poller','observer','executor']) jest.doMock('@/relay-client/src/'+module,forbidden);
+  for (const dependency of ['auth','poller','observer','executor']) jest.doMock('@/relay-client/src/'+dependency,forbidden);
   await jest.isolateModulesAsync(async()=>{await import('@/relay-client/src/main');});
   await new Promise(resolve=>setImmediate(resolve));
   expect(showMessageBox).toHaveBeenCalledTimes(1);
