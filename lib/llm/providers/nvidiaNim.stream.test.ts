@@ -49,7 +49,6 @@ describe('NIM SSE stream progress', () => {
 });
 
 describe('NIM completion classification', () => {
-  const originalFetch = global.fetch;
   afterEach(() => { global.fetch = originalFetch; });
 
   test('bare EOF without [DONE] is interrupted, never verified', async () => {
@@ -60,10 +59,10 @@ describe('NIM completion classification', () => {
       },
     })));
     const result = await new NvidiaNimProvider().generateStream([]);
-    expect(result.completion.status).toBe('pending');
+    expect(result.completion?.status).toBe('pending');
     await new Response(result.stream).text();
     await new Promise(r => setTimeout(r, 0));
-    expect(result.completion.status).toBe('interrupted');
+    expect(result.completion?.status).toBe('interrupted');
   });
 
   test('[DONE] terminal evidence establishes verified completion', async () => {
@@ -75,39 +74,90 @@ describe('NIM completion classification', () => {
       },
     })));
     const result = await new NvidiaNimProvider().generateStream([]);
-    expect(result.completion.status).toBe('pending');
+    expect(result.completion?.status).toBe('pending');
     await new Response(result.stream).text();
     await new Promise(r => setTimeout(r, 0));
-    expect(result.completion.status).toBe('completed');
+    expect(result.completion?.status).toBe('completed');
   });
 
-  test('finish_reason length (token-limit truncation) is interrupted', async () => {
+  test('finish_reason length (token-limit truncation) at choice level is interrupted', async () => {
     global.fetch = jest.fn().mockResolvedValue(new Response(new ReadableStream({
       start(c) {
-        c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"truncated","finish_reason":"length"}}]}\n\n'));
+        c.enqueue(new TextEncoder().encode(
+          'data: {"choices":[{"delta":{"content":"truncated"},"finish_reason":"length"}]}\n\n',
+        ));
         c.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
         c.close();
       },
     })));
     const result = await new NvidiaNimProvider().generateStream([]);
-    expect(result.completion.status).toBe('pending');
+    expect(result.completion?.status).toBe('pending');
     await new Response(result.stream).text();
     await new Promise(r => setTimeout(r, 0));
-    expect(result.completion.status).toBe('interrupted');
+    expect(result.completion?.status).toBe('interrupted');
   });
 
   test('finish_reason stop with [DONE] is verified completion', async () => {
     global.fetch = jest.fn().mockResolvedValue(new Response(new ReadableStream({
       start(c) {
-        c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"complete","finish_reason":"stop"}}]}\n\n'));
+        c.enqueue(new TextEncoder().encode(
+          'data: {"choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}\n\n',
+        ));
         c.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
         c.close();
       },
     })));
     const result = await new NvidiaNimProvider().generateStream([]);
-    expect(result.completion.status).toBe('pending');
+    expect(result.completion?.status).toBe('pending');
     await new Response(result.stream).text();
     await new Promise(r => setTimeout(r, 0));
-    expect(result.completion.status).toBe('completed');
+    expect(result.completion?.status).toBe('completed');
+  });
+
+  test('empty response with [DONE] is verified completion', async () => {
+    global.fetch = jest.fn().mockResolvedValue(new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{}}]}\n\n'));
+        c.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+        c.close();
+      },
+    })));
+    const result = await new NvidiaNimProvider().generateStream([]);
+    await new Response(result.stream).text();
+    await new Promise(r => setTimeout(r, 0));
+    expect(result.completion?.status).toBe('completed');
+  });
+
+  test('provider error mid-stream is interrupted', async () => {
+    global.fetch = jest.fn().mockResolvedValue(new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(
+          'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',
+        ));
+        c.enqueue(new TextEncoder().encode(
+          'data: {"error":{"message":"upstream failed"}}]\n\n',
+        ));
+        c.close();
+      },
+    })));
+    const result = await new NvidiaNimProvider().generateStream([]);
+    await new Response(result.stream).text().catch(() => {});
+    await new Promise(r => setTimeout(r, 0));
+    expect(result.completion?.status).toBe('interrupted');
+  });
+
+  test('ambiguous completion evidence defaults to interrupted (no charge)', async () => {
+    // Stream closes without [DONE] and without explicit error — ambiguous,
+    // ineligible for settlement.
+    global.fetch = jest.fn().mockResolvedValue(new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'));
+        c.close(); // bare EOF, no [DONE]
+      },
+    })));
+    const result = await new NvidiaNimProvider().generateStream([]);
+    await new Response(result.stream).text();
+    await new Promise(r => setTimeout(r, 0));
+    expect(result.completion?.status).toBe('interrupted');
   });
 });
