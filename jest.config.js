@@ -7,6 +7,9 @@ module.exports = {
   roots: ['<rootDir>/__tests__', '<rootDir>/lib'],
   // Only run actual test files. Helper-only modules live in __tests__ but aren't suites.
   testMatch: ['**/?(*.)+(spec|test).ts?(x)'],
+  // Exclude database qualification tests from ordinary CI runs.
+  // They require a disposable PostgreSQL database and run via pnpm test:qualification.
+  testPathIgnorePatterns: ['/node_modules/', '/qualification/'],
   // Default node_modules ignore (no ESM transform exceptions — ESM-only packages
   // are name-mapped to CJS stubs below instead).
   transformIgnorePatterns: ['/node_modules/'],
