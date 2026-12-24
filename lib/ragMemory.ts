@@ -4,6 +4,7 @@
  */
 
 import axios from 'axios';
+import { requireWorkspacePermission } from '@/lib/security/workspaceAccess';
 import { rankMemoriesIntelligently } from '@/lib/intelligentMemory';
 import { findRelatedEntities, formatGraphContext, addNode } from '@/lib/memory/graphStore';
 import { Message } from './schemas';
@@ -204,17 +205,25 @@ export async function captureMemory(
 ): Promise<{ success: boolean; memoryId?: string; error?: string }> {
   try {
     const workspaceId = typeof metadata?.workspaceId === 'string' ? metadata.workspaceId : null;
-    const scope = workspaceId ? 'workspace' : 'conversation';
+    // Both production callers provide a resolved UCOL workspace. Never
+    // downgrade a missing or revoked workspace to a personal memory.
+    if (!workspaceId) return { success: false, error: 'Workspace unavailable' };
+    const access = await requireWorkspacePermission(userId, workspaceId, 'memory:write');
+    if (access.workspaceId !== workspaceId || access.userId !== userId) {
+      return { success: false, error: 'Workspace unavailable' };
+    }
 
-    // Replaced Cloud Function with Supabase Store
+    // Summary provenance does not attest any individual claim.
     const memoryId = await storeMemory(userId, summary, 'conversation_summary', {
       title,
       featureType,
       tags,
       ...metadata,
+      wmrt_summary_tier: 'UNVERIFIED',
       tokensUsed
     }, {
-      scope,
+      reportRateLimit: true,
+      scope: 'workspace',
       workspaceId,
     });
 
@@ -224,16 +233,10 @@ export async function captureMemory(
       return { success: false, error: "Failed to store memory" };
     }
   } catch (error: any) {
-    if (error?.status === 429 || error?.toString().includes("429")) {
-      console.warn('Memory Capture Rate Limited (429). Skipping capture.');
+    if (error?.status === 429) {
       return { success: false, error: 'Rate limit' };
     }
-    console.error('Error capturing memory:', error);
-    // Don't throw - memory capture failure shouldn't block API response
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : 'Unknown error',
-    };
+    return { success: false, error: 'Memory unavailable' };
   }
 }
 
