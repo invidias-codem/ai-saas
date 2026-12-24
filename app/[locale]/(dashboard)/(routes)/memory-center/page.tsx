@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useAuth } from '@clerk/nextjs';
 import { Activity, Server, Wifi, WifiOff, RefreshCcw } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { MemoryFlowGraph } from '@/components/memory/MemoryFlowGraph';
@@ -48,10 +49,16 @@ function formatTime(iso?: string) {
 }
 
 export default function MemoryCenterPage() {
+  const { userId } = useAuth();
+  return userId ? <PersonalEvents key={userId} /> : null;
+}
+
+function PersonalEvents() {
   const [events, setEvents] = useState<MemoryEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [networkReady, setNetworkReady] = useState(true);
-  const [swReady, setSwReady] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     let mounted = true;
@@ -59,9 +66,16 @@ export default function MemoryCenterPage() {
       try {
         const response = await fetch('/api/memory/events?limit=80');
         const payload = await response.json();
-        if (mounted) setEvents(payload.events ?? []);
-      } catch (error) {
-        console.error('Failed to load memory events:', error);
+        if (!response.ok || !Array.isArray(payload.events)) throw new Error();
+        if (mounted) {
+          setEvents(payload.events);
+          setUnavailable(false);
+        }
+      } catch {
+        if (mounted) {
+          setEvents([]);
+          setUnavailable(true);
+        }
       } finally {
         if (mounted) setLoading(false);
       }
@@ -73,15 +87,7 @@ export default function MemoryCenterPage() {
       mounted = false;
       clearInterval(interval);
     };
-  }, []);
-
-  useEffect(() => {
-    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-    navigator.serviceWorker
-      .register('/sw-memory-center.js', { scope: '/' })
-      .then(() => setSwReady(true))
-      .catch((error) => console.debug('[MemoryCenter] SW skip:', error));
-  }, []);
+  }, [refreshKey]);
 
   // Mount-only: read browser APIs (navigator.onLine, serviceWorker)
   useEffect(() => {
@@ -100,15 +106,9 @@ export default function MemoryCenterPage() {
     };
   }, []);
 
-  const refresh = async () => {
+  const refresh = () => {
     setLoading(true);
-    try {
-      const response = await fetch('/api/memory/events?limit=80');
-      const payload = await response.json();
-      setEvents(payload.events ?? []);
-    } finally {
-      setLoading(false);
-    }
+    setRefreshKey(n => n + 1);
   };
 
   const statusColor = networkReady ? 'text-emerald-600' : 'text-red-500';
@@ -133,7 +133,7 @@ export default function MemoryCenterPage() {
         </div>
         <h1 className="text-xl sm:text-2xl md:text-4xl font-bold tracking-tight">Inspectable inference memory</h1>
         <p className="text-xs sm:text-sm text-muted-foreground max-w-2xl hidden sm:block">
-          Visualize what context powered each response, which tools fired, and how the model was routed—locally first, then synced when available.
+          Review stored personal events. Workspace events require a separate workspace request.
         </p>
       </div>
 
@@ -146,7 +146,7 @@ export default function MemoryCenterPage() {
           </span>
           <span className="inline-flex items-center gap-1.5">
             <Server className="w-3 h-3 sm:w-4 sm:h-4" />
-            SW {swReady ? 'ready' : 'skip'}
+            Offline sync paused
           </span>
         </div>
       </Card>
@@ -176,8 +176,10 @@ export default function MemoryCenterPage() {
         <h2 className="font-semibold mb-3 sm:mb-4 text-sm sm:text-base">Recent memory events</h2>
         {loading ? (
           <p className="text-sm text-muted-foreground">Loading events…</p>
+        ) : unavailable ? (
+          <p role="alert">Events are unavailable. Try refreshing.</p>
         ) : events.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No events captured yet. Run a conversation to generate traces.</p>
+          <p className="text-sm text-muted-foreground">No stored personal events.</p>
         ) : (
           <div className="space-y-2 sm:space-y-3">
             {events.slice(0, 40).map((event) => (

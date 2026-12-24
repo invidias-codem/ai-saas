@@ -22,10 +22,10 @@ export const ModelDecisionSchema = z.object({
 export const MemoryEventSchema = z.object({
   id: z.string().uuid().optional(),
   workspaceId: z.string().uuid().nullable().optional(),
-  userId: z.string().uuid().optional(),
+  userId: z.string().min(1).max(128).optional(),
   sessionId: z.string().uuid().optional(),
   source: z.enum(['siri', 'genie', 'system']),
-  entityRefs: z.array(z.string()).max(100).optional(),
+  entityRefs: z.array(z.string().max(240)).max(100).optional(),
   toolInvocations: z.array(ToolInvocationSchema).max(20).optional(),
   modelDecision: ModelDecisionSchema.optional(),
   promptHash: z.string().max(240).optional(),
