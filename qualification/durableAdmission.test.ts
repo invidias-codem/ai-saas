@@ -1,6 +1,11 @@
 import { Pool } from 'pg';
 
-const CONNECTION_STRING = 'postgres://postgres@localhost:5432/weaver_test';
+// This fixture resets synthetic wallets. Never infer a target from PG* defaults.
+const database = process.env.LOCI_RESERVATION_DB;
+if (database !== 'hold_candidate' && database !== 'weaver_test') {
+  throw new Error('Select a disposable local qualification database with LOCI_RESERVATION_DB');
+}
+const CONNECTION_STRING = 'postgres://postgres@127.0.0.1:5432/' + database;
 
 async function withClient<T>(fn: (client: import('pg').PoolClient) => Promise<T>): Promise<T> {
   const pool = new Pool({ connectionString: CONNECTION_STRING });
@@ -52,8 +57,11 @@ async function setupUser(client: import('pg').PoolClient, userId: string, balanc
   await client.query('DELETE FROM public.credit_transactions WHERE user_id = $1', [userId]);
 }
 
-async function setupConversation(client: import('pg').PoolClient): Promise<string> {
-  const res = await client.query('INSERT INTO public.conversations (id) VALUES (gen_random_uuid()) RETURNING id');
+async function setupConversation(client: import('pg').PoolClient, owner: string): Promise<string> {
+  const res = await client.query(`
+    WITH w AS (INSERT INTO public.workspaces(id,user_id) VALUES(gen_random_uuid(),$1) RETURNING id)
+    INSERT INTO public.conversations(id,user_id,workspace_id)
+    SELECT gen_random_uuid(), $1, id FROM w RETURNING id`, [owner]);
   return res.rows[0].id;
 }
 
@@ -64,7 +72,7 @@ describe('WEK-01B.2 — Durable admission and transactional dispatch outbox', ()
   beforeEach(async () => {
     await withClient(async (client) => {
       await client.query('BEGIN');
-      conversationId = await setupConversation(client);
+      conversationId = await setupConversation(client, userId);
       await setupUser(client, userId, 100);
       await client.query('COMMIT');
     });
@@ -261,6 +269,109 @@ describe('WEK-01B.2 — Durable admission and transactional dispatch outbox', ()
 
       // Cleanup
       await callRpc(client, 'release_admission', [admit.run_id, 'Test cleanup']);
+    });
+  });
+
+  function args(key = crypto.randomUUID()) {
+    return [userId, conversationId, key, 'conversation', 20, key, 'Admission', '{}'];
+  }
+
+  test('wrong owner and a removed workspace cannot create a hold', async () => {
+    await withClient(async c => {
+      const params = args();
+      params[1] = await setupConversation(c, 'different-owner');
+      expect((await callRpc(c, 'admit_execution', params)).success).toBe(false);
+      await c.query('UPDATE public.conversations SET workspace_id = null WHERE id = $1', [conversationId]);
+      expect((await callRpc(c, 'admit_execution', args())).success).toBe(false);
+      expect((await getBalance(c, userId)).reserved).toBe(0);
+    });
+  });
+
+  test('replay binds engine, amount, description, metadata and hold key', async () => {
+    await withClient(async c => {
+      const params = args();
+      const first = await callRpc(c, 'admit_execution', params);
+      expect(first.success).toBe(true);
+      for (const [field, value] of [[3,'code'], [4,21], [5,'other'], [6,'changed'], [7,'{"x":1}']] as const) {
+        const other = [...params];
+        other[field] = value;
+        expect((await callRpc(c, 'admit_execution', other)).success).toBe(false);
+      }
+      expect((await callRpc(c, 'admit_execution', params)).remaining_spendable).toBe(80);
+      expect((await getBalance(c, userId)).reserved).toBe(20);
+    });
+  });
+
+  test('same-key concurrent admissions share one run, hold and receipt', async () => {
+    const params = args();
+    const pair = await Promise.all([1,2].map(() => withClient(c => callRpc(c, 'admit_execution', params))));
+    expect(pair.map(r => r.duplicate).sort()).toEqual([false,true]);
+    expect(pair[0].run_id).toBe(pair[1].run_id);
+    expect(pair[0].reservation_id).toBe(pair[1].reservation_id);
+    await withClient(async c => expect((await getBalance(c,userId)).reserved).toBe(20));
+  });
+
+  test('late dispatch cannot revive cancelled work, replay has no new admission', async () => {
+    await withClient(async c => {
+      const params = args();
+      const run = await callRpc(c, 'admit_execution', params);
+      expect((await callRpc(c,'release_admission',[run.run_id,'cancelled'])).success).toBe(true);
+      expect((await callRpc(c,'acknowledge_dispatch',[run.run_id,'late'])).success).toBe(false);
+      expect((await callRpc(c,'admit_execution',params)).success).toBe(false);
+      expect((await getRun(c,run.run_id)).status).toBe('cancelled');
+      expect((await getBalance(c,userId)).reserved).toBe(0);
+    });
+  });
+
+  test('running work cannot switch trigger or be released as a failed dispatch', async () => {
+    await withClient(async c => {
+      const run = await callRpc(c,'admit_execution',args());
+      expect((await callRpc(c,'acknowledge_dispatch',[run.run_id,'worker'])).success).toBe(true);
+      expect((await callRpc(c,'acknowledge_dispatch',[run.run_id,'other'])).success).toBe(false);
+      expect((await callRpc(c,'release_admission',[run.run_id,'late'])).success).toBe(false);
+      expect((await getBalance(c,userId)).reserved).toBe(20);
+      const receipt = (await c.query('SELECT workspace_id,last_event_sequence,phase FROM public.conversation_runs WHERE id=$1',[run.run_id])).rows[0];
+      expect(receipt.workspace_id).toBeTruthy();
+      expect(Number(receipt.last_event_sequence)).toBe(2);
+      expect(receipt.phase).toBe('running');
+    });
+  });
+
+  test('missing active hold blocks acknowledgement and cancellation', async () => {
+    await withClient(async c => {
+      const run = await callRpc(c,'admit_execution',args());
+      await callRpc(c,'release_credits',[userId,20,run.reservation_id]);
+      expect((await callRpc(c,'acknowledge_dispatch',[run.run_id,'worker'])).success).toBe(false);
+      expect((await callRpc(c,'release_admission',[run.run_id,'cancel'])).success).toBe(false);
+      expect((await getRun(c,run.run_id)).status).toBe('queued');
+    });
+  });
+
+  test('acknowledgement and release race has a single winner and contiguous receipts', async () => {
+    let runId = '';
+    await withClient(async c => { runId = (await callRpc(c, 'admit_execution', args())).run_id; });
+    const results: boolean[] = [];
+    await Promise.all(['acknowledge_dispatch','release_admission'].map(rpc =>
+      withClient(async c => { results.push((await callRpc(c,rpc,[runId,'test'])).success); })));
+    expect(results.sort()).toEqual([false,true]);
+    await withClient(async c => {
+      const run = await getRun(c,runId);
+      expect(['running','cancelled']).toContain(run.status);
+      expect((await getBalance(c,userId)).reserved).toBe(run.status === 'running' ? 20 : 0);
+      const events = await c.query('SELECT event_sequence FROM public.conversation_run_events WHERE run_id=$1 ORDER BY event_sequence',[runId]);
+      expect(events.rows.map(row => Number(row.event_sequence))).toEqual([1,2]);
+    });
+  });
+
+  test('only service_role has execute grants among API roles', async () => {
+    await withClient(async c => {
+      for (const name of ['admit_execution','acknowledge_dispatch','release_admission']) {
+        const grants = await c.query(`SELECT has_function_privilege('anon',oid,'execute') AS guest,
+          has_function_privilege('authenticated',oid,'execute') AS member,
+          has_function_privilege('service_role',oid,'execute') AS service
+          FROM pg_proc WHERE proname=$1 AND pronamespace='public'::regnamespace`,[name]);
+        expect(grants.rows).toEqual([{guest:false,member:false,service:true}]);
+      }
     });
   });
 });
