@@ -2,13 +2,12 @@
 // (Optimized for asynchronous polling — generation/debiting delegated to lib/media/music)
 
 import { NextResponse } from "next/server";
-import { requireAuth, handleAuthError, getClientIP } from '@/lib/security/apiAuth';
+import { AuthenticationError, AuthorizationError, requireAuth, handleAuthError, getClientIP } from '@/lib/security/apiAuth';
 import { limitApiEndpoint } from '@/lib/security/rateLimit';
 import { musicGenerationSchema, ValidationError } from '@/lib/security/inputValidation';
 import { createMusicPrediction, CreditInsufficientError } from "@/lib/media/music";
 
 export async function POST(req: Request) {
-  let prompt: string | undefined = undefined;
 
   try {
     // 1. Authentication
@@ -46,8 +45,7 @@ export async function POST(req: Request) {
     }
 
     const input = validation.data;
-    // ✅ Assign prompt value after successful validation
-    prompt = input.prompt;
+    const prompt = input.prompt;
 
     // 4. Rate/Credit Check + generation (delegated to shared core for consistent
     //    deduction across both the route and the agent tool).
@@ -81,54 +79,14 @@ export async function POST(req: Request) {
       throw error;
     }
 
-    console.log("Replicate job started. Sending prediction object to client:", prediction.id);
-
-    // 7. Return the initial prediction object
-    return NextResponse.json(prediction);
-
-  } catch (error: any) {
-    console.error(`[MUSIC_API_ERROR] Prompt: "${prompt || 'N/A'}" | Error:`, error);
-
-    const authResponse = handleAuthError(error);
-    if (authResponse) return authResponse;
-
-    if (error instanceof ValidationError) {
-      return NextResponse.json({ error: 'Validation Error', details: error.message }, { status: 400 });
+    return NextResponse.json(prediction, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch (error: unknown) {
+    if (error instanceof AuthenticationError || error instanceof AuthorizationError) {
+      return handleAuthError(error);
     }
-
-    const details = process.env.NODE_ENV === 'production' ? 'An unexpected error occurred' : (error.message || "An unknown error occurred");
-
-    return new NextResponse(JSON.stringify({
-      error: "Internal Server Error",
-      details: details
-    }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" }
-    });
+    if (error instanceof ValidationError) {
+      return NextResponse.json({ error: 'Validation Error' }, { status: 400 });
+    }
+    return NextResponse.json({ error: 'Music submission unavailable' }, { status: 503 });
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
