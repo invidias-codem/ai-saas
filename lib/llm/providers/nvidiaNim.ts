@@ -275,9 +275,9 @@ export class NvidiaNimProvider implements LLMProvider {
       if (terminal) return;
       terminal = true;
       if (completion.status === 'pending') {
-        // Only [DONE] establishes verified completion. Bare EOF, errors, and
-        // cancellations are interrupted — never verified without terminal evidence.
-        completion.status = doneReceived && reason === undefined ? 'completed' : 'interrupted';
+        // Only [DONE] with actual output produced establishes verified completion.
+        // An empty stream ending with [DONE] is interrupted — no billable output.
+        completion.status = doneReceived && reason === undefined && !firstChunk ? 'completed' : 'interrupted';
       }
       clearIdle();
       clearTimeout(budgetTimer);

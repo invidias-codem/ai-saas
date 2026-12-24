@@ -114,7 +114,7 @@ describe('NIM completion classification', () => {
     expect(result.completion?.status).toBe('completed');
   });
 
-  test('empty response with [DONE] is verified completion', async () => {
+  test('empty response with [DONE] is interrupted (no billable output)', async () => {
     global.fetch = jest.fn().mockResolvedValue(new Response(new ReadableStream({
       start(c) {
         c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{}}]}\n\n'));
@@ -125,7 +125,7 @@ describe('NIM completion classification', () => {
     const result = await new NvidiaNimProvider().generateStream([]);
     await new Response(result.stream).text();
     await new Promise(r => setTimeout(r, 0));
-    expect(result.completion?.status).toBe('completed');
+    expect(result.completion?.status).toBe('interrupted');
   });
 
   test('provider error mid-stream is interrupted', async () => {
