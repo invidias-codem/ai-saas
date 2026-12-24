@@ -151,7 +151,11 @@ export function emitConversationMemoryEvent(args: {
   });
 
   const parsed = MemoryEventSchema.safeParse(event);
-  const payload = parsed.success ? parsed.data : event;
+  if (!parsed.success) {
+    logger.warn('[memoryEvents] Invalid event omitted');
+    return;
+  }
+  const payload = parsed.data;
 
   if (typeof fetch !== 'undefined') {
     void fetch('/api/memory/events', {
@@ -160,8 +164,12 @@ export function emitConversationMemoryEvent(args: {
         'content-type': 'application/json',
       },
       body: JSON.stringify(payload),
-    }).catch((error) => {
-      logger.warn('[memoryEvents] Remote ingest failed', { error: error?.message ?? error });
+    }).then(async response => {
+      if (response.status !== 201 || !(await response.json())?.eventId) {
+        logger.warn('[memoryEvents] Missing storage receipt');
+      }
+    }).catch(() => {
+      logger.warn('[memoryEvents] Remote ingest unavailable');
     });
   }
 }
