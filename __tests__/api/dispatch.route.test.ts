@@ -1,0 +1,153 @@
+/**
+ * Unit tests for /api/weaver/dispatch route — authorization boundary.
+ * Mocks Clerk, rate limiter, and entitlement to verify fail-closed behavior.
+ */
+
+// Mock next/server before importing the route module
+jest.mock("next/server", () => {
+  return {
+    NextResponse: {
+      json: (body: any, init?: ResponseInit) => {
+        return new Response(JSON.stringify(body), {
+          status: init?.status ?? 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    },
+  };
+});
+
+jest.mock("@/lib/security/apiAuth", () => ({
+  requireAuth: jest.fn(),
+  handleAuthError: jest.fn((err: any) => {
+    if (err?.name === "AuthenticationError") {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+    }
+    if (err?.name === "AuthorizationError") {
+      return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403 });
+    }
+    return new Response(JSON.stringify({ error: "Internal" }), { status: 500 });
+  }),
+  getClientIP: () => "127.0.0.1",
+}));
+
+jest.mock("@/lib/security/rateLimit", () => ({
+  limitApiEndpoint: jest.fn(),
+}));
+
+jest.mock("@/lib/security/creationPlan", () => ({
+  requireCreationPlan: jest.fn(),
+}));
+
+// Mock persona-state imports so they don't load real dependencies
+jest.mock("@/lib/consultant/persona-state/state-machine", () => ({
+  PersonaStateMachine: { create: jest.fn() },
+  initializePersonaStateMachine: jest.fn(),
+}));
+jest.mock("@/lib/consultant/persona-state/persona-schema", () => ({
+  AUTHORIZED_TRIGGERS: [],
+}));
+jest.mock("@/lib/consultant/persona-state/boundary-critic", () => ({
+  BoundaryCritic: jest.fn(),
+}));
+jest.mock("@/lib/consultant/persona-state/router", () => {
+  const z = jest.requireActual("zod");
+  return {
+    UnifiedContextOrchestrator: jest.fn(),
+    TierFloor: z.enum(["BASE", "STANDARD", "HIGH_COMPUTE"]),
+    TaskType: z.enum([
+      "RAG_SUMMARIZATION", "CODE_GENERATION", "CODE_REVIEW", "CLINICAL_ADVICE",
+      "DATA_QUERY", "EMBEDDING_INDEX", "GRAPH_EXTRACTION", "CONSOLIDATION",
+      "REFLECTION", "DIAGNOSTICS", "AUDIT_LOG_QUERY", "SESSION_REPLAY", "SYSTEM_ADMIN",
+    ]),
+  };
+});
+jest.mock("@/lib/consultant/persona-state/provider-health", () => ({
+  ProviderHealthChecker: jest.fn(),
+}));
+jest.mock("@/lib/consultant/persona-state/canonicalize", () => ({
+  canonicalPersonaBytes: jest.fn(),
+}));
+jest.mock("@/lib/state/kv", () => ({}));
+jest.mock("@/lib/auth", () => ({ timingSafeCompare: jest.fn() }));
+
+import { POST } from "@/app/api/weaver/dispatch/route";
+import { requireAuth } from "@/lib/security/apiAuth";
+import { limitApiEndpoint } from "@/lib/security/rateLimit";
+import { requireCreationPlan } from "@/lib/security/creationPlan";
+
+const mockRequireAuth = requireAuth as jest.Mock;
+const mockLimitApiEndpoint = limitApiEndpoint as jest.Mock;
+const mockRequireCreationPlan = requireCreationPlan as jest.Mock;
+
+function makeRequest(body: unknown) {
+  return POST(new Request("https://local.test/api/weaver/dispatch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }));
+}
+
+describe("dispatch authorization boundary", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("rate limit exceeded returns 429 before auth", async () => {
+    mockLimitApiEndpoint.mockResolvedValue({ success: false });
+    const res = await makeRequest({
+      taskType: "CODE_GENERATION",
+      prompt: "hi",
+      contextTokens: 10,
+      sessionId: "s",
+    });
+    expect(res.status).toBe(429);
+    expect(mockRequireAuth).not.toHaveBeenCalled();
+    expect(mockRequireCreationPlan).not.toHaveBeenCalled();
+  });
+
+  test("unauthenticated request returns 401", async () => {
+    mockLimitApiEndpoint.mockResolvedValue({ success: true });
+    const err = new Error("Authentication required");
+    err.name = "AuthenticationError";
+    mockRequireAuth.mockRejectedValue(err);
+    const res = await makeRequest({
+      taskType: "CODE_GENERATION",
+      prompt: "hi",
+      contextTokens: 10,
+      sessionId: "s",
+    });
+    expect(res.status).toBe(401);
+    expect(mockRequireCreationPlan).not.toHaveBeenCalled();
+  });
+
+  test("non-Pro user returns 403 before provider execution", async () => {
+    mockLimitApiEndpoint.mockResolvedValue({ success: true });
+    mockRequireAuth.mockResolvedValue({ userId: "user-1" });
+    const planErr = new Error("Pro subscription required");
+    planErr.name = "PlanAuthorizationError";
+    mockRequireCreationPlan.mockRejectedValue(planErr);
+    const res = await makeRequest({
+      taskType: "CODE_GENERATION",
+      prompt: "hi",
+      contextTokens: 10,
+      sessionId: "s",
+    });
+    expect(res.status).toBe(403);
+  });
+
+  test("authenticated Pro user proceeds past authorization boundary", async () => {
+    mockLimitApiEndpoint.mockResolvedValue({ success: true });
+    mockRequireAuth.mockResolvedValue({ userId: "user-1" });
+    mockRequireCreationPlan.mockResolvedValue(undefined);
+    const res = await makeRequest({
+      taskType: "CODE_GENERATION",
+      prompt: "hi",
+      contextTokens: 10,
+      sessionId: "s",
+    });
+    expect(res.status).not.toBe(401);
+    expect(res.status).not.toBe(403);
+    expect(res.status).not.toBe(429);
+  });
+});
