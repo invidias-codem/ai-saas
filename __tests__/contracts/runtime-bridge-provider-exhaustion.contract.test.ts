@@ -91,7 +91,7 @@ describe('runtime bridge provider exhaustion', () => {
 
   test('preserves normal streaming, persistence and credit deduction for a genuine reply', async () => {
     const response = await runRuntimeBridge(requestOptions(async () => ({
-      stream: output('genuine answer'), modelId: 'fixture-model',
+      stream: output('genuine answer'), completion: { status: 'completed' }, modelId: 'fixture-model',
     })));
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('genuine answer');
@@ -185,5 +185,36 @@ describe('runtime bridge trusted completion settlement', () => {
     expect(deductUserCredits).not.toHaveBeenCalled();
     expect(runPostGenerationPipeline).not.toHaveBeenCalled();
     expect(logRoutingTelemetry).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+});
+
+describe('explicit terminal receipts', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  test.each(['partial answer', '<thought>private</thought>', '<thinking>private</thinking>'])(
+    'does not charge an unverified or invisible stream %s', async text => {
+      const res = await runRuntimeBridge(requestOptions(async () => ({
+        stream: output(text), completion: text.startsWith('<') ? { status: 'completed' } : undefined,
+      })));
+      await res.text();
+      await settleBackground();
+      expect(deductUserCredits).not.toHaveBeenCalled();
+      expect(runPostGenerationPipeline).not.toHaveBeenCalled();
+    });
+
+  test.each([
+    ['answer', undefined, false, 502], ['answer', 'pending', false, 502],
+    ['partial', 'interrupted', false, 502], ['  ', 'completed', false, 502],
+    ['<thinking>private</thinking>', 'completed', false, 502], ['ok', 'completed', true, 502],
+    ['ok', 'completed', false, 200],
+  ] as const)('JSON %s, receipt %s, cancelled %s', async (text, status, cancelled, expected) => {
+    const res = await runRuntimeBridge({
+      ...requestOptions(async () => ({ text, completion: status ? { status } : undefined })),
+      signal: cancelled ? AbortSignal.abort() : undefined, surface: 'code', featureType: 'code',
+    });
+    await settleBackground();
+    expect(res.status).toBe(expected);
+    expect(deductUserCredits).toHaveBeenCalledTimes(expected === 200 ? 1 : 0);
+    expect(emitInteractionAudit).toHaveBeenCalledTimes(expected === 200 ? 1 : 0);
   });
 });

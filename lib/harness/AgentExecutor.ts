@@ -1,11 +1,9 @@
+import { hasVerifiedOutput } from '@/lib/llm/verifiedOutput';
 import { estimateTokenCount } from '@/lib/ragMemory';
 import { DeepSeekProvider } from '@/lib/llm/providers/deepseek';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
 import { NvidiaNimProvider } from '@/lib/llm/providers/nvidiaNim';
 import { ChatMessage } from '@/lib/llm/types';
-import { HarnessFactory } from '@/lib/harness/IOHarness';
-import { ToolRouter } from '@/lib/harness/ToolRouter';
-import { searchCodebaseTool } from '@/lib/agents/tools/searchCodebase';
 import { CODE_MODELS } from '@/lib/llm/codeModels';
 import { pruneHistory } from '@/lib/context/HistoryPruner';
 import type { ProviderApiKeys } from '@/lib/userProviderKeys';
@@ -22,123 +20,91 @@ export interface AgentExecutorParams {
 export async function executeAgentLoop(params: AgentExecutorParams) {
     const { enhancedPromptText, dynamicHistory, modelConfig, fileData, systemInstruction, providerKeys = {} } = params;
 
-    let responseText = "";
+    // The generation endpoint does not carry a Decision Plane tool grant.
+    // Do not initialize a host harness based on model-authored text.
 
-    const harness = await HarnessFactory.create({ env: 'local', workspaceRoot: process.cwd() });
-    const router = new ToolRouter(harness);
+    const currentText = enhancedPromptText;
 
-    const MAX_STEPS = 15;
-    let stepCount = 0;
-    let isComplete = false;
+    // HistoryPruner-backed Context Management
+    const prunedHistory = pruneHistory(dynamicHistory, currentText, {
+      maxHistoryTokens: 8000,
+      estimateTokenFn: estimateTokenCount
+    });
+    // Synchronize dynamicHistory to preserve the pruned state
+    dynamicHistory.length = 0;
+    dynamicHistory.push(...prunedHistory);
 
-    let currentText = enhancedPromptText;
+    let stepResponse = "";
 
-    while (stepCount < MAX_STEPS && !isComplete) {
-      stepCount++;
+    let ProviderClass;
+    if (modelConfig.provider === 'deepseek') ProviderClass = DeepSeekProvider;
+    else if (modelConfig.provider === 'nvidia-nim') ProviderClass = NvidiaNimProvider;
+    else ProviderClass = GeminiProvider;
 
-      // HistoryPruner-backed Context Management
-      const prunedHistory = pruneHistory(dynamicHistory, currentText, {
-        maxHistoryTokens: 8000,
-        estimateTokenFn: estimateTokenCount
-      });
-      // Synchronize dynamicHistory to preserve the pruned state
-      dynamicHistory.length = 0;
-      dynamicHistory.push(...prunedHistory);
+    const provider = modelConfig.provider === 'gemini'
+      ? new GeminiProvider(providerKeys.google)
+      : new ProviderClass();
 
-      let stepResponse = "";
-
-      let ProviderClass;
-      if (modelConfig.provider === 'deepseek') ProviderClass = DeepSeekProvider;
-      else if (modelConfig.provider === 'nvidia-nim') ProviderClass = NvidiaNimProvider;
-      else ProviderClass = GeminiProvider;
-
-      const provider = modelConfig.provider === 'gemini'
-        ? new GeminiProvider(providerKeys.google)
-        : new ProviderClass();
-
-      const chatHistory: ChatMessage[] = dynamicHistory.map((msg: any) => {
-        let attachments;
-        const inlineDataPart = msg.parts?.find((p: any) => p.inlineData);
-        if (inlineDataPart) {
-          attachments = [{
-            mimeType: inlineDataPart.inlineData.mimeType,
-            base64Data: inlineDataPart.inlineData.data,
-            name: 'historical_file'
-          }];
-        }
-        return {
-          role: msg.role === 'model' || msg.role === 'assistant' ? 'assistant' : 'user',
-          text: msg.parts?.[0]?.text || msg.text || '',
-          attachments
-        };
-      });
-
-      const currentMessage: ChatMessage = { role: 'user', text: currentText };
-      if (fileData && fileData.base64Data && stepCount === 1) {
-        currentMessage.attachments = [{
-          name: fileData.name,
-          mimeType: fileData.type || 'text/plain',
-          base64Data: fileData.base64Data
+    const chatHistory: ChatMessage[] = dynamicHistory.map((msg: any) => {
+      let attachments;
+      const inlineDataPart = msg.parts?.find((p: any) => p.inlineData);
+      if (inlineDataPart) {
+        attachments = [{
+          mimeType: inlineDataPart.inlineData.mimeType,
+          base64Data: inlineDataPart.inlineData.data,
+          name: 'historical_file'
         }];
       }
-      chatHistory.push(currentMessage);
+      return {
+        role: msg.role === 'model' || msg.role === 'assistant' ? 'assistant' : 'user',
+        text: msg.parts?.[0]?.text || msg.text || '',
+        attachments
+      };
+    });
 
-      let temp = 0.7;
-      if (modelConfig.provider === 'deepseek') temp = 0.6;
+    const currentMessage: ChatMessage = { role: 'user', text: currentText };
+    if (fileData && fileData.base64Data && stepCount === 1) {
+      currentMessage.attachments = [{
+        name: fileData.name,
+        mimeType: fileData.type || 'text/plain',
+        base64Data: fileData.base64Data
+      }];
+    }
+    chatHistory.push(currentMessage);
 
-      const streamResult = await provider.generateStream(chatHistory, systemInstruction, {
-        model: modelConfig.modelId,
-        maxTokens: modelConfig.maxTokens,
-        temperature: temp,
-        topP: modelConfig.provider === 'gemini' ? 0.7 : undefined,
-        topK: modelConfig.provider === 'gemini' ? 40 : undefined,
-      });
+    let temp = 0.7;
+    if (modelConfig.provider === 'deepseek') temp = 0.6;
 
-      const textDecoder = new TextDecoder();
-      const reader = streamResult.stream.getReader();
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          stepResponse += textDecoder.decode(value, { stream: true });
-        }
-        stepResponse += textDecoder.decode();
-      } catch (streamError) {
-        console.error(`[Code API] Stream read error from ${modelConfig.provider}:`, streamError);
-        if (!stepResponse) throw new Error(`Failed to read response from ${modelConfig.provider}`);
-      } finally {
-        reader.releaseLock();
+    const streamResult = await provider.generateStream(chatHistory, systemInstruction, {
+      model: modelConfig.modelId,
+      maxTokens: modelConfig.maxTokens,
+      temperature: temp,
+      topP: modelConfig.provider === 'gemini' ? 0.7 : undefined,
+      topK: modelConfig.provider === 'gemini' ? 40 : undefined,
+    });
+
+    const textDecoder = new TextDecoder();
+    const reader = streamResult.stream.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        stepResponse += textDecoder.decode(value, { stream: true });
       }
-
-      responseText += stepResponse + "\n";
-
-      const stepResponseClean = stepResponse.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '').trim();
-      const toolCallMatch = stepResponseClean.match(/<tool_call>([\s\S]*?)<\/tool_call>/);
-      if (toolCallMatch) {
-        try {
-          const toolCallJson = JSON.parse(toolCallMatch[1]);
-          if (toolCallJson.tool === 'mark_task_complete') {
-            isComplete = true;
-            responseText += `\nTask marked complete: ${toolCallJson.args?.reason || ''}`;
-            break;
-          }
-
-          const result = await router.dispatch(toolCallJson.tool, toolCallJson.args);
-          const resultStr = JSON.stringify(result);
-          
-          dynamicHistory.push({ role: 'user', text: currentText });
-          dynamicHistory.push({ role: 'assistant', text: stepResponse });
-          
-          currentText = `Tool execution result for ${toolCallJson.tool}:\n<tool_result>\n${resultStr}\n</tool_result>\nWhat is your next step?`;
-        } catch (err: any) {
-          dynamicHistory.push({ role: 'user', text: currentText });
-          dynamicHistory.push({ role: 'assistant', text: stepResponse });
-          currentText = `Failed to parse tool call or execute tool: ${err.message}\nPlease ensure you output valid JSON inside <tool_call> tags.`;
-        }
-      } else {
-        isComplete = true;
-      }
+      stepResponse += textDecoder.decode();
+    } catch (streamError) {
+      console.error(`[Code API] Stream read error from ${modelConfig.provider}:`, streamError);
+      throw new Error(`Failed to read response from ${modelConfig.provider}`);
+    } finally {
+      reader.releaseLock();
     }
 
-    return responseText;
+    if (!hasVerifiedOutput(stepResponse, streamResult.completion)) {
+      throw new Error('Unverified code response');
+    }
+
+    const stepResponseClean = stepResponse.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '').trim();
+    const toolCallMatch = stepResponseClean.match(/<tool_call>([\s\S]*?)<\/tool_call>/);
+    if (toolCallMatch) throw new Error('Tool authorization required');
+    return { responseText: stepResponse, completion: streamResult.completion };
 }

@@ -162,7 +162,7 @@ export async function runCodeEngine({
   const providerKeys = await getUserProviderApiKeys(userId);
   const nativeProviderKeys = await (await import('@/lib/native/providerSecretHydrator')).hydrateNativeProviderKeys(providerKeys);
 
-  const responseText = await executeAgentLoop({
+  const { responseText, completion } = await executeAgentLoop({
     enhancedPromptText,
     dynamicHistory: [...history],
     modelConfig,
@@ -203,6 +203,7 @@ export async function runCodeEngine({
 
   return {
     responseText,
+    completion,
     modelConfig,
     modelId: modelConfig.modelId,
     requestedModelId: modelConfig.modelId,
