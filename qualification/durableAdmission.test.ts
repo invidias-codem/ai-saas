@@ -1,0 +1,266 @@
+import { Pool } from 'pg';
+
+const CONNECTION_STRING = 'postgres://postgres@localhost:5432/weaver_test';
+
+async function withClient<T>(fn: (client: import('pg').PoolClient) => Promise<T>): Promise<T> {
+  const pool = new Pool({ connectionString: CONNECTION_STRING });
+  const client = await pool.connect();
+  await client.query("SET request.jwt.claim.role = 'service_role'");
+  try {
+    return await fn(client);
+  } finally {
+    client.release();
+    await pool.end();
+  }
+}
+
+async function callRpc(client: import('pg').PoolClient, func: string, params: any[]): Promise<any> {
+  await client.query("SET request.jwt.claim.role = 'service_role'");
+  const placeholders = params.map((_, i) => `$${i + 1}`).join(', ');
+  const res = await client.query(`SELECT public.${func}(${placeholders})`, params);
+  const row = res.rows[0];
+  if (!row) return null;
+  const result = row[func] ?? row[`public_${func}`] ?? row;
+  return typeof result === 'string' ? JSON.parse(result) : result;
+}
+
+async function getRun(client: import('pg').PoolClient, runId: string): Promise<any> {
+  const res = await client.query(
+    'SELECT id, status, trigger_run_id, reservation_id, error_code, engine FROM public.conversation_runs WHERE id = $1',
+    [runId]
+  );
+  return res.rows[0] ?? null;
+}
+
+async function getBalance(client: import('pg').PoolClient, userId: string): Promise<{ balance: number; reserved: number }> {
+  const res = await client.query(
+    'SELECT credit_balance, reserved_credits FROM public.supporter_credits WHERE user_id = $1',
+    [userId]
+  );
+  if (res.rows.length === 0) return { balance: 0, reserved: 0 };
+  return { balance: res.rows[0].credit_balance, reserved: res.rows[0].reserved_credits };
+}
+
+async function setupUser(client: import('pg').PoolClient, userId: string, balance: number = 100): Promise<void> {
+  await client.query(
+    'INSERT INTO public.supporter_credits (user_id, credit_balance, reserved_credits, is_supporter, updated_at) VALUES ($1, $2, 0, true, NOW()) ON CONFLICT (user_id) DO UPDATE SET credit_balance = $2, reserved_credits = 0, updated_at = NOW()',
+    [userId, balance]
+  );
+  await client.query('DELETE FROM public.conversation_runs WHERE user_id = $1', [userId]);
+  await client.query('DELETE FROM public.conversation_run_events WHERE run_id IN (SELECT id FROM public.conversation_runs WHERE user_id = $1)', [userId]);
+  await client.query('DELETE FROM public.credit_reservations WHERE user_id = $1', [userId]);
+  await client.query('DELETE FROM public.credit_transactions WHERE user_id = $1', [userId]);
+}
+
+async function setupConversation(client: import('pg').PoolClient): Promise<string> {
+  const res = await client.query('INSERT INTO public.conversations (id) VALUES (gen_random_uuid()) RETURNING id');
+  return res.rows[0].id;
+}
+
+describe('WEK-01B.2 — Durable admission and transactional dispatch outbox', () => {
+  const userId = 'test-user-b2';
+  let conversationId: string;
+
+  beforeEach(async () => {
+    await withClient(async (client) => {
+      await client.query('BEGIN');
+      conversationId = await setupConversation(client);
+      await setupUser(client, userId, 100);
+      await client.query('COMMIT');
+    });
+  });
+
+  test('atomic admission creates run and reserves credits in one call', async () => {
+    const requestKey = crypto.randomUUID();
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 20, requestKey, 'Test admission', '{}',
+      ]);
+      expect(admit.success).toBe(true);
+      expect(admit.duplicate).toBe(false);
+      expect(admit.run_id).toBeTruthy();
+      expect(admit.reservation_id).toBeTruthy();
+
+      const run = await getRun(client, admit.run_id);
+      expect(run.status).toBe('queued');
+      expect(run.reservation_id).toBe(admit.reservation_id);
+
+      const { balance, reserved } = await getBalance(client, userId);
+      expect(balance).toBe(100);  // unchanged on reserve
+      expect(reserved).toBe(20);   // reserved increased
+
+      // Cleanup: release
+      await callRpc(client, 'release_admission', [admit.run_id, 'Test cleanup']);
+    });
+  });
+
+  test('idempotent admission returns existing run without reserving twice', async () => {
+    const requestKey = crypto.randomUUID();
+    await withClient(async (client) => {
+      const a1 = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 20, requestKey, 'Idempotency test', '{}',
+      ]);
+      expect(a1.success).toBe(true);
+      expect(a1.duplicate).toBe(false);
+      const runId = a1.run_id;
+
+      const a2 = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 20, requestKey, 'Idempotency test', '{}',
+      ]);
+      expect(a2.success).toBe(true);
+      expect(a2.duplicate).toBe(true);
+      expect(a2.run_id).toBe(runId); // same run
+
+      const { reserved } = await getBalance(client, userId);
+      expect(reserved).toBe(20); // not doubled
+
+      await callRpc(client, 'release_admission', [runId, 'Test cleanup']);
+    });
+  });
+
+  test('admission exceeding spendable balance fails closed', async () => {
+    await withClient(async (client) => {
+      const requestKey = crypto.randomUUID();
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 200, requestKey, 'Overspend', '{}',
+      ]);
+      expect(admit.success).toBe(false);
+      expect(admit.error).toBe('Insufficient funds');
+      expect(admit.run_id).toBeNull();
+
+      const { balance, reserved } = await getBalance(client, userId);
+      expect(balance).toBe(100); // untouched
+      expect(reserved).toBe(0);   // nothing reserved
+    });
+  });
+
+  test('acknowledge dispatch records trigger_run_id and marks running', async () => {
+    const requestKey = crypto.randomUUID();
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 20, requestKey, 'Ack test', '{}',
+      ]);
+      expect(admit.success).toBe(true);
+      const runId = admit.run_id!;
+
+      const ack = await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_123']);
+      expect(ack.success).toBe(true);
+      expect(ack.duplicate).toBe(false);
+
+      const run = await getRun(client, runId);
+      expect(run.status).toBe('running');
+      expect(run.trigger_run_id).toBe('tr_run_123');
+
+      // Duplicate acknowledge is idempotent
+      const ack2 = await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_123']);
+      expect(ack2.success).toBe(true);
+      expect(ack2.duplicate).toBe(true);
+
+      // Cleanup: release won't work on running run (would need settlement),
+      // just cancel it directly for test isolation
+      await client.query("UPDATE public.conversation_runs SET status = 'cancelled', error_code = 'test' WHERE id = $1", [runId]);
+      await callRpc(client, 'release_credits', [userId, 20, admit.reservation_id]);
+    });
+  });
+
+  test('release admission frees reservation without charging', async () => {
+    const requestKey = crypto.randomUUID();
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 30, requestKey, 'Release test', '{}',
+      ]);
+      expect(admit.success).toBe(true);
+      const runId = admit.run_id!;
+
+      const release = await callRpc(client, 'release_admission', [runId, 'Test release']);
+      expect(release.success).toBe(true);
+
+      const run = await getRun(client, runId);
+      expect(run.status).toBe('cancelled');
+
+      const { balance, reserved } = await getBalance(client, userId);
+      expect(balance).toBe(100); // no charge
+      expect(reserved).toBe(0);   // released
+    });
+  });
+
+  test('non-service_role cannot call admission RPCs', async () => {
+    await withClient(async (client) => {
+      // Use a role that is NOT service_role
+      await client.query("SET request.jwt.claim.role = 'authenticated'");
+
+      const requestKey = crypto.randomUUID();
+      const placeholders = [userId, conversationId, requestKey, 'conversation', 20, requestKey, 'Unauthorized', '{}']
+        .map((_, i) => `$${i + 1}`).join(', ');
+      const res = await client.query(
+        `SELECT public.admit_execution(${placeholders})`,
+        [userId, conversationId, requestKey, 'conversation', 20, requestKey, 'Unauthorized', '{}']
+      );
+      const row = res.rows[0];
+      const admit = row?.admit_execution ?? row;
+      expect(admit.success).toBe(false);
+      expect(admit.error).toBe('Unauthorized');
+    });
+  });
+
+  test('concurrent admissions cannot overspend', async () => {
+    const requestKey1 = crypto.randomUUID();
+    const requestKey2 = crypto.randomUUID();
+    const pool = new Pool({ connectionString: CONNECTION_STRING });
+    const c1 = await pool.connect();
+    const c2 = await pool.connect();
+    await c1.query("SET request.jwt.claim.role = 'service_role'");
+    await c2.query("SET request.jwt.claim.role = 'service_role'");
+
+    // Both try to reserve 60 from 100 balance
+    const [r1, r2] = await Promise.all([
+      callRpc(c1, 'admit_execution', [userId, conversationId, requestKey1, 'conversation', 60, requestKey1, 'Concurrent 1', '{}']),
+      callRpc(c2, 'admit_execution', [userId, conversationId, requestKey2, 'conversation', 60, requestKey2, 'Concurrent 2', '{}']),
+    ]);
+
+    c1.release();
+    c2.release();
+    await pool.end();
+
+    const results = [r1, r2];
+    const successes = results.filter((r: any) => r?.success === true).length;
+    expect(successes).toBe(1); // exactly one succeeds
+
+    await withClient(async (client) => {
+      const { reserved } = await getBalance(client, userId);
+      expect(reserved).toBe(60); // only one reservation of 60
+
+      // Cleanup: release the successful reservation
+      const successRun = results.find((r: any) => r?.success === true);
+      if (successRun) {
+        await callRpc(client, 'release_admission', [successRun.run_id, 'Test cleanup']);
+      }
+    });
+  });
+
+  test('reservation binds to execution identity (run_id ↔ reservation_id)', async () => {
+    const requestKey = crypto.randomUUID();
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'code', 25, requestKey, 'Binding test', '{}',
+      ]);
+      expect(admit.success).toBe(true);
+
+      const run = await getRun(client, admit.run_id!);
+      expect(run.reservation_id).toBe(admit.reservation_id);
+      expect(run.engine).toBe('code');
+
+      // Verify reservation record exists
+      const res = await client.query(
+        'SELECT id, user_id, amount, status FROM public.credit_reservations WHERE id = $1',
+        [admit.reservation_id]
+      );
+      expect(res.rows[0].user_id).toBe(userId);
+      expect(res.rows[0].amount).toBe(25);
+      expect(res.rows[0].status).toBe('active');
+
+      // Cleanup
+      await callRpc(client, 'release_admission', [admit.run_id, 'Test cleanup']);
+    });
+  });
+});
