@@ -200,7 +200,11 @@ export class GeminiProvider implements LLMProvider {
         const stream = new ReadableStream({
             async start(controller) {
                 try {
+                    let stopped = false;
                     for await (const chunk of result.stream) {
+                        const reason = chunk.candidates?.[0]?.finishReason;
+                        if (reason === 'STOP') stopped = true;
+                        else if (reason) completion.status = 'interrupted';
                         if (chunk.candidates && chunk.candidates[0]?.content?.parts) {
                             for (const part of chunk.candidates[0].content.parts) {
                                 if ((part as any).thoughtSignature) {
@@ -219,7 +223,7 @@ export class GeminiProvider implements LLMProvider {
                             }
                         }
                     }
-                    if (completion.status === 'pending') completion.status = 'completed';
+                    if (completion.status === 'pending') completion.status = stopped ? 'completed' : 'interrupted';
                     controller.close();
                 } catch (err: any) {
                     completion.status = 'interrupted';

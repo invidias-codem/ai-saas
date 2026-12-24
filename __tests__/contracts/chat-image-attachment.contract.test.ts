@@ -74,7 +74,7 @@ describe('photo upload to Gemini', () => {
     jest.clearAllMocks();
     process.env.GOOGLE_API_KEY = 'test';
     mockSendMessageStream.mockResolvedValue({
-      stream: (async function* () { yield { text: () => 'Image received.' }; })(),
+      stream: (async function* () { yield { candidates: [{ finishReason: 'STOP' }], text: () => 'Image received.' }; })(),
     });
   });
   afterEach(() => {
