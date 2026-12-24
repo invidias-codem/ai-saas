@@ -106,6 +106,23 @@ lattice_prompt() {
   return 1
 }
 
+# Local compaction stays available independently of network execution.
+lattice_checkpoint() {
+  ensure_lattice_home
+  if [[ -n "${1:-}" ]]; then
+    append_context "$1" "$LATTICE_CONTEXT_FILE"
+  fi
+  if context_threshold_exceeded "$LATTICE_CONTEXT_FILE"; then
+    warn "Context high-water mark reached; running compaction"
+    if lattice_compact "$LATTICE_CONTEXT_FILE" "$LATTICE_HOME/context.summary.json" >/dev/null; then
+      flush_context "$LATTICE_CONTEXT_FILE" "$LATTICE_HOME/context.summary.json"
+    else
+      warn "Compaction checkpoint failed; existing context preserved"
+      return 1
+    fi
+  fi
+}
+
 # ─── Tool primitive ───────────────────────────────────────────────────────────
 # Usage: lattice_tool <command_string>
 # Executes the command in a backgrounded subprocess with stdout/stderr captured
@@ -297,6 +314,7 @@ case "${1:-}" in
   tool)   shift; lattice_tool "$@" ;;
   memory) shift; lattice_memory "$@" ;;
   guard)  shift; lattice_guard "$@" ;;
+  checkpoint) shift; lattice_checkpoint "$@" ;;
   compact) shift; lattice_compact "$@" ;;
   ed-read) shift; lattice_ed_read "$@" ;;
   ed-replace) shift; lattice_ed_replace "$@" ;;
@@ -310,7 +328,7 @@ case "${1:-}" in
       done
       exit $?
     fi
-    echo "Usage: $0 {prompt|tool|memory|guard|compact|ed-read|ed-replace} [args...]" >&2
+    echo "Usage: $0 {prompt|tool|memory|guard|checkpoint|compact|ed-read|ed-replace} [args...]" >&2
     exit 1
     ;;
 esac
