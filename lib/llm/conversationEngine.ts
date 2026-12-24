@@ -1226,15 +1226,14 @@ export async function generateConversationReply(
             // Raw LLM output is always UNVERIFIED at write time.
             // Only DeltaEngine can promote to CONFIRMED/SUPPORTED after scoring.
             const rawMessages = messages.map((msg) => ({
-              role: (msg.role === 'bot' ? 'assistant' : 'user') as 'user' | 'assistant' | 'system',
+              role: msg.role === 'model' || msg.role === 'bot' ? 'assistant' : msg.role,
               content: msg.text,
             }));
             const taggedHistory = tagMessagesForStorage(rawMessages, actualModelId);
-            // Append the current turn — assistant response tagged as UNVERIFIED
-            taggedHistory.push(
-              { role: 'user', content: userQuery, trust_tier: 'UNVERIFIED', tagged_at: new Date().toISOString() },
-              tagLLMMessage(cleanedFullText, actualModelId),
-            );
+            // Append the current turn's assistant response (tagged UNVERIFIED).
+            // The user query is already present in taggedHistory via rawMessages —
+            // pushing it again would store a duplicate user turn.
+            taggedHistory.push(tagLLMMessage(cleanedFullText, actualModelId));
             const wmrtMeta = extractWMRTMetadata(taggedHistory, actualModelId);
             // ──────────────────────────────────────────────────────────────────
 
