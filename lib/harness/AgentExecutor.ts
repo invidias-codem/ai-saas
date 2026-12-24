@@ -63,7 +63,7 @@ export async function executeAgentLoop(params: AgentExecutorParams) {
     });
 
     const currentMessage: ChatMessage = { role: 'user', text: currentText };
-    if (fileData && fileData.base64Data && stepCount === 1) {
+    if (fileData?.base64Data) {
       currentMessage.attachments = [{
         name: fileData.name,
         mimeType: fileData.type || 'text/plain',
