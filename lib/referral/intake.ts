@@ -47,7 +47,7 @@ export async function handleApplication(req: Request, operation: 'status'|'submi
     const db = () => supabaseAdmin!.from('creator_applications');
 
     if (operation === 'pending') {
-      const { data, error } = await db().select(columns + ',application')
+      const { data, error } = await db().select('id,status,created_at,application')
         .eq('status','pending').neq('user_id',userId).order('created_at').limit(25);
       if (error || !Array.isArray(data)) return unavailable();
       return reply({ applications: data.map(row => ({
