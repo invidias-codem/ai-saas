@@ -24,7 +24,9 @@ export default function ExpertPage() {
     error,
   } = useDispatch();
 
-  const canSubmit = state === "IDLE" && prompt.trim().length > 0;
+  // Hold the public form until dispatch can accept scoped workspace receipts.
+  const consultationAvailable = false;
+  const canSubmit = consultationAvailable && state === "IDLE" && prompt.trim().length > 0;
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -158,6 +160,7 @@ export default function ExpertPage() {
           </div>
 
           <div className="border border-border bg-card rounded-2xl p-6 md:p-10">
+            <p role="status" className="mb-4 text-sm">{t("consultationPaused")}</p>
             <form onSubmit={handleSubmit} className="space-y-6">
               <div>
                 <label
@@ -171,7 +174,7 @@ export default function ExpertPage() {
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
                   rows={6}
-                  disabled={state === "LOADING" || state === "BORDERLINE_UI"}
+                  disabled={!consultationAvailable || state === "LOADING" || state === "BORDERLINE_UI"}
                   className="block w-full rounded-md border border-input bg-background p-4 text-base text-foreground placeholder:text-muted-foreground disabled:opacity-50"
                   placeholder={tWorkflow("prompt")}
                   style={{ minHeight: 120 }}
