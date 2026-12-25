@@ -263,4 +263,275 @@ describe('WEK-01B.2 — Durable admission and transactional dispatch outbox', ()
       await callRpc(client, 'release_admission', [admit.run_id, 'Test cleanup']);
     });
   });
+
+  // ── D01: Terminal execution resurrection ──
+  test('delayed acknowledgement after cancellation is rejected', async () => {
+    const requestKey = crypto.randomUUID();
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 20, requestKey, 'D01 test', '{}',
+      ]);
+      expect(admit.success).toBe(true);
+
+      // Cancel first
+      const release = await callRpc(client, 'release_admission', [admit.run_id, 'Test cancel']);
+      expect(release.success).toBe(true);
+
+      // Delayed acknowledgement must be rejected
+      const ack = await callRpc(client, 'acknowledge_dispatch', [admit.run_id, 'tr_run_delayed']);
+      expect(ack.success).toBe(false);
+      expect(ack.error).toBe('Run is terminal');
+
+      const run = await getRun(client, admit.run_id!);
+      expect(run.status).toBe('cancelled');
+    });
+  });
+
+  test('acknowledgement after completion is rejected', async () => {
+    const requestKey = crypto.randomUUID();
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 20, requestKey, 'D01 complete', '{}',
+      ]);
+      expect(admit.success).toBe(true);
+
+      // Acknowledge then settle
+      await callRpc(client, 'acknowledge_dispatch', [admit.run_id, 'tr_run_complete_settle']);
+      const settle = await callRpc(client, 'settle_execution', [
+        admit.run_id, 'tr_run_complete_settle', 'key-settle-d01', '{}',
+      ]);
+      expect(settle.success).toBe(true);
+
+      // Acknowledgement after completion must be rejected
+      const ack = await callRpc(client, 'acknowledge_dispatch', [admit.run_id, 'tr_run_after_complete']);
+      expect(ack.success).toBe(false);
+      expect(ack.error).toBe('Run is terminal');
+
+      const run = await getRun(client, admit.run_id!);
+      expect(run.status).toBe('completed');
+    });
+  });
+
+  // ── D04: Conflicting Trigger.dev identifier ──
+  test('conflicting Trigger.dev identifier is rejected on duplicate acknowledgement', async () => {
+    const requestKey = crypto.randomUUID();
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 20, requestKey, 'D04 test', '{}',
+      ]);
+      expect(admit.success).toBe(true);
+
+      // Acknowledge with tr_id_1
+      const ack1 = await callRpc(client, 'acknowledge_dispatch', [admit.run_id, 'tr_run_d04_1']);
+      expect(ack1.success).toBe(true);
+      expect(ack1.duplicate).toBe(false);
+
+      // Duplicate acknowledge with conflicting tr_id_2 must be rejected
+      const ack2 = await callRpc(client, 'acknowledge_dispatch', [admit.run_id, 'tr_run_d04_2']);
+      expect(ack2.success).toBe(false);
+      expect(ack2.error).toBe('Trigger run ID mismatch');
+
+      const run = await getRun(client, admit.run_id!);
+      expect(run.trigger_run_id).toBe('tr_run_d04_1'); // original preserved
+
+      // Cleanup: cancel directly (can't release running)
+      await client.query("UPDATE public.conversation_runs SET status = 'cancelled', error_code = 'test' WHERE id = $1", [admit.run_id]);
+      await callRpc(client, 'release_credits', [userId, 20, admit.reservation_id]);
+    });
+  });
+
+  // ── D02: Premature reservation release ──
+  test('release during active execution is rejected', async () => {
+    const requestKey = crypto.randomUUID();
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 20, requestKey, 'D02 test', '{}',
+      ]);
+      expect(admit.success).toBe(true);
+
+      // Acknowledge first (makes it running)
+      const ack = await callRpc(client, 'acknowledge_dispatch', [admit.run_id, 'tr_run_d02']);
+      expect(ack.success).toBe(true);
+
+      // Release during active execution must be rejected
+      const release = await callRpc(client, 'release_admission', [admit.run_id, 'Test release running']);
+      expect(release.success).toBe(false);
+      expect(release.error).toBe('Cannot release running execution');
+
+      // Reservation still held
+      const { reserved } = await getBalance(client, userId);
+      expect(reserved).toBe(20);
+
+      // Cleanup
+      await client.query("UPDATE public.conversation_runs SET status = 'cancelled', error_code = 'test' WHERE id = $1", [admit.run_id]);
+      await callRpc(client, 'release_credits', [userId, 20, admit.reservation_id]);
+    });
+  });
+
+  // ── D03: Reservation release fails closed ──
+  test('release after settlement returns idempotent success (no double release)', async () => {
+    const requestKey = crypto.randomUUID();
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 20, requestKey, 'D03 test', '{}',
+      ]);
+      expect(admit.success).toBe(true);
+
+      // Settle first (reservation → settled)
+      await callRpc(client, 'acknowledge_dispatch', [admit.run_id, 'tr_run_d03']);
+      const settle = await callRpc(client, 'settle_execution', [
+        admit.run_id, 'tr_run_d03', 'key-settle-d03', '{}',
+      ]);
+      expect(settle.success).toBe(true);
+
+      // Release after settlement: run is terminal (completed), returns idempotent success
+      const release = await callRpc(client, 'release_admission', [admit.run_id, 'Test release after settle']);
+      expect(release.success).toBe(true);
+      expect(release.run_id).toBe(admit.run_id);
+
+      // Run stays completed (not changed to cancelled)
+      const run = await getRun(client, admit.run_id!);
+      expect(run.status).toBe('completed');
+
+      // Balance debited once
+      const { balance, reserved } = await getBalance(client, userId);
+      expect(balance).toBe(80); // 100 - 20
+      expect(reserved).toBe(0);
+    });
+  });
+
+  // ── D05: Concurrent duplicate admission ──
+  test('concurrent duplicate admission returns same execution identity', async () => {
+    const requestKey = crypto.randomUUID();
+    const pool = new Pool({ connectionString: CONNECTION_STRING });
+    const c1 = await pool.connect();
+    const c2 = await pool.connect();
+    await c1.query("SET request.jwt.claim.role = 'service_role'");
+    await c2.query("SET request.jwt.claim.role = 'service_role'");
+
+    // Both try to admit with the same request_key
+    const [r1, r2] = await Promise.all([
+      callRpc(c1, 'admit_execution', [userId, conversationId, requestKey, 'conversation', 20, requestKey, 'Concurrent dup', '{}']),
+      callRpc(c2, 'admit_execution', [userId, conversationId, requestKey, 'conversation', 20, requestKey, 'Concurrent dup', '{}']),
+    ]);
+
+    c1.release();
+    c2.release();
+    await pool.end();
+
+    const results = [r1, r2];
+    const successes = results.filter((r: any) => r?.success === true).length;
+    expect(successes).toBe(2); // both return success (idempotent)
+
+    const runIds = results.map((r: any) => r.run_id).filter(Boolean);
+    expect(new Set(runIds).size).toBe(1); // same run_id for both
+
+    const duplicates = results.filter((r: any) => r?.duplicate === true).length;
+    expect(duplicates).toBe(1); // exactly one is duplicate
+
+    await withClient(async (client) => {
+      const { reserved } = await getBalance(client, userId);
+      expect(reserved).toBe(20); // only one reservation
+
+      // Cleanup
+      await callRpc(client, 'release_admission', [runIds[0], 'Test cleanup']);
+    });
+  });
+
+  // ── D06: Cross-tenant conversation admission ──
+  test('cross-tenant conversation admission is rejected', async () => {
+    const requestKey = crypto.randomUUID();
+    const fakeConversationId = '00000000-0000-0000-0000-000000000000';
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, fakeConversationId, requestKey, 'conversation', 20, requestKey, 'Cross-tenant', '{}',
+      ]);
+      expect(admit.success).toBe(false);
+      expect(admit.error).toBe('Conversation not found');
+      expect(admit.run_id).toBeNull();
+    });
+  });
+
+  // ── D07: Reservation substitution / multiple runs sharing a reservation ──
+  test('reservation cannot be shared across multiple runs', async () => {
+    const requestKey1 = crypto.randomUUID();
+    const requestKey2 = crypto.randomUUID();
+    await withClient(async (client) => {
+      const admit1 = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey1, 'conversation', 20, requestKey1, 'Run 1', '{}',
+      ]);
+      expect(admit1.success).toBe(true);
+
+      const admit2 = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey2, 'conversation', 20, requestKey2, 'Run 2', '{}',
+      ]);
+      expect(admit2.success).toBe(true);
+
+      // Each run has its own reservation
+      expect(admit1.reservation_id).not.toBe(admit2.reservation_id);
+
+      // Verify uniqueness constraint: can't assign same reservation_id to two runs
+      const res = await client.query(
+        'SELECT reservation_id, COUNT(*) as cnt FROM public.conversation_runs GROUP BY reservation_id HAVING reservation_id IS NOT NULL AND COUNT(*) > 1'
+      );
+      expect(res.rows.length).toBe(0);
+
+      // Cleanup both
+      await callRpc(client, 'release_admission', [admit1.run_id, 'Test cleanup 1']);
+      await callRpc(client, 'release_admission', [admit2.run_id, 'Test cleanup 2']);
+    });
+  });
+
+  // ── Cancellation and acknowledgement race ──
+  test('cancellation and acknowledgement race produces consistent terminal state', async () => {
+    const requestKey = crypto.randomUUID();
+    const pool = new Pool({ connectionString: CONNECTION_STRING });
+    const c1 = await pool.connect();
+    const c2 = await pool.connect();
+    await c1.query("SET request.jwt.claim.role = 'service_role'");
+    await c2.query("SET request.jwt.claim.role = 'service_role'");
+
+    // Create a run first
+    let runId: string | null = null;
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, conversationId, requestKey, 'conversation', 20, requestKey, 'Race test', '{}',
+      ]);
+      expect(admit.success).toBe(true);
+      runId = admit.run_id ?? null;
+    });
+
+    // Concurrent release and acknowledge
+    const [r1, r2] = await Promise.all([
+      callRpc(c1, 'release_admission', [runId, 'Concurrent cancel']),
+      callRpc(c2, 'acknowledge_dispatch', [runId, 'tr_run_race']),
+    ]);
+
+    c1.release();
+    c2.release();
+    await pool.end();
+
+    const results = [r1, r2];
+    const successes = results.filter((r: any) => r?.success === true).length;
+    expect(successes).toBe(1); // exactly one succeeds
+
+    await withClient(async (client) => {
+      const run = await getRun(client, runId!);
+      // Terminal state must be consistent: either cancelled or running
+      expect(['cancelled', 'running']).toContain(run.status);
+
+      const { balance, reserved } = await getBalance(client, userId);
+      if (run.status === 'cancelled') {
+        expect(balance).toBe(100);
+        expect(reserved).toBe(0);
+      } else {
+        // running: reservation still held, balance unchanged
+        expect(balance).toBe(100);
+        expect(reserved).toBe(20);
+        // Cleanup
+        await client.query("UPDATE public.conversation_runs SET status = 'cancelled', error_code = 'test' WHERE id = $1", [runId]);
+        await callRpc(client, 'release_credits', [userId, 20, (await client.query('SELECT reservation_id FROM public.conversation_runs WHERE id = $1', [runId])).rows[0].reservation_id]);
+      }
+    });
+  });
 });

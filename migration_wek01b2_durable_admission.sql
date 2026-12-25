@@ -6,6 +6,18 @@
 ALTER TABLE public.conversation_runs
 ADD COLUMN IF NOT EXISTS reservation_id uuid;
 
+-- D07: foreign key + uniqueness on reservation_id (one reservation per run)
+ALTER TABLE public.conversation_runs
+DROP CONSTRAINT IF EXISTS conversation_runs_reservation_id_key;
+ALTER TABLE public.conversation_runs
+ADD CONSTRAINT conversation_runs_reservation_id_key UNIQUE (reservation_id);
+
+ALTER TABLE public.conversation_runs
+DROP CONSTRAINT IF EXISTS fk_conversation_runs_reservation;
+ALTER TABLE public.conversation_runs
+ADD CONSTRAINT fk_conversation_runs_reservation
+FOREIGN KEY (reservation_id) REFERENCES public.credit_reservations(id);
+
 -- 2. admit_execution — atomic admission + credit reservation
 --    Returns { success, duplicate, run_id, reservation_id, remaining_spendable, error? }
 CREATE OR REPLACE FUNCTION public.admit_execution(
@@ -26,6 +38,7 @@ DECLARE
     v_current_balance INTEGER;
     v_reserved INTEGER;
     v_status TEXT;
+    v_conv_exists INTEGER;
 BEGIN
     -- Authorization: service_role only
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -45,6 +58,26 @@ BEGIN
             'reservation_id', NULL
         );
     END IF;
+
+    -- D06: verify conversation exists
+    SELECT COUNT(*) INTO v_conv_exists
+    FROM public.conversations
+    WHERE id = p_conversation_id;
+
+    IF v_conv_exists = 0 THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Conversation not found',
+            'run_id', NULL,
+            'reservation_id', NULL
+        );
+    END IF;
+
+    -- D05: lock credit account FIRST, then check duplicate (eliminates race window)
+    SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
+    FROM public.supporter_credits
+    WHERE user_id = p_user_id
+    FOR UPDATE;
 
     -- Idempotency: one run per (user, conversation, request_key)
     SELECT id, status INTO v_existing_run, v_status
@@ -67,12 +100,6 @@ BEGIN
             'remaining_spendable', 0
         );
     END IF;
-
-    -- Lock & check spendable balance (balance - reserved)
-    SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
-    FROM public.supporter_credits
-    WHERE user_id = p_user_id
-    FOR UPDATE;
 
     IF v_current_balance IS NULL OR v_current_balance - COALESCE(v_reserved, 0) < p_amount THEN
         RETURN jsonb_build_object(
@@ -147,6 +174,7 @@ DECLARE
     v_user_id TEXT;
     v_current_balance INTEGER;
     v_reserved INTEGER;
+    v_stored_trigger_id TEXT;
 BEGIN
     -- Authorization: service_role only
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -159,7 +187,8 @@ BEGIN
     END IF;
 
     -- Lock run row
-    SELECT reservation_id, status, user_id INTO v_reservation_id, v_status, v_user_id
+    SELECT reservation_id, status, user_id, trigger_run_id
+      INTO v_reservation_id, v_status, v_user_id, v_stored_trigger_id
     FROM public.conversation_runs
     WHERE id = p_run_id
     FOR UPDATE;
@@ -173,8 +202,26 @@ BEGIN
         );
     END IF;
 
+    -- D01: reject terminal states — no resurrection
+    IF v_status IN ('cancelled', 'failed', 'completed') THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Run is terminal',
+            'run_id', p_run_id::text,
+            'status', v_status
+        );
+    END IF;
+
     -- Idempotency: already acknowledged
     IF v_status = 'running' THEN
+        -- D04: verify Trigger.dev execution identity matches original
+        IF v_stored_trigger_id IS DISTINCT FROM p_trigger_run_id THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Trigger run ID mismatch',
+                'run_id', p_run_id::text
+            );
+        END IF;
         SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
         FROM public.supporter_credits
         WHERE user_id = v_user_id;
@@ -183,6 +230,16 @@ BEGIN
             'duplicate', true,
             'run_id', p_run_id::text,
             'remaining_spendable', COALESCE(v_current_balance, 0) - COALESCE(v_reserved, 0)
+        );
+    END IF;
+
+    -- Must be queued to acknowledge
+    IF v_status != 'queued' THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Run not queued',
+            'run_id', p_run_id::text,
+            'status', v_status
         );
     END IF;
 
@@ -234,6 +291,7 @@ DECLARE
     v_user_id TEXT;
     v_current_balance INTEGER;
     v_reserved INTEGER;
+    v_release_result JSONB;
 BEGIN
     -- Authorization: service_role only
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -260,7 +318,7 @@ BEGIN
         );
     END IF;
 
-    -- Idempotency: already terminal
+    -- Idempotency: already terminal (except running — D02)
     IF v_status IN ('cancelled', 'failed', 'completed') THEN
         SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
         FROM public.supporter_credits
@@ -272,15 +330,34 @@ BEGIN
         );
     END IF;
 
+    -- D02: cannot release a running execution — worker may still complete
+    IF v_status = 'running' THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Cannot release running execution',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
+    END IF;
+
     -- Get reservation amount before releasing
     SELECT amount INTO v_amount
     FROM public.credit_reservations
     WHERE id = v_reservation_id AND status = 'active';
 
-    -- Release credits
-    PERFORM public.release_credits(v_user_id, v_amount, v_reservation_id);
+    -- D03: capture release_credits() result; fail closed on failure
+    SELECT public.release_credits(v_user_id, v_amount, v_reservation_id) INTO v_release_result;
 
-    -- Mark run cancelled
+    IF NOT (v_release_result->>'success')::boolean THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Reservation release failed',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
+    END IF;
+
+    -- Mark run cancelled (only after successful release)
     UPDATE public.conversation_runs
     SET status = 'cancelled',
         error_code = p_reason,
