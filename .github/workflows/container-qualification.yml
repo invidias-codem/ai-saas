@@ -1,0 +1,43 @@
+name: Container Build and Preflight Qualification
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker-compose.yml
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .npmrc
+      - 'packages/**'
+      - 'patches/**'
+      - 'app/api/preflight/**'
+      - 'lib/supabase*'
+      - lib/env.ts
+      - proxy.ts
+      - 'next.config.*'
+      - scripts/preflight-healthcheck.cjs
+      - scripts/qualification/container-smoke.sh
+      - .github/workflows/container-qualification.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  container-qualification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build repository image without production configuration
+        run: docker build --tag lattice-container-qa:local .
+      - name: Qualify Docker and Compose runtime
+        run: bash scripts/qualification/container-smoke.sh lattice-container-qa:local
+      - name: Remove qualification image
+        if: always()
+        run: docker image rm lattice-container-qa:local || true

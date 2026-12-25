@@ -146,6 +146,7 @@ export async function hasUnlimitedUsageAccess(userId?: string | null, email?: st
 }
 
 export interface SpendResult {
+    bypassed?: boolean;
     success: boolean;
     duplicate: boolean;
     remaining: number;
@@ -194,7 +195,7 @@ export async function spendCreditsAtomic(
     // Master users bypass credit spending entirely
     const isMaster = await hasUnlimitedUsageAccess(userId);
     if (isMaster) {
-        return { success: true, duplicate: false, remaining: 0, error: undefined };
+        return { success: true, duplicate: false, remaining: 0, bypassed: true };
     }
 
     const { data, error } = await supabaseAdmin.rpc('spend_credits', {

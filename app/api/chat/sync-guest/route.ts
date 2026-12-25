@@ -51,6 +51,8 @@ export async function POST(req: Request) {
             .from("conversations")
             .select("id")
             .eq("metadata->>guestSessionId", guestSessionId)
+            .eq("user_id", user.userId)
+            .eq("workspace_id", defaultWorkspace.id)
             .maybeSingle();
 
         if (existing) {
@@ -70,6 +72,7 @@ export async function POST(req: Request) {
             .insert({
                 user_id: user.userId,
                 workspace_id: defaultWorkspace.id,
+                operating_profile_id: defaultWorkspace.default_operating_profile_id,
                 title: "Guest Chat Session",
                 is_deleted: false,
                 is_archived: false,

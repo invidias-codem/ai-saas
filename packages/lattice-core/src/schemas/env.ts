@@ -124,6 +124,8 @@ export const envSchema = z.object({
     .string()
     .min(1, { message: 'NEXT_PUBLIC_SUPABASE_ANON_KEY is required' })
     .optional(),
+  // New server-only key; legacy name remains supported during migration.
+  SUPABASE_SECRET_KEY: z.string().optional(),
   SUPABASE_SERVICE_ROLE_KEY: z
     .string()
     .min(1, { message: 'SUPABASE_SERVICE_ROLE_KEY is required' })
@@ -182,6 +184,8 @@ export const envSchema = z.object({
   // withRetry() reuse the remaining budget instead of silently dropping memory.
   NIM_EMBEDDING_TIMEOUT_MS: z.coerce.number().optional().default(50_000),
 
+  TELEGRAM_WEBHOOK_SECRET: z.string().optional(),
+
   // Billing / Payment
   PAYPAL_CLIENT_ID: z.string().optional(),
   PAYPAL_CLIENT_SECRET: z.string().optional(),
@@ -198,9 +202,16 @@ export const envSchema = z.object({
       'CLERK_SECRET_KEY',
       'NEXT_PUBLIC_SUPABASE_URL',
       'NEXT_PUBLIC_SUPABASE_ANON_KEY',
-      'SUPABASE_SERVICE_ROLE_KEY',
       'GOOGLE_API_KEY',
     ] as const;
+
+    if (!data.SUPABASE_SECRET_KEY && !data.SUPABASE_SERVICE_ROLE_KEY) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '[Mode A Requirement] Missing Supabase backend credential (SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY)',
+        path: ['SUPABASE_SERVICE_ROLE_KEY'],
+      });
+    }
 
     for (const key of requiredModeAVars) {
       if (!data[key]) {

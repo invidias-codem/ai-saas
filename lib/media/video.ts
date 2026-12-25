@@ -1,7 +1,8 @@
 // lib/media/video.ts
-// Shared video-generation core: atomic credit deduction + Replicate Veo 3 submission.
-// Consumed by BOTH the /api/video route and the generate_video agent tool.
+// Shared video-generation core: atomic credit deduction + Replicate video submission.
+// Shared by Weaver, the /api/video route and the generate_video agent tool.
 import { createHash, randomUUID } from 'node:crypto';
+import type { VideoPlan } from '@/lib/ucol/routing/adaptiveGeneration';
 import { env } from "@/lib/env";
 import {
   spendCreditsAtomic,
@@ -43,18 +44,20 @@ export class VideoCreditInsufficientError extends Error {
 export class VideoRequestInProgressError extends Error {}
 
 /**
- * Deduct credits atomically (idempotent) and submit an asynchronous Veo 3
+ * Deduct credits atomically (idempotent) and submit an asynchronous video
  * prediction. Refunds on a failed submission (unless a duplicate).
  */
 export async function createVideoPrediction(
   input: VideoGenerationInput,
   userId: string,
-  idempotencyKey: string | null
+  idempotencyKey: string | null,
+  planned?: VideoPlan,
 ): Promise<VideoPredictionResult> {
   // Fail before charging if durable delivery has not been activated.
   const replicate = videoProvider();
   if (!env.TRIGGER_SECRET_KEY) throw new Error('Video completion worker is not configured');
-  const cost = CREDIT_COSTS.VIDEO_GENERATION;
+  const cost = planned?.quote.credits ?? CREDIT_COSTS.VIDEO_GENERATION;
+  const model = planned?.model ?? VEO_MODEL;
 
   const replicateInput: Record<string, unknown> = {
     prompt: input.prompt,
@@ -63,8 +66,9 @@ export async function createVideoPrediction(
   if (input.duration) replicateInput.duration = input.duration;
   if (input.resolution) replicateInput.resolution = input.resolution;
 
+  const providerInput = planned?.input ?? replicateInput;
   const operationKey = idempotencyKey || randomUUID();
-  const inputHash = createHash('sha256').update(JSON.stringify(replicateInput)).digest('hex');
+  const inputHash = createHash('sha256').update(JSON.stringify(planned ? { model, providerInput } : replicateInput)).digest('hex');
   const reservation = await reserveVideoJob(userId, operationKey, inputHash);
   if (!reservation.created) {
     if (!reservation.job.prediction_id) {
@@ -80,10 +84,16 @@ export async function createVideoPrediction(
 
   let spendResult;
   try {
-    spendResult = await spendCreditsAtomic(userId, cost, operationKey, 'Video generation');
+    spendResult = cost === 0 && planned
+      ? { success: true, duplicate: false, remaining: 0, bypassed: true }
+      : await spendCreditsAtomic(userId, cost, operationKey, 'Video generation');
   } catch (error) {
     await failVideoJob(reservation.job, 'Unable to authorize video credits.');
     throw error;
+  }
+  if (planned && (!spendResult || typeof spendResult.success !== 'boolean' || spendResult.error)) {
+    await failVideoJob(reservation.job, 'Credit service unavailable.');
+    throw new Error('Credit service unavailable');
   }
   if (!spendResult.success && !spendResult.duplicate) {
     await failVideoJob(reservation.job, `You need ${cost} credits for this request.`);
@@ -97,12 +107,12 @@ export async function createVideoPrediction(
   let prediction;
   try {
     prediction = await replicate.predictions.create({
-      model: VEO_MODEL,
-      input: replicateInput,
+      model,
+      input: providerInput,
     });
   } catch (error) {
     try {
-      await refundCredits(userId, cost, 'Refund for failed video generation start');
+      if (!spendResult.bypassed) await refundCredits(userId, cost, 'Refund for failed video generation start');
     } finally {
       await failVideoJob(reservation.job, 'Unable to start video generation.');
     }
@@ -127,8 +137,8 @@ export async function createVideoPrediction(
   if (!job) throw new Error('Video prediction could not be recorded');
   await dispatchVideoCompletion(job);
 
-  void trackAIGeneration({ tool: "video", model: "veo-3-fast", userId, success: true });
-  void trackCreditsDeducted({ tool: "video", credits: cost, userId });
+  void trackAIGeneration({ tool: "video", model: planned?.model ?? "veo-3-fast", userId, success: true });
+  if (!spendResult.bypassed) void trackCreditsDeducted({ tool: "video", credits: cost, userId });
 
   return {
     predictionId: prediction.id,

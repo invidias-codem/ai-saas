@@ -1,6 +1,6 @@
 import { addAbortSignal } from "node:stream";
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import { ChatMessage, CompletionOptions, LLMProvider, StreamResult } from "../types";
+import { ChatMessage, CompletionOptions, LLMProvider, StreamResult, StreamCompletionState } from "../types";
 import { sanitizeHistory } from "@/lib/gemini";
 import { logger } from "@/lib/logger";
 import { getStorageClient, getStorageProjectId } from '@/lib/gcp/storage';
@@ -196,6 +196,7 @@ export class GeminiProvider implements LLMProvider {
         let resolveSignature!: (v: string | null) => void;
         const thoughtSignaturePromise = new Promise<string | null>(r => { resolveSignature = r; });
 
+        const completion: StreamCompletionState = { status: 'pending' };
         const stream = new ReadableStream({
             async start(controller) {
                 try {
@@ -218,8 +219,10 @@ export class GeminiProvider implements LLMProvider {
                             }
                         }
                     }
+                    if (completion.status === 'pending') completion.status = 'completed';
                     controller.close();
                 } catch (err: any) {
+                    completion.status = 'interrupted';
                     // Mid-stream death: marker + clean close, never error() —
                     // that faults the client HTTP response (Vercel 500s).
                     logger.error(`[GeminiProvider] stream ended early: ${err?.message || String(err)}`);
@@ -229,11 +232,15 @@ export class GeminiProvider implements LLMProvider {
                     try { controller.close(); } catch { /* already closed */ }
                 }
                 resolveSignature(capturedSignature); // Resolve only after stream fully drains
-            }
+            },
+            cancel() {
+                completion.status = 'interrupted';
+            },
         });
 
         return {
             stream,
+            completion,
             debug: { model: modelId },
             thoughtSignaturePromise,
         };

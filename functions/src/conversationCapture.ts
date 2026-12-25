@@ -5,6 +5,7 @@
 
 import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
+import { z } from "zod";
 import { storeUserMemory, formatMemoriesForContext } from "./ragMemoryService";
 import { updateUserContext } from "./userInitializer";
 import { triggerZapierWebhook } from "./zapierIntegration";
@@ -12,85 +13,92 @@ import { sendSlackNotification } from "./slackIntegration";
 import { extractFactsFromConversation, storeExtractedFacts, cleanupExpiredFacts } from "./factExtractor";
 import { UserMemory, InteractionEvent } from "./schemas";
 
+// Project request bodies onto the supported fields. Account identity is never a body field.
+const captureBody = z.object({
+  featureType: z.enum(["conversation", "code", "image", "music", "video"]),
+  summary: z.string().min(1),
+  title: z.string().optional(),
+  messages: z.array(z.object({
+    role: z.enum(["user", "assistant", "system"]),
+    content: z.string(),
+    timestamp: z.number().optional(),
+  })).default([]),
+  tags: z.array(z.string()).optional(),
+  metadata: z.record(z.unknown()).optional(),
+  tokensUsed: z.number().int().nonnegative().default(0),
+});
+
+const retrievalBody = z.object({
+  query: z.string().min(1),
+  featureType: z.string().optional(),
+  limit: z.number().int().positive().default(5),
+});
+
+type MemoryHandler = (userId: string, ...args: Parameters<functions.HttpsFunction>) => Promise<void>;
+
+// A bearer header only supplies credentials. Only Firebase can establish the account.
+async function verifiedMemoryUser(authorization: string | undefined): Promise<string | null> {
+  const token = typeof authorization === "string"
+    ? /^Bearer ([^\s,]+)$/i.exec(authorization)?.[1]
+    : undefined;
+  if (!token) return null;
+
+  try {
+    const { uid } = await admin.auth().verifyIdToken(token, true);
+    return typeof uid === "string" && uid.trim().length > 0 ? uid : null;
+  } catch {
+    // Fail closed without logging credentials or returning verifier details.
+    return null;
+  }
+}
+
+function authenticatedMemoryRequest(handler: MemoryHandler): functions.HttpsFunction {
+  return functions.https.onRequest(async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "Method not allowed" });
+      return;
+    }
+
+    const userId = await verifiedMemoryUser(req.headers.authorization);
+    if (!userId) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+
+    await handler(userId, req, res);
+  });
+}
+
 /**
  * HTTP Cloud Function - Capture conversation after API call
  * Called from Next.js API routes to store interaction in memory
  */
-export const captureConversationMemory = functions.https.onRequest(
-  async (req, res) => {
+export const captureConversationMemory = authenticatedMemoryRequest(
+  async (userId, req, res) => {
     try {
-      if (req.method !== "POST") {
-        res.status(405).json({ error: "Method not allowed" });
+      const parsed = captureBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid memory capture request" });
         return;
       }
 
-      // SECURITY: never trust caller-supplied userId from the body. Any attacker
-      // can forge a request and write memory into another user's account.
-      // Derive the uid exclusively from a verified Firebase ID token.
-      const authHeader = req.headers.authorization || '';
-      const match = authHeader.match(/^Bearer (.+)$/);
-      if (!match) {
-        res.status(401).json({ error: "Missing or invalid authorization header" });
-        return;
-      }
-      const idToken = match[1]!;
-      let decoded: admin.auth.DecodedIdToken;
-      try {
-        decoded = await admin.auth().verifyIdToken(idToken);
-      } catch (authErr) {
-        console.error('[conversationCapture] Token verification failed:', authErr);
-        res.status(401).json({ error: "Invalid or expired token" });
-        return;
-      }
-      const userId = decoded.uid;
-
-      const {
-        featureType,
-        title,
-        summary,
-        messages,
-        tags,
-        metadata,
-        tokensUsed,
-      } = req.body;
-
-      if (!userId || !featureType || !summary) {
-        res.status(400).json({
-          error: "Missing required fields: userId, featureType, summary",
-        });
-        return;
-      }
-
-      // Store memory
-      const memoryInput: any = {
+      const { featureType, title, summary, messages, tags, metadata, tokensUsed } = parsed.data;
+      const memory = await storeUserMemory(userId, {
         userId,
-        featureType: featureType as UserMemory["featureType"],
+        featureType,
         title: title || summary.substring(0, 50),
         summary,
-        messages: messages || [],
+        messages,
         tags: tags || [],
         createdAt: Date.now(),
         updatedAt: Date.now(),
-      };
-
-      // Include metadata with token count for statistics
-      if (metadata !== undefined) {
-        memoryInput.metadata = {
-          ...metadata,
-          tokensUsed: tokensUsed || 0,
-        };
-      } else {
-        memoryInput.metadata = {
-          tokensUsed: tokensUsed || 0,
-        };
-      }
-
-      const memory = await storeUserMemory(userId, memoryInput);
+        metadata: { ...metadata, tokensUsed },
+      });
 
       // Extract and store critical facts for hallucination prevention
       try {
         const factExtractionResult = await extractFactsFromConversation(
-          messages || [],
+          messages,
           summary
         );
         
@@ -109,13 +117,13 @@ export const captureConversationMemory = functions.https.onRequest(
       }
 
       // Update user context
-      await updateUserContext(userId, tokensUsed || 0, featureType, tags);
+      await updateUserContext(userId, tokensUsed, featureType, tags);
 
       // Log interaction event
       await logInteractionEvent(userId, featureType, {
         inputLength: messages?.[0]?.content?.length || 0,
         outputLength: summary.length,
-        tokensUsed: tokensUsed || 0,
+        tokensUsed,
         success: true,
       });
 
@@ -130,7 +138,7 @@ export const captureConversationMemory = functions.https.onRequest(
     } catch (error) {
       console.error("Error capturing conversation memory:", error);
       res.status(500).json({
-        error: `Failed to capture memory: ${error}`,
+        error: "Failed to capture memory",
       });
     }
   }
@@ -254,22 +262,15 @@ async function triggerMemoryIntegrations(
  * HTTP Cloud Function - Retrieve relevant memories for API context injection
  * Called from Next.js API routes to get semantically similar memories
  */
-export const retrieveMemories = functions.https.onRequest(
-  async (req, res) => {
+export const retrieveMemories = authenticatedMemoryRequest(
+  async (userId, req, res) => {
     try {
-      if (req.method !== "POST") {
-        res.status(405).json({ error: "Method not allowed" });
+      const parsed = retrievalBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid memory retrieval request" });
         return;
       }
-
-      const { userId, query, featureType, limit } = req.body;
-
-      if (!userId || !query) {
-        res.status(400).json({
-          error: "Missing required fields: userId, query",
-        });
-        return;
-      }
+      const { query, featureType, limit } = parsed.data;
 
       // Import inside function to avoid circular dependencies
       const { retrieveRelevantMemories } = await import("./ragMemoryService");
@@ -278,7 +279,7 @@ export const retrieveMemories = functions.https.onRequest(
         userId,
         query,
         featureType,
-        limit || 5
+        limit
       );
 
       res.status(200).json({
@@ -290,7 +291,6 @@ export const retrieveMemories = functions.https.onRequest(
       console.error("[RETRIEVE_MEMORIES_ERROR]", error);
       res.status(500).json({
         error: "Failed to retrieve memories",
-        details: error.message,
       });
     }
   }
@@ -321,21 +321,9 @@ export async function getMemoryContextForApi(
  * HTTP Cloud Function - Get user memory statistics
  * Called from Next.js to gather memory stats for user context
  */
-export const getMemoryStats = functions.https.onRequest(
-  async (req, res) => {
+export const getMemoryStats = authenticatedMemoryRequest(
+  async (userId, _req, res) => {
     try {
-      if (req.method !== "POST") {
-        res.status(405).json({ error: "Method not allowed" });
-        return;
-      }
-
-      const { userId } = req.body;
-
-      if (!userId) {
-        res.status(400).json({ error: "Missing userId" });
-        return;
-      }
-
       const db = admin.firestore();
 
       // Get all memories for user
@@ -411,7 +399,7 @@ export const getMemoryStats = functions.https.onRequest(
     } catch (error) {
       console.error("Error getting memory stats:", error);
       res.status(500).json({
-        error: `Failed to get memory stats: ${error}`,
+        error: "Failed to get memory stats",
       });
     }
   }

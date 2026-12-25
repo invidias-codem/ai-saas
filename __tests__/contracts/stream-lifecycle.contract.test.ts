@@ -101,6 +101,7 @@ describe('streaming lifecycle — never error() a client stream mid-flight', () 
       text.slice(text.indexOf(PROVIDER_ERROR_EVENT_PREFIX)).trim()
     );
     expect(marker?.provider).toBe('nvidia-nim');
+    expect(result.completion?.status).toBe('interrupted');
   });
 
   it('NIM idle watchdog fires: marker emitted, stream still closes cleanly', async () => {
@@ -116,6 +117,7 @@ describe('streaming lifecycle — never error() a client stream mid-flight', () 
     expect(threw).toBe(false);
     expect(text).toContain(PROVIDER_ERROR_EVENT_PREFIX);
     expect(text).not.toContain('hello');
+    expect(result.completion?.status).toBe('interrupted');
   });
 
   it('NIM HTTP failure (pre-first-token) still throws → fallback router hops', async () => {
@@ -144,6 +146,7 @@ describe('streaming lifecycle — never error() a client stream mid-flight', () 
     expect(threw).toBe(false);
     expect(text).toBe('ab');
     expect(text).not.toContain(PROVIDER_ERROR_EVENT_PREFIX);
+    expect(result.completion?.status).toBe('completed');
   });
 });
 

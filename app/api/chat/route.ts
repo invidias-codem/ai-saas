@@ -1,3 +1,4 @@
+import { AuthorizedConversation } from '@/lib/ucol/routing/authorizedConversation';
 // app/api/chat/route.ts
 //
 // Phase 2 refactor: thin transport into RuntimeBridge.
@@ -144,7 +145,15 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
             }
         }
 
-        const resolved = await withAbort(resolveRuntimeContext({ userId: user.userId, surface: 'web', conversationId, strictValidation: false }), signal);
+        const scope = req instanceof AuthorizedConversation ? req.scope : null;
+        if (scope && (scope.owner !== user.userId || scope.conversationId !== conversationId)) {
+            return NextResponse.json({ error: 'Conversation unavailable' }, { status: 404 });
+        }
+        const resolved = await withAbort(resolveRuntimeContext({
+            userId: user.userId, surface: 'web', conversationId, strictValidation: Boolean(scope),
+            workspaceId: scope?.workspaceId, operatingProfileId: scope?.profileId,
+        }), signal);
+        if (scope && resolved.error) return NextResponse.json({ error: 'Context unavailable' }, { status: resolved.error.status });
         let effectiveMode = resolved.mode;
 
         // --- CREDIT ENFORCEMENT & GRACEFUL DEGRADATION ---
@@ -354,11 +363,19 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
                         mode: effectiveMode,
                         memoryPlan: routingDecision.memoryPlan,
                         personaSession,
+                        responseStyle: req instanceof AuthorizedConversation ? req.style : undefined,
                     }
                 );
 
+                // Provider exhaustion is a diagnostic, not a generated answer.
+                // Keep it outside the completion, billing and memory pipeline.
+                if (reply.debug?.error === 'all_providers_exhausted') {
+                    return { failure: 'provider_unavailable' as const, routingDecision };
+                }
+
                 return {
                     stream: reply.stream,
+                    completion: reply.completion,
                     thoughtSignaturePromise: reply.thoughtSignaturePromise,
                     modelId: reply.debug?.model || 'unknown',
                     requestedModelId: reply.requestedModelId,
@@ -368,6 +385,9 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
                 };
             },
         }), signal);
+
+        // A failed execution is not a completed free-tier interaction.
+        if (!result.ok) return result;
 
         // Track free-tier interaction and signal nudge at threshold
         const trackingDeadline = createDeadline(1_000, signal, 'tracking_timeout');

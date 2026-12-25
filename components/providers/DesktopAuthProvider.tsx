@@ -65,7 +65,6 @@ export function DesktopAuthProvider({ children }: { children: React.ReactNode })
         // 4. Listen for OS Deep Links (oauth_callback)
         unlisten = await listen<string>("oauth_callback", async (event: { payload: string }) => {
           const url = event.payload;
-          console.log("Intercepted OAuth Callback Deep Link:", url);
           
           try {
             // Parse the deep link: latticeos://auth?ticket=...
@@ -85,7 +84,7 @@ export function DesktopAuthProvider({ children }: { children: React.ReactNode })
               }
               
               setIsReady(true);
-              router.replace("/en"); // Redirect to dashboard
+              router.replace("/en/weaver/genesis");
             }
           } catch (e) {
             console.error("Failed to process OAuth callback:", e);

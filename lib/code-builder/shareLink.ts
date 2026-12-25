@@ -1,9 +1,8 @@
 /**
  * Phase 8D: stable, Lattice-controlled share links for sandbox previews.
  *
- * Share links are the ONLY way to access a preview. The raw sandbox URL is
- * never handed out — consumers receive a share token that resolves through
- * an authorization-checked route.
+ * Share links do not secure the underlying public sandbox origin. Until
+ * private ingress is independently enforced, all sharing helpers deny access.
  *
  * Trust boundary:
  * - Share tokens are unguessable (crypto.randomUUID).
@@ -14,6 +13,7 @@
  * Server-only module.
  */
 import { supabaseAdmin } from '@/lib/supabaseClient';
+import { isPreviewSharingSafe } from './previewIngressPolicy';
 
 function assertSupabase() {
   if (!supabaseAdmin) {
@@ -44,6 +44,7 @@ export async function createShareLink(
   previewId: string,
   userId: string
 ): Promise<ShareLink> {
+  if (!isPreviewSharingSafe()) throw new Error('[shareLink] preview sharing is disabled');
   const sb = assertSupabase();
 
   // Verify preview ownership.
@@ -100,6 +101,7 @@ export async function resolveShareLink(
   shareToken: string,
   userId: string
 ): Promise<ResolvedShare | null> {
+  if (!isPreviewSharingSafe()) return null;
   const sb = assertSupabase();
 
   const { data: share, error } = await sb
@@ -109,7 +111,7 @@ export async function resolveShareLink(
     .maybeSingle();
 
   if (error) throw new Error(`[shareLink] share lookup failed: ${error.message}`);
-  if (!share) return null;
+  if (!share || share.user_id !== userId) return null;
 
   // Verify the requesting user owns the preview.
   const { data: preview, error: previewError } = await sb
@@ -138,6 +140,7 @@ export async function getShareLinkForPreview(
   previewId: string,
   userId: string
 ): Promise<ShareLink | null> {
+  if (!isPreviewSharingSafe()) return null;
   const sb = assertSupabase();
 
   const { data: preview, error: previewError } = await sb
@@ -157,7 +160,7 @@ export async function getShareLinkForPreview(
     .maybeSingle();
 
   if (error) throw new Error(`[shareLink] share lookup failed: ${error.message}`);
-  if (!share) return null;
+  if (!share || share.user_id !== userId) return null;
 
   return {
     id: share.id,

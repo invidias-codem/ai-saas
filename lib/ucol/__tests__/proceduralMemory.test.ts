@@ -7,8 +7,9 @@
 
 // ─── Mocks (must be before imports) ─────────────────────────────────────────
 
-jest.mock('@supabase/supabase-js', () => ({
-  createClient: jest.fn(),
+let mockAdmin: MockDb | null = null;
+jest.mock('@/lib/supabaseClient', () => ({
+  get supabaseAdmin() { return mockAdmin; },
 }));
 
 jest.mock('@/lib/memory/embedding', () => ({
@@ -63,7 +64,6 @@ jest.mock('@/lib/observability/langfuse', () => ({
 
 // ─── Imports ─────────────────────────────────────────────────────────────────
 
-import { createClient } from '@supabase/supabase-js';
 import { generateEmbedding } from '@/lib/memory/embedding';
 import {
   recordExecution,
@@ -72,7 +72,6 @@ import {
   invalidateProcedure,
   _clearCache,
   _evictCacheForId,
-  _resetSupabase,
   type ToolStep,
   type ProceduralRecord,
 } from '../proceduralMemory';
@@ -119,9 +118,7 @@ function buildMockDb(overrides: Partial<{
 }
 
 function mockSupabase(db: MockDb): void {
-  (createClient as jest.Mock).mockReturnValue(db);
-  // Reset the module-level _supabase singleton by re-requiring
-  // We achieve this by ensuring env vars are set
+  mockAdmin = db;
 }
 
 // ─── Test Environment ─────────────────────────────────────────────────────────
@@ -155,17 +152,20 @@ function makeRecord(overrides: Partial<typeof FAKE_RECORD_ROW> = {}): typeof FAK
 
 beforeEach(() => {
   jest.clearAllMocks();
-  _clearCache(); _resetSupabase();
+  _clearCache();
 
-  // Set required env vars so getSupabase() initialises the client
-  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://test.supabase.co';
-  process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-test-key';
+  mockAdmin = null;
   process.env.GOOGLE_API_KEY = 'test-google-key';
 
   (generateEmbedding as jest.Mock).mockResolvedValue(FAKE_EMBEDDING);
 });
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
+
+it('disables procedural lookup without a backend credential', async () => {
+  expect(await findMatchingProcedure(FAKE_USER, FAKE_TASK_DESC)).toBeNull();
+  expect(generateEmbedding).not.toHaveBeenCalled();
+});
 
 // ── 1. recordExecution stores correctly ──────────────────────────────────────
 it('recordExecution inserts a new record when no similar match exists', async () => {
@@ -291,7 +291,7 @@ it('refetches from DB after cache entry expires', async () => {
   expect(db.rpc).toHaveBeenCalledTimes(1);
 
   // Force expiry by directly manipulating private cache via _clearCache
-  _clearCache(); _resetSupabase();
+  _clearCache();
 
   await findMatchingProcedure(FAKE_USER, FAKE_TASK_DESC);
   expect(db.rpc).toHaveBeenCalledTimes(2);
