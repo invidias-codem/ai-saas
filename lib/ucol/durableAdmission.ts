@@ -24,6 +24,154 @@ export interface ReleaseAdmissionResult {
     error?: string;
 }
 
+export interface ClaimDispatchResult {
+    success: boolean;
+    dispatchAuthorized: boolean;
+    runId: string | null;
+    leasedUntil: string | null;
+    dispatchAttempts: number;
+    error?: string;
+}
+
+export interface ReconcileAbandonedResult {
+    success: boolean;
+    released: number;
+    error?: string;
+}
+
+export interface SettleExecutionResult {
+    success: boolean;
+    duplicate: boolean;
+    runId: string | null;
+    remainingSpendable: number;
+    error?: string;
+}
+
+/**
+ * Claim exclusive dispatch rights on a queued run with a bounded lease.
+ * Only one caller can hold the lease at a time; the lease expires after
+ * p_lease_ttl_seconds, making the run reclaimable by reconcileAbandonedDispatches.
+ */
+export async function claimDispatch(
+    runId: string,
+    leaseTtlSeconds: number = 300
+): Promise<ClaimDispatchResult> {
+    if (!supabaseAdmin) {
+        return {
+            success: false,
+            dispatchAuthorized: false,
+            runId: null,
+            leasedUntil: null,
+            dispatchAttempts: 0,
+            error: 'Supabase not configured',
+        };
+    }
+
+    const { data, error } = await supabaseAdmin.rpc('claim_dispatch', {
+        p_run_id: runId,
+        p_lease_ttl_seconds: leaseTtlSeconds,
+    });
+
+    if (error) {
+        return {
+            success: false,
+            dispatchAuthorized: false,
+            runId: null,
+            leasedUntil: null,
+            dispatchAttempts: 0,
+            error: error.message,
+        };
+    }
+
+    const result = data as any;
+    return {
+        success: result.success,
+        dispatchAuthorized: result.dispatch_authorized ?? false,
+        runId: result.run_id ?? null,
+        leasedUntil: result.leased_until ?? null,
+        dispatchAttempts: result.dispatch_attempts ?? 0,
+        error: result.success ? undefined : result.error,
+    };
+}
+
+/**
+ * Clear expired dispatch leases on queued runs, making them reclaimable.
+ * Does NOT release reservations — those remain held until explicit release
+ * or settlement. Safe to run on a recovery interval.
+ */
+export async function reconcileAbandonedDispatches(): Promise<ReconcileAbandonedResult> {
+    if (!supabaseAdmin) {
+        return { success: false, released: 0, error: 'Supabase not configured' };
+    }
+
+    const { data, error } = await supabaseAdmin.rpc('reconcile_abandoned_dispatches', {});
+
+    if (error) {
+        return { success: false, released: 0, error: error.message };
+    }
+
+    const result = data as any;
+    return {
+        success: result.success,
+        released: result.released ?? 0,
+        error: result.success ? undefined : result.error,
+    };
+}
+
+/**
+ * Atomically verify completion and settle the credit reservation.
+ *
+ * Fail-closed: verifies the run is running with a matching trigger_run_id,
+ * the linked reservation is active, then debits balance, marks the
+ * reservation settled, and marks the run completed — all in one DB
+ * transaction. No customer debit occurs before verified completion.
+ *
+ * Rejects settlement requests with mismatched execution or reservation
+ * identities. Idempotent via p_idempotency_key.
+ */
+export async function settleExecution(
+    runId: string,
+    triggerRunId: string,
+    idempotencyKey: string | null,
+    metadata: Record<string, unknown> = {}
+): Promise<SettleExecutionResult> {
+    if (!supabaseAdmin) {
+        return {
+            success: false,
+            duplicate: false,
+            runId: null,
+            remainingSpendable: 0,
+            error: 'Supabase not configured',
+        };
+    }
+
+    const { data, error } = await supabaseAdmin.rpc('settle_execution', {
+        p_run_id: runId,
+        p_trigger_run_id: triggerRunId,
+        p_idempotency_key: idempotencyKey,
+        p_metadata: metadata,
+    });
+
+    if (error) {
+        return {
+            success: false,
+            duplicate: false,
+            runId: null,
+            remainingSpendable: 0,
+            error: error.message,
+        };
+    }
+
+    const result = data as any;
+    return {
+        success: result.success,
+        duplicate: result.duplicate ?? false,
+        runId: result.run_id ?? null,
+        remainingSpendable: result.remaining_spendable ?? 0,
+        error: result.success ? undefined : result.error,
+    };
+}
+
 /**
  * Atomically admit an execution: create a conversation_runs record (queued)
  * and reserve credits via a single SECURITY DEFINER RPC.
