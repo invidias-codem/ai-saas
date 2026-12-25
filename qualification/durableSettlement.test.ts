@@ -407,17 +407,19 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
       return admit.run_id;
     });
 
-    // Both try to settle 60 from 100 — only one should succeed
+    // Both try to acknowledge the same run — first sets running, second is duplicate
+    const sharedTriggerId = 'tr_run_conc_shared';
     const [r1, r2] = await Promise.all([
-      callRpc(c1, 'acknowledge_dispatch', [runId1, 'tr_run_conc_1']),
-      callRpc(c2, 'acknowledge_dispatch', [runId1, 'tr_run_conc_2']),
+      callRpc(c1, 'acknowledge_dispatch', [runId1, sharedTriggerId]),
+      callRpc(c2, 'acknowledge_dispatch', [runId1, sharedTriggerId]),
     ]);
 
-    // Only one ack should succeed (second sees status != 'queued'... actually ack on 'running' is duplicate=true)
-    // Actually both acks target the same run. First makes it 'running', second is 'duplicate'.
-    // Then both try to settle — first succeeds, second is duplicate.
+    // Both return success (first creates, second is idempotent duplicate)
     const ackSuccesses = [r1, r2].filter((r: any) => r?.success === true).length;
-    expect(ackSuccesses).toBe(2); // both acks return success (first creates, second is duplicate)
+    expect(ackSuccesses).toBe(2); // both acks return success
+
+    const duplicates = [r1, r2].filter((r: any) => r?.duplicate === true).length;
+    expect(duplicates).toBe(1); // exactly one is duplicate
 
     c1.release();
     c2.release();
