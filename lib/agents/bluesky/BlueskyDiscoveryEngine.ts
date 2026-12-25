@@ -1,5 +1,6 @@
 import { BskyAgent } from '@atproto/api';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { requireBlueskyAdmin } from './database';
 import type { BlueskyDiscoveryCandidate, BlueskyDiscoveryDecision } from './types';
 
 const DEFAULT_TOPICS = [
@@ -117,13 +118,6 @@ const MIN_LIKE_SCORE = 8;
 
 type TopicLane = keyof typeof LANE_KEYWORDS;
 
-function getSupabaseClient(): SupabaseClient {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) throw new Error('[BlueskyDiscoveryEngine] Missing Supabase env vars');
-  return createClient(url, key, { auth: { persistSession: false } });
-}
-
 export function normalize(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').trim();
 }
@@ -238,7 +232,7 @@ export class BlueskyDiscoveryEngine {
       throw new Error('[BlueskyDiscoveryEngine] Missing BLUESKY_HANDLE or BLUESKY_APP_PASSWORD');
     }
     this.agent = new BskyAgent({ service: 'https://bsky.social' });
-    this.supabase = getSupabaseClient();
+    this.supabase = requireBlueskyAdmin();
   }
 
   private async ensureAuth() {
@@ -253,9 +247,8 @@ export class BlueskyDiscoveryEngine {
   private async getAlreadyHandledUris(): Promise<Set<string>> {
     const { data, error } = await this.supabase.from('bluesky_interactions').select('mention_uri,response_uri');
 
-    if (error) {
-      console.error('[BlueskyDiscoveryEngine] Failed to load handled URIs:', error);
-      return new Set();
+    if (error || !Array.isArray(data)) {
+      throw new Error('Bluesky interaction history unavailable');
     }
 
     const set = new Set<string>();
@@ -267,8 +260,8 @@ export class BlueskyDiscoveryEngine {
   }
 
   async discover(limitPerTopic = 5): Promise<BlueskyDiscoveryCandidate[]> {
-    await this.ensureAuth();
     const handled = await this.getAlreadyHandledUris();
+    await this.ensureAuth();
     const topics = (process.env.BLUESKY_DISCOVERY_TOPICS || '')
       .split(',')
       .map((s) => s.trim())

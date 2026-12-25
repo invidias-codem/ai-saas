@@ -1,9 +1,41 @@
 "use client";
 
-import { useState } from "react";
+import { resolveStyle, type Style } from "@/lib/ucol/routing/weaverStyle";
+import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
+import { useRef, useState } from "react";
 import { Source } from "@/components/chat/SourceDisplay";
-import { SelectedFile, FilePayload } from "./useFileUpload";
-import { MediaEnvelope, decodeMediaEvent, ApprovalEnvelope, decodeApprovalEvent, ModelSwitchEvent, decodeModelSwitchEvent } from "@/lib/media/envelope";
+import type { SelectedFile, FilePayload } from "./useFileUpload";
+import { MediaEnvelope, decodeMediaEvent, ApprovalEnvelope, decodeApprovalEvent, ModelSwitchEvent, decodeModelSwitchEvent, ProviderErrorEvent, decodeProviderErrorEvent } from "@/lib/media/envelope";
+
+/**
+ * Extract the agentic ReAct "donePayload" from an accumulated stream.
+ *
+ * The agentic path enqueues a raw JSON object at the end of the stream:
+ * `{"status":"success","answer":"...","trajectory":[...]}`. This sniffs for
+ * that trailing JSON envelope and returns its `answer` (falling back to
+ * `status`), or null when the stream is plain prose (standard chat path).
+ */
+function extractDonePayload(accum: string): { status?: string; answer?: string } | null {
+  const trimmed = accum.trimEnd();
+  if (!trimmed.endsWith("}")) return null;
+
+  const idx = trimmed.lastIndexOf('{"status":');
+  if (idx === -1) return null;
+
+  const candidate = trimmed.slice(idx);
+  try {
+    const parsed = JSON.parse(candidate);
+    if (parsed && typeof parsed === "object" && "answer" in parsed) {
+      return {
+        status: typeof parsed.status === "string" ? parsed.status : undefined,
+        answer: typeof parsed.answer === "string" ? parsed.answer : undefined,
+      };
+    }
+  } catch {
+    // Not a valid JSON envelope — fall through to prose handling.
+  }
+  return null;
+}
 
 /** Minimal message shape the stream pipeline needs (mirrors the client's Message). */
 export interface StreamMessage {
@@ -14,17 +46,21 @@ export interface StreamMessage {
   media?: MediaEnvelope[];
   approvalRequest?: ApprovalEnvelope;
   modelSwitch?: ModelSwitchEvent;
+  providerError?: ProviderErrorEvent;
 }
 
 interface UseChatStreamOptions {
+  weaver?: boolean;
+  styleChoice?: Style;
+  reviewGeneration?: (prompt: string) => boolean;
   conversationId: string;
   userId: string;
   agentMode: string | undefined;
   messages: StreamMessage[];
   setMessages: React.Dispatch<React.SetStateAction<StreamMessage[]>>;
   // File attachment (T2)
-  selectedFile: SelectedFile | null;
-  buildFilePayload: () => FilePayload | undefined;
+  selectedFiles: SelectedFile[];
+  buildFilePayloads: () => FilePayload[] | undefined;
   clearFile: () => void;
   uploadedDocs: { id: string }[];
   // External side-effects owned by the orchestrator
@@ -47,13 +83,16 @@ interface UseChatStreamOptions {
  * hook reads it and appends through `setMessages`.
  */
 export function useChatStream({
+  weaver = false,
+  styleChoice = "Auto",
+  reviewGeneration,
   conversationId,
   userId,
   agentMode,
   messages,
   setMessages,
-  selectedFile,
-  buildFilePayload,
+  selectedFiles,
+  buildFilePayloads,
   clearFile,
   uploadedDocs,
   setError,
@@ -64,59 +103,71 @@ export function useChatStream({
   openPricingModal,
   trackActivity,
 }: UseChatStreamOptions) {
+  const sending = useRef(false);
   const [userInput, setUserInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState("");
 
+  const responseStyle = weaver ? resolveStyle(styleChoice, userInput, messages) : "Standard";
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setUserInput(e.target.value);
   };
 
-  const handleSendMessage = async () => {
+  const handleSendMessage = async (chatOnly = false) => {
+    if (sending.current) return;
     const trimmedInput = userInput.trim();
-    if (!trimmedInput && !selectedFile && uploadedDocs.length === 0) return;
-    if (selectedFile?.isUploading) {
-      setError("Please wait for file upload to complete.");
-      return;
-    }
+    if (!trimmedInput && selectedFiles.length === 0 && uploadedDocs.length === 0) return;
+    if (!chatOnly && !selectedFiles.length && !uploadedDocs.length && reviewGeneration?.(trimmedInput)) return;
+    const filePayloads = buildFilePayloads();
+    if (selectedFiles.length > 0 && !filePayloads) return;
+    const hasFiles = Boolean(filePayloads?.length);
 
+    sending.current = true;
     setLoading(true);
     setError(null);
     setShowGreeting(false);
 
     let messageText = trimmedInput;
-    if (selectedFile) {
-      messageText += `\n\n[Attached File: ${selectedFile.name} (${selectedFile.type})]`;
+    if (selectedFiles.length) {
+      if (!messageText) {
+        messageText = selectedFiles.every(file => file.type.startsWith("image/"))
+          ? (selectedFiles.length > 1 ? "Describe the attached images." : "Describe the attached image.")
+          : "Analyze the attached file.";
+      }
+      messageText += selectedFiles.map(file => `\n\n[Attached File: ${file.name} (${file.type})]`).join("");
     }
 
     const userMessage: StreamMessage = { text: messageText, role: "user", timestamp: new Date() };
     const newMessages = [...messages, userMessage];
-    setMessages(newMessages);
-    setUserInput("");
+    if (!hasFiles && !weaver) {
+      setMessages(newMessages);
+      setUserInput("");
+    }
     setStreaming(true);
     setStreamingContent("");
 
-    // Capture file data before clearing state
-    const filePayload = selectedFile ? buildFilePayload() : undefined;
-
-    const analyzeUploadEndpoint = selectedFile ? "/api/analyze-upload" : "/api/chat";
-    clearFile();
+    const endpoint = weaver
+      ? conversationEndpoint
+      : (hasFiles ? "/api/analyze-upload" : "/api/chat");
 
     try {
       // Dispatcher Call (Fetch with Streaming)
-      const response = await fetch(analyzeUploadEndpoint, {
+      const response = await fetch(endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(weaver ? { ...operationHeaders(hasFiles ? "attach" : "chat"), "X-Weaver-Style": responseStyle ?? "Standard" } : {}),
         },
         body: JSON.stringify({
           conversationId,
           userId,
           prompt: messageText,
-          fileData: filePayload,
+          fileData: filePayloads?.length === 1 ? filePayloads[0] : undefined,
+          fileDataList: filePayloads && filePayloads.length > 1 ? filePayloads : undefined,
           documentIds: uploadedDocs.map((d) => d.id), // Send the document IDs reference
-          messages: newMessages.map((m) => ({ role: m.role, text: m.text })), // Send history for context
+          // Chat adds the current prompt server-side. Upload analysis expects it in history.
+          messages: (weaver ? (hasFiles ? newMessages : messages).slice(-90) : newMessages).map((m) => ({ role: m.role, text: m.text })), // Send history for context
           mode: agentMode, // Pass the active agent mode
         }),
       });
@@ -127,7 +178,25 @@ export function useChatStream({
       // setUploadedDocs([]);
 
       if (!response.ok) {
+        if (response.status === 401) {
+          window.location.href = "/sign-in?redirect_url=" + encodeURIComponent(window.location.pathname);
+          return;
+        }
+        if (weaver && response.headers.get("X-Weaver-Access") === "premium-required") {
+          openPricingModal();
+          throw new Error("Weaver Premium is required. Your message was not sent.");
+        }
+        if (hasFiles) {
+          const failure = await response.json().catch(() => null);
+          throw new Error(failure?.message || "Couldn’t analyze the attachment. Try sending it again.");
+        }
         throw new Error(`HTTP error! status: ${response.status}`);
+      }
+
+      if (hasFiles || weaver) {
+        setMessages(newMessages);
+        setUserInput(previous => previous === userInput ? "" : previous);
+        if (hasFiles) clearFile();
       }
 
       const reader = response.body?.getReader();
@@ -142,7 +211,13 @@ export function useChatStream({
           if (value) {
             const chunk = decoder.decode(value, { stream: true });
             accum += chunk;
-            setStreamingContent((prev) => prev + chunk);
+            // Withhold transport markers from the LIVE text — a provider-error
+            // marker must never render as prose while streaming (it is parsed
+            // and surfaced as metadata at finalization).
+            setStreamingContent((prev) => {
+              const next = prev + chunk;
+              return next.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, "");
+            });
           }
         }
       }
@@ -209,7 +284,27 @@ export function useChatStream({
         }
       }
 
-      const cleanedAccum = accumWithoutMedia
+      // Provider died mid-stream after output started: the provider enqueued a
+      // structured marker + clean close (never an error()'d stream). Surface
+      // it as an inline notice, strip it from the prose.
+      let providerError: ProviderErrorEvent | undefined;
+      const providerErrorMatch = accumWithoutMedia.match(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/);
+      if (providerErrorMatch) {
+        providerError = decodeProviderErrorEvent(providerErrorMatch[0].trim()) ?? undefined;
+        accumWithoutMedia = accumWithoutMedia.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, "");
+      }
+
+      // Agentic (ReAct) responses enqueue a terminal JSON "donePayload"
+      // ({ status, answer, trajectory }) rather than streaming prose. Sniff the
+      // trailing JSON envelope and surface only the clean `answer` so the user
+      // never sees raw payload JSON or truncated-manifest noise.
+      let cleanedAccum = accumWithoutMedia;
+      const donePayload = extractDonePayload(accumWithoutMedia);
+      if (donePayload) {
+        cleanedAccum = donePayload.answer ?? donePayload.status ?? '';
+      }
+
+      cleanedAccum = cleanedAccum
         .replace(/<thought_signature>[\s\S]*?<\/thought_signature>/gi, "")
         .trim();
       setMessages((prev) => [
@@ -222,6 +317,7 @@ export function useChatStream({
           ...(mediaLines.length > 0 ? { media: mediaLines } : {}),
           ...(approvalRequest ? { approvalRequest } : {}),
           ...(modelSwitch ? { modelSwitch } : {}),
+          ...(providerError ? { providerError } : {}),
         },
       ]);
       setStreamingContent("");
@@ -235,19 +331,22 @@ export function useChatStream({
       setError(error.message || "Sorry, something went wrong.");
       setStreaming(false);
     } finally {
+      sending.current = false;
       setLoading(false);
+      setStreaming(false);
       trackActivity("message");
     }
   };
 
   const handleKeyPress = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleSendMessage();
     }
   };
 
   return {
+    responseStyle,
     userInput,
     setUserInput,
     loading,

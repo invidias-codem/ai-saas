@@ -3,7 +3,7 @@ import { AgentContext, ToolResult, TrajectoryStep } from './types';
 import { ToolRegistry } from './registry';
 import { withPromotionGate, NeedsApprovalError } from '@/lib/cli/promotionPrompt';
 import type { QuarantineArtifact } from '@/lib/execution/sandboxManager';
-import { NvidiaNimProvider, NIM_MODEL_KIMI_K3 } from '@/lib/llm/providers/nvidiaNim';
+import { NvidiaNimProvider, NIM_MODEL_CODE } from '@/lib/llm/providers/nvidiaNim';
 import { buildToolChoice } from './openaiTools';
 import type { NimToolCall, NimToolSpec } from '@/lib/llm/toolCallTypes';
 
@@ -61,7 +61,7 @@ export async function runNimReactLoop(
   userQuery: string,
   context: AgentContext,
   registry: ToolRegistry,
-  modelName: string = NIM_MODEL_KIMI_K3,
+  modelName: string = NIM_MODEL_CODE,
   systemInstruction?: string,
 ): Promise<ReActResult> {
   const provider = new NvidiaNimProvider();
@@ -196,7 +196,10 @@ export async function runNimReactLoop(
         consecutiveFailures = 0;
         let outputString = JSON.stringify(execResult.data);
         if (outputString.length > 20000) {
-          outputString = outputString.substring(0, 5000) + `... [Truncated ${outputString.length - 5000} chars]`;
+          // Structural-safe truncation: keep 20k chars so data-heavy research
+          // tools (CSV/JSON/table sources) don't starve the model of rows it
+          // needs to render a full chart/table.
+          outputString = outputString.substring(0, 20000) + `... [Truncated ${outputString.length - 20000} chars]`;
         }
         trajectory[trajectory.length - 1].observation = { status: 'success', data: execResult.data };
         if (context.onStep) context.onStep(trajectory[trajectory.length - 1]);

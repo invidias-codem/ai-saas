@@ -1,4 +1,5 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { requireBlueskyAdmin } from './database';
 import { BlueskyPoster } from './BlueskyPoster';
 import { BlueskySafetyPolicy } from './BlueskySafetyPolicy';
 import { nimGenerate } from './nimGenerate';
@@ -6,17 +7,6 @@ import { nimGenerate } from './nimGenerate';
 const CTA_SUFFIX = ' — gen1e.xyz';
 const POST_MAX_CHARS = 290;
 const DEFAULT_TOPIC = 'memory-native AI, developer tools, and building Tech Genie in public';
-
-function getSupabaseClient(): SupabaseClient {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!url || !key) {
-    throw new Error('[BlueskyProactivePoster] Missing Supabase env vars');
-  }
-
-  return createClient(url, key, { auth: { persistSession: false } });
-}
 
 function clipToLimit(text: string): string {
   const clean = text.replace(/\s+/g, ' ').trim();
@@ -38,7 +28,7 @@ export class BlueskyProactivePoster {
   private safety: BlueskySafetyPolicy;
 
   constructor() {
-    this.supabase = getSupabaseClient();
+    this.supabase = requireBlueskyAdmin();
     this.poster = new BlueskyPoster();
     this.safety = new BlueskySafetyPolicy();
   }

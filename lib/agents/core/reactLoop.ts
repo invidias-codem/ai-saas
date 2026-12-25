@@ -33,7 +33,8 @@ export async function runReActLoop(
     userQuery: string | Array<Part>,
     context: AgentContext,
     registry: ToolRegistry,
-    modelName: string = 'gemini-2.5-flash'
+    modelName: string = 'gemini-2.5-flash',
+    systemInstruction?: string,
 ): Promise<ReActResult> {
   const providerMode = process.env.MODEL_PROVIDER || process.env.NEXT_PUBLIC_MODEL_PROVIDER || '';
 
@@ -78,7 +79,15 @@ export async function runReActLoop(
   }
 
   const vertexAI = new VertexAI({ project, location, googleAuthOptions });
-  const model = vertexAI.getGenerativeModel({ model: modelName });
+  const model = vertexAI.getGenerativeModel({
+    model: modelName,
+    generationConfig: {
+      // Prevent mid-table/chart truncation on long research answers. The default
+      // output budget was silently cutting markdown tables in half.
+      maxOutputTokens: 16384,
+      temperature: 0.2,
+    },
+  });
 
   const trajectory: TrajectoryStep[] = [];
   let loopCount = 0;
@@ -86,7 +95,11 @@ export async function runReActLoop(
 
   const chat = model.startChat({
     history: context.history || [],
-    tools: registry.getToolsForGemini()
+    tools: registry.getToolsForGemini(),
+    // Phase 0 (#440): manifest-derived instruction reaches Gemini inference
+    // via the SDK's StartChatParams.systemInstruction (verified in the
+    // installed @google-cloud/vertexai .d.ts).
+    ...(systemInstruction ? { systemInstruction } : {}),
   });
 
   let promptToSend: string | Array<Part> = userQuery;
@@ -214,7 +227,10 @@ export async function runReActLoop(
         let outputString = JSON.stringify(execResult.data);
 
         if (outputString.length > 20000) {
-          outputString = outputString.substring(0, 5000) + `... [Truncated ${outputString.length - 5000} chars]`;
+          // Structural-safe truncation: keep 20k chars so data-heavy research
+          // tools (CSV/JSON/table sources) don't starve the model of rows it
+          // needs to render a full chart/table.
+          outputString = outputString.substring(0, 20000) + `... [Truncated ${outputString.length - 20000} chars]`;
         }
 
         trajectory[trajectory.length - 1].observation = {
