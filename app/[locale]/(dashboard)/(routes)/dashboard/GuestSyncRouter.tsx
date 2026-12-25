@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect } from 'react';
-import { useRouter } from 'next/navigation';
 import { useLocale } from 'next-intl';
 
 import { useGuestChatStore } from '@/lib/store/guest-chat-store';
@@ -13,16 +12,15 @@ function clearSyncCookie() {
 }
 
 export function GuestSyncRouter() {
-  const router = useRouter();
   const locale = useLocale();
 
   useEffect(() => {
     let cancelled = false;
 
-    const bounceToDashboard = () => {
+    const openWeaver = () => {
       clearSyncCookie();
-      // Cookie gone: the server component re-runs and does the fast redirect.
-      router.replace(`/${locale}/dashboard`);
+      // Re-read the cookie after sync, even when already on the Genesis URL.
+      window.location.replace(`/${locale}/weaver/genesis`);
     };
 
     const syncGuestData = async () => {
@@ -30,7 +28,7 @@ export function GuestSyncRouter() {
 
       // Cookie set but store empty (e.g. cleared storage) — nothing to do.
       if (!guestSessionId || messages.length === 0) {
-        bounceToDashboard();
+        openWeaver();
         return;
       }
 
@@ -43,24 +41,12 @@ export function GuestSyncRouter() {
 
         if (!res.ok) throw new Error(`Sync failed: ${res.status}`);
 
-        const data = await res.json();
         if (cancelled) return;
-
-        // Only clear local state AFTER a confirmed 200. If anything above
-        // throws, localStorage + cookie stay intact and the next visit retries.
         useGuestChatStore.getState().clearSession();
-        clearSyncCookie();
-
-        if (data.conversationId) {
-          // Canonical conversation route: /{locale}/conversation/{id}
-          router.replace(`/${locale}/conversation/${data.conversationId}`);
-          return;
-        }
-
-        bounceToDashboard();
+        openWeaver();
       } catch (err) {
         console.error('[GuestSyncRouter] Sync failed:', err);
-        if (!cancelled) bounceToDashboard();
+        if (!cancelled) openWeaver();
       }
     };
 
@@ -68,7 +54,7 @@ export function GuestSyncRouter() {
     return () => {
       cancelled = true;
     };
-  }, [router, locale]);
+  }, [locale]);
 
   return (
     <div className="flex h-full items-center justify-center">

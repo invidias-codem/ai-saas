@@ -18,6 +18,7 @@ import { startUcolSpan, type UcolSpan } from '@/lib/ucol/observability/span';
 import { emitInteractionAudit } from '@/lib/telemetry/emit';
 import { deriveContextRole } from '@/lib/telemetry/governance';
 import { logRoutingTelemetry } from '@/lib/ucol/routing/telemetryLogger';
+import type { StreamCompletionState } from '@/lib/llm/types';
 
 export interface ExecuteRuntimeFnInput {
   resolved: RuntimeContextResult;
@@ -30,8 +31,11 @@ export interface ExecuteRuntimeFnInput {
 }
 
 export interface ExecuteRuntimeFnResult {
+  /** An execution that failed before producing any model output. */
+  failure?: 'provider_unavailable';
   text?: string;
   stream?: ReadableStream;
+  completion?: StreamCompletionState;
   thoughtSignaturePromise?: Promise<any>;
   modelId?: string;
   requestedModelId?: string;
@@ -92,6 +96,7 @@ async function drainStreamForPostGen(
   reader: ReadableStreamDefaultReader,
   decoder: TextDecoder,
   thoughtSignatureSource: () => Promise<any>,
+  completion?: StreamCompletionState,
 ) {
   let fullText = '';
   while (true) {
@@ -100,14 +105,16 @@ async function drainStreamForPostGen(
     fullText += decoder.decode(value, { stream: true });
   }
 
+  fullText += decoder.decode();
   // Strip system-event sentinel lines before the text reaches post-gen
   // (memory writes / telemetry) — they are transport metadata, not content.
   fullText = fullText
     .replace(/__MODEL_SWITCH_EVENT__:[^\n]*\n?/g, '')
     .replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, '');
 
-  const thoughtSignature = await thoughtSignatureSource().catch(() => null);
-  return { text: fullText, thoughtSignature };
+  const completed = Boolean(fullText.trim()) && (!completion || completion.status === 'completed');
+  const thoughtSignature = completed ? await thoughtSignatureSource().catch(() => null) : null;
+  return { text: fullText, thoughtSignature, completed };
 }
 
 export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<NextResponse> {
@@ -196,11 +203,27 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
     );
   }
 
+  // The engine's diagnostic must never enter the completion pipeline or
+  // be charged as a model response. Failure telemetry remains non-blocking.
+  if (execResult.failure === 'provider_unavailable') {
+    span.fail('all_providers_exhausted');
+    waitUntil(logRoutingTelemetry({
+      decision: execResult.routingDecision,
+      outcome: 'failed',
+      notes: ['all_providers_exhausted'],
+    }).catch((err: any) => console.debug('[RoutingTelemetry] failure event failed:', err?.message || err)));
+    return NextResponse.json(
+      { error: 'AI provider unavailable', message: 'Weaver is temporarily unavailable. Please try again.' },
+      { status: 503, headers: { ...buildTraceHeaders(span), 'Cache-Control': 'no-store' } }
+    );
+  }
+
   const effectiveStream = execResult.stream;
   if (effectiveStream && surface === 'chat') {
     const [readerStream, writerStream] = effectiveStream.tee();
     execResult = { ...execResult, stream: writerStream };
 
+    let terminalSuccess = false;
     waitUntil(
       drainStreamForPostGen(
         readerStream.getReader(),
@@ -208,9 +231,24 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
         () =>
           Promise.resolve(execResult.thoughtSignaturePromise)
             .then((v: any) => v)
-            .catch(() => null)
-      ).then(({ text, thoughtSignature }) => {
+            .catch(() => null),
+        execResult.completion,
+      ).then(({ text, thoughtSignature, completed }) => {
         const resultSpan = execResult.span || span;
+        if (!completed) {
+          resultSpan.fail('stream_interrupted_or_empty');
+          return logRoutingTelemetry({
+            decision: execResult.routingDecision,
+            outcome: 'failed',
+            notes: ['stream_interrupted_or_empty'],
+          }).catch((err: any) => console.debug('[RoutingTelemetry] failure event failed:', err?.message || err));
+        }
+        terminalSuccess = true;
+        // Customer billing is a terminal-success side effect, not a stream
+        // handshake. Preserve the existing atomic ledger deduction.
+        if (billing.cost > 0 && !billing.bypass) {
+          waitUntil(deductUserCredits(user.userId, Math.max(0, billing.remaining), billing.cost));
+        }
         resultSpan.end({ responseLength: text.length });
         emitAuditFromResult(resultSpan, execResult, resolved, user.userId, billing, featureType);
         // 3A: 'success' here is COMPLETION-grade only (text produced), NOT
@@ -256,22 +294,17 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
           thoughtSignature,
         } as any);
       }).catch((err: any) => {
-        span.fail(err);
         logger.error('[RuntimeBridge] Background pipeline failed', { error: err?.message || String(err) });
+        // A downstream persistence failure is not a provider interruption.
+        if (terminalSuccess) return;
+        span.fail(err);
+        return logRoutingTelemetry({ decision: execResult.routingDecision, outcome: 'failed', notes: ['stream_read_failure'] })
+          .catch((telemetryErr: any) => console.debug('[RoutingTelemetry] failure event failed:', telemetryErr?.message || telemetryErr));
       })
     );
   }
 
   if (effectiveStream && surface === 'chat') {
-    if (billing.cost > 0 && !billing.bypass) {
-      waitUntil(
-        deductUserCredits(user.userId, Math.max(0, billing.remaining), billing.cost)
-      );
-    }
-
-    span.end({ responseVia: 'stream' });
-    emitAuditFromResult(span, execResult, resolved, user.userId, billing, featureType);
-
     const responseStream = execResult.stream || effectiveStream;
 
     return new NextResponse(responseStream, {

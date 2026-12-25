@@ -1,10 +1,11 @@
 import { BlueskyResponder } from '../BlueskyResponder';
-import { BlueskySafetyPolicy } from '../BlueskySafetyPolicy';
 import {
   BlueskyDiscoveryEngine,
   evaluateSmallBusinessSlackFit,
   findRejectReason,
 } from '../BlueskyDiscoveryEngine';
+
+jest.mock('@/lib/supabaseClient', () => ({ supabaseAdmin: {} }));
 
 describe('Bluesky Proactive Marketing & Discovery', () => {
   let responder: any;
@@ -14,8 +15,6 @@ describe('Bluesky Proactive Marketing & Discovery', () => {
     // Mock env vars required by constructors
     process.env.BLUESKY_HANDLE = 'test.bsky.social';
     process.env.BLUESKY_APP_PASSWORD = 'test_password';
-    process.env.NEXT_PUBLIC_SUPABASE_URL = 'http://localhost:54321';
-    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test_key';
     
     responder = new BlueskyResponder();
     discovery = new BlueskyDiscoveryEngine();

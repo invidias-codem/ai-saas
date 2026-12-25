@@ -1,24 +1,16 @@
-import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import type { Metadata, Viewport } from "next";
 import "../globals.css";
-import { ClerkProvider } from "@clerk/nextjs";
-import { env } from "@/lib/env";
-
-import { ThemeProvider } from "@/components/theme-provider";
-import { ModalProvider } from "@/components/modal-provider";
-import { DesktopAuthProvider } from "@/components/providers/DesktopAuthProvider";
 import { NextIntlClientProvider } from 'next-intl';
 import { notFound } from 'next/navigation';
 import { locales } from '@/i18n';
 import { getSiteUrl } from '@/lib/site-url';
-import { Analytics } from "@vercel/analytics/react";
 
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
-  weight: ["300", "400", "500", "600", "700"],
-  display: "swap",
-});
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#F2EFE5" },
+    { media: "(prefers-color-scheme: dark)", color: "#0D1511" },
+  ],
+};
 
 const metadataMessages: Record<string, { title: string; description: string; keywords: string }> = {
     en: {
@@ -50,6 +42,8 @@ export async function generateMetadata({
     title: t.title,
     description: t.description,
     keywords: t.keywords,
+    manifest: '/lattice.webmanifest',
+    appleWebApp: { capable: true, title: 'Lattice OS', statusBarStyle: 'default' },
     alternates: {
       canonical: `/${locale}`,
       languages: Object.fromEntries(locales.map((l) => [l, `/${l}`])),
@@ -104,28 +98,8 @@ export default async function LocaleLayout({
   const messages = (await import(`@/messages/${locale}.json`)).default;
 
   return (
-    <html lang={locale} suppressHydrationWarning={true}>
-      <body className={`${inter.variable} font-sans`} suppressHydrationWarning={true}>
-        <ClerkProvider
-          publishableKey={env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || "pk_test_Y2xlcmsuZXhhbXBsZS5jb20k"}
-        >
-          <NextIntlClientProvider locale={locale} messages={messages}>
-            <ThemeProvider
-              attribute="class"
-              defaultTheme="system"
-              enableSystem={true}
-              disableTransitionOnChange={true}
-            >
-              <ModalProvider>
-                <DesktopAuthProvider>
-                  {children}
-                </DesktopAuthProvider>
-              </ModalProvider>
-              <Analytics />
-            </ThemeProvider>
-          </NextIntlClientProvider>
-        </ClerkProvider>
-      </body>
-    </html>
+    <NextIntlClientProvider locale={locale} messages={messages}>
+      {children}
+    </NextIntlClientProvider>
   );
 }

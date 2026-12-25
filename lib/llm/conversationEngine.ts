@@ -1,3 +1,4 @@
+import { styleGuidance, type Style } from '@/lib/ucol/routing/weaverStyle';
 import { z } from "zod";
 import { waitUntil } from "@vercel/functions";
 import { budgetKillSwitch } from "@/lib/budget/redisKillSwitch";
@@ -13,10 +14,12 @@ import { GraphNode } from '../memory/graphStore';
 import { PromotableMemory } from '../memoryPromotion';
 import { Source } from '../ragMemory';
 import { env } from "@/lib/env";
-import { LLMProvider, ChatMessage, CompletionOptions, AgentMode, ChatMessageSchema } from "./types";
+import { resolveConversationAttachment } from './conversationAttachment';
+import { MAX_CHAT_IMAGES } from '@/lib/types/attachments';
+import { LLMProvider, ChatMessage, CompletionOptions, AgentMode, ChatMessageSchema, type StreamCompletionState } from "./types";
 import { GeminiProvider, AGENTIC_MODEL } from "./providers/gemini";
 import { DeepSeekProvider } from "./providers/deepseek";
-import { NIM_MODEL_KIMI_K3 } from "./providers/nvidiaNim";
+import { NIM_MODEL_CODE } from "./providers/nvidiaNim";
 import {
   captureMemory,
   extractTags,
@@ -59,7 +62,26 @@ import {
 
 export const ConversationRequestSchema = z.object({
   messages: z.array(ChatMessageSchema).min(1).max(100),
-  fileData: z.any().optional(), // updated to any to support the normalizedFileData object
+  fileData: z.union([z.string(), z.object({
+    name: z.string().optional(),
+    type: z.string().optional(),
+    mimeType: z.string().optional(),
+    sizeBytes: z.number().optional(),
+    base64Data: z.string().optional(),
+    fileUri: z.string().optional(),
+    storageProvider: z.literal('gcs').optional(),
+    extractedText: z.string().optional(),
+  })]).nullish(),
+  // Multi-photo transport only. Legacy single fileData remains unchanged for PDFs and older clients.
+  fileDataList: z.array(z.object({
+    name: z.string().min(1).max(255),
+    type: z.string().optional(),
+    mimeType: z.string(),
+    sizeBytes: z.number().int().positive(),
+    base64Data: z.string().optional(),
+    fileUri: z.string().optional(),
+    storageProvider: z.literal('gcs').optional(),
+  })).min(2).max(MAX_CHAT_IMAGES).optional(),
   fileName: z.string().max(255).optional(),
   mimeType: z.string().max(100).optional(),
   fileUri: z.string().max(1024).optional(),
@@ -73,6 +95,7 @@ export type ConversationRequest = z.infer<typeof ConversationRequestSchema>;
 
 
 export type ConversationEngineOptions = {
+  responseStyle?: Style;
   /** Request deadline/disconnect, propagated to inference and response streams. */
   signal?: AbortSignal;
   /**
@@ -123,6 +146,7 @@ export type ConversationEngineOptions = {
 
 export type ConversationEngineResult = {
   stream: ReadableStream;
+  completion?: StreamCompletionState;
   thoughtSignaturePromise?: Promise<string | null>;
   sources?: Source[];
   modelId?: string;
@@ -190,6 +214,14 @@ export async function generateConversationReply(
   const { userId, clerkUser, request, conversationId } = args;
   const parsed = ConversationRequestSchema.parse(request);
   const agentMode = parsed.mode || options.mode || 'fast';
+  const fileData = typeof parsed.fileData === 'string' ? { base64Data: parsed.fileData } : parsed.fileData;
+  const effectiveMimeType = fileData?.mimeType || fileData?.type || parsed.mimeType;
+  const attachment = resolveConversationAttachment(parsed, userId);
+  const attachments = [
+    ...(attachment ? [attachment] : []),
+    ...(parsed.fileDataList ?? []).map(file => resolveConversationAttachment({ fileData: file }, userId)),
+  ].filter((item): item is NonNullable<typeof item> => Boolean(item));
+  const hasAttachments = Boolean(attachments.length || fileData?.extractedText);
   // Phase 0 (#440): server-produced capability manifest for THIS request,
   // derived from the SAME effective read enforcement retrieval uses (#440
   // review finding 2). The plan computation is hoisted here — before the
@@ -223,7 +255,7 @@ export async function generateConversationReply(
   const nativeProviderKeys = await withAbort((await import('@/lib/native/providerSecretHydrator')).hydrateNativeProviderKeys(providerKeys), options.signal);
 
   // ---------------------------------------------------------
-  // UCOL AGENTIC MODE — Kimi K3 (NVIDIA NIM) + ReAct Loop
+  // UCOL AGENTIC MODE — Nemotron 3 Ultra (NVIDIA NIM) + ReAct Loop
   // Tools: web_search, write_research_paper, write_creative_content
   // ---------------------------------------------------------
   if (agentMode === 'agentic') {
@@ -252,29 +284,13 @@ export async function generateConversationReply(
     const sanitizedQuery = userQuery.replace(/\n*\[Attached File:[^\]]*\]\s*/g, '').trim();
     let promptInput: string | any[] = userQuery;
 
-    if (parsed.fileData && parsed.fileData.mimeType && parsed.fileData.base64Data) {
+    if (attachments.length) {
       promptInput = [
         { text: userQuery },
-        {
-          inlineData: {
-            mimeType: parsed.fileData.mimeType,
-            data: parsed.fileData.base64Data
-          }
-        }
+        ...attachments.map(item => item.base64Data
+          ? { inlineData: { mimeType: item.mimeType, data: item.base64Data } }
+          : { fileData: { mimeType: item.mimeType, fileUri: item.fileUri } }),
       ];
-    } else if (parsed.fileUri) {
-      const uriMimeType = parsed.mimeType || parsed.fileData?.mimeType;
-      if (uriMimeType) {
-        promptInput = [
-          { text: userQuery },
-          {
-            fileData: {
-              mimeType: uriMimeType,
-              fileUri: parsed.fileUri
-            }
-          }
-        ];
-      }
     }
 
     // 3. Execute ReAct Loop (Non-streaming for now, wrapped in stream)
@@ -367,7 +383,7 @@ export async function generateConversationReply(
     }
     // ------------------------------------
 
-    // Agentic execution uses the NVIDIA NIM Kimi K3 model (see providerResolver.ts).
+    // Agentic execution uses the NVIDIA NIM Nemotron 3 Ultra model (see providerResolver.ts).
     const onReasoning = (text: string) => {
       console.log(`[AgenticReasoning] ${String(text).slice(0, 400)}`);
     };
@@ -450,7 +466,7 @@ export async function generateConversationReply(
                 conversationId: conversationId ?? undefined,
                 requestId: options.requestId,
                 userQuery: sanitizedQuery,
-                modelName: NIM_MODEL_KIMI_K3,
+                modelName: NIM_MODEL_CODE,
                 mode: 'agentic',
               });
               if (triggerRunId) {
@@ -474,7 +490,7 @@ export async function generateConversationReply(
           // ─────────────────────────────────────────────────────────────────────
 
           // ── Tool-calling route: NIM (OpenAI-compatible) vs Gemini Vertex ──────
-          // NIM (Kimi K3) is the resolved agentic provider. Use the NIM ReAct
+          // NIM (Nemotron 3 Ultra) is the resolved agentic provider. Use the NIM ReAct
           // loop for text queries when NIM is configured; fall back to the
           // Gemini Vertex loop for multimodal (attachment-bearing) queries,
           // which NIM's text-only models cannot serve.
@@ -492,8 +508,8 @@ export async function generateConversationReply(
               sanitizedQuery,
               agentContext,
               registry,
-              NIM_MODEL_KIMI_K3,
-              getSystemInstruction(capabilityManifest),
+              NIM_MODEL_CODE,
+              getSystemInstruction(capabilityManifest) + styleGuidance(options.responseStyle),
             );
           } else {
             // Gemini Vertex fallback (multimodal or NIM-unconfigured) —
@@ -503,7 +519,7 @@ export async function generateConversationReply(
               agentContext,
               registry,
               AGENTIC_MODEL,
-              getSystemInstruction(capabilityManifest),
+              getSystemInstruction(capabilityManifest) + styleGuidance(options.responseStyle),
             );
           }
           const isSuccess = reactResult.status === 'success';
@@ -544,7 +560,7 @@ export async function generateConversationReply(
       stream,
       sources: [],
       debug: {
-        model: `nvidia-nim/${NIM_MODEL_KIMI_K3}`,
+        model: `nvidia-nim/${NIM_MODEL_CODE}`,
         userQuery,
       }
     };
@@ -574,14 +590,13 @@ export async function generateConversationReply(
   }
   // ─────────────────────────────────────────────────────────────────────────────
 
-  const { messages, fileData, mimeType, workspaceId, documentIds: rawDocumentIds } = parsed;
+  const { messages, workspaceId, documentIds: rawDocumentIds } = parsed;
 
   // Filter out optimistic temp_ IDs that haven't been persisted to DB yet
   const documentIds = rawDocumentIds?.filter((id: string) => id && !id.startsWith('temp_'));
 
   // Handle PDF extraction — text is either pre-extracted by the API route
   // or we extract it here if it wasn't done upstream
-  const effectiveMimeType: string | undefined = mimeType || fileData?.mimeType || fileData?.type;
   let pdfText: string | null = fileData?.extractedText || null;
   
   // Fallback: extract PDF text if not pre-extracted (e.g., direct engine calls)
@@ -596,7 +611,7 @@ export async function generateConversationReply(
 
   // Use `let` so the confidence routing layer can upgrade the provider
   // for standard mode when context confidence is low.
-  let providerResolution = resolveProviderForMode({ mode: agentMode, hasAttachments: Boolean(fileData && mimeType), providerKeys: nativeProviderKeys, personaSession: options.personaSession });
+  let providerResolution = resolveProviderForMode({ mode: agentMode, hasAttachments, providerKeys: nativeProviderKeys, personaSession: options.personaSession });
   let { provider, modelId: actualModelId } = providerResolution.execution;
   // Sovereign telemetry: the initially-requested model (before any confidence
   // override or 429 fallback) and the serving provider id.
@@ -761,7 +776,7 @@ export async function generateConversationReply(
         const upgradeMode = confidenceSignal.recommendedTier === 'claude-sonnet'
           ? 'quality'
           : 'reasoning';
-        providerResolution = resolveProviderForMode({ mode: upgradeMode, hasAttachments: Boolean(fileData && mimeType), providerKeys: nativeProviderKeys, personaSession: options.personaSession });
+        providerResolution = resolveProviderForMode({ mode: upgradeMode, hasAttachments, providerKeys: nativeProviderKeys, personaSession: options.personaSession });
         provider = providerResolution.execution.provider;
         actualModelId = providerResolution.execution.modelId;
         confidenceOverrideApplied = true;
@@ -795,7 +810,7 @@ export async function generateConversationReply(
   });
 
   const allocation = ContextTokenManager.assembleContext(
-    getSystemInstruction(capabilityManifest),
+    getSystemInstruction(capabilityManifest) + styleGuidance(options.responseStyle),
     preparedContext.sections,
     {
       modelId: actualModelId,
@@ -804,7 +819,7 @@ export async function generateConversationReply(
     }
   );
 
-  let baseSystemInstruction = getSystemInstruction(capabilityManifest);
+  let baseSystemInstruction = getSystemInstruction(capabilityManifest) + styleGuidance(options.responseStyle);
 
   // Append extracted PDF text to the system instruction if available
   // Empty text indicates a scanned/image-only PDF (no text layer)
@@ -974,16 +989,10 @@ export async function generateConversationReply(
   // Attach explicit files to the last message if present
   // Skip PDFs that have already been extracted as text — attaching raw binary
   // causes garbled encoded text in the prompt
-  if (fileData && effectiveMimeType && effectiveMimeType !== 'application/pdf') {
-    const lastMsg = history[history.length - 1];
-    if (lastMsg && lastMsg.role === 'user') {
-      lastMsg.attachments = lastMsg.attachments || [];
-      lastMsg.attachments.push({
-        name: parsed.fileName || 'attached_file',
-        mimeType: mimeType || effectiveMimeType || 'application/octet-stream',
-        base64Data: fileData
-      });
-    }
+  const lastMessage = history.at(-1);
+  const modelAttachments = attachments.filter(item => item.mimeType !== 'application/pdf');
+  if (modelAttachments.length && lastMessage?.role === 'user') {
+    lastMessage.attachments = modelAttachments;
   }
 
   // Attach explicitly selected document images
@@ -1055,7 +1064,7 @@ export async function generateConversationReply(
     userId,
     sessionId: conversationId || undefined,
     tags: [agentMode, actualModelId, wmDomain],
-    metadata: { hasAttachments: Boolean(fileData && mimeType), contextFactsCount: intelligentFacts.length },
+    metadata: { hasAttachments, contextFactsCount: intelligentFacts.length },
   });
 
   const updateTrace = (patch: Record<string, unknown>) => {
@@ -1132,7 +1141,7 @@ export async function generateConversationReply(
     try {
       const { calculateInteractionCost } = await import("@/lib/subscription/credits");
       const creditCost = calculateInteractionCost({
-        hasAttachments: Boolean(fileData && mimeType),
+        hasAttachments,
         mode: agentMode as any,
       });
       emitInteractionAudit({
@@ -1152,7 +1161,7 @@ export async function generateConversationReply(
       }
     }
 
-    const { stream: originalStream, thoughtSignaturePromise } = streamResult;
+    const { stream: originalStream, thoughtSignaturePromise, completion } = streamResult;
 
   // Wrap stream to capture full text for side effects
   const textEncoder = new TextEncoder();
@@ -1169,6 +1178,21 @@ export async function generateConversationReply(
       controller.enqueue(chunk);
     },
     flush() {
+      fullText += textDecoder.decode();
+      // A clean HTTP close is not proof of provider completion. The provider
+      // owns this receipt independently of prose and transport sentinels.
+      if (completion && completion.status !== 'completed') {
+        updateTrace({ metadata: { completionStatus: 'interrupted' } });
+        if (!options.disableSideEffects) {
+          const partialText = fullText.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, '').replace(/__MODEL_SWITCH_EVENT__:[^\n]*\n?/g, '');
+          const tokensUsed = estimateTokenCount(userQuery + partialText);
+          // Keep estimating incurred provider spend even when customer credits
+          // are not charged. Never promote an interrupted answer to memory.
+          waitUntil(budgetKillSwitch.recordSpend(userId, Math.round(tokensUsed * 0.30), Math.round(tokensUsed * 0.70), actualModelId)
+            .catch((err) => console.warn('[BudgetKillSwitch] interrupted spend record failed (non-blocking):', err)));
+        }
+        return;
+      }
       // Clean fullText once before any side effects
       const cleanedFullText = fullText ? fullText.replace(/<thought_signature>[\s\S]*?<\/thought_signature>/gi, '').trim() : '';
 
@@ -1477,6 +1501,7 @@ export async function generateConversationReply(
 
   return {
     stream,
+    completion,
     thoughtSignaturePromise,
     modelId: actualModelId,
     requestedModelId,

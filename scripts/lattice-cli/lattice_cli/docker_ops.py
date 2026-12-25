@@ -17,8 +17,13 @@ from .config import ts
 
 
 def _run(cmd: list[str], check: bool = True, capture: bool = True,
-         input_data: str | None = None, timeout: int = 300) -> subprocess.CompletedProcess:
-    """Run a shell command with consistent defaults."""
+         input_data: str | None = None, timeout: int = 300,
+         env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Run a shell command with consistent defaults.
+
+    `env` overrides the inherited environment (merged with os.environ) so
+    callers can inject runtime secrets without writing them to disk.
+    """
     try:
         return subprocess.run(
             cmd,
@@ -27,6 +32,7 @@ def _run(cmd: list[str], check: bool = True, capture: bool = True,
             text=True,
             input=input_data,
             timeout=timeout,
+            env={**os.environ, **(env or {})},
         )
     except FileNotFoundError:
         print(f"  ✗ Command not found: {cmd[0]}")
@@ -144,16 +150,55 @@ def list_images(prefix: str = "lattice") -> list[dict[str, str]]:
 
 # ─── Compose Operations ──────────────────────────────────────────────────────
 
+# This overlay is sent on stdin. It contains only names, never values. Compose
+# grants the two runtime secrets to the appliance app alone. Read them inside
+# the container so the values are absent from Docker's Config.Env and argv.
+_APPLIANCE_OVERLAY = """\
+secrets:
+  lattice_preflight:
+    environment: PREFLIGHT_SECRET
+  lattice_cron:
+    environment: CRON_SECRET
+services:
+  app:
+    env_file: !override ["${LATTICE_INSTANCE_ENV:?Missing instance environment}"]
+    secrets:
+      - lattice_preflight
+      - lattice_cron
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        PREFLIGHT_SECRET=$$(cat /run/secrets/lattice_preflight)
+        CRON_SECRET=$$(cat /run/secrets/lattice_cron)
+        test -n "$$PREFLIGHT_SECRET" && test -n "$$CRON_SECRET" || exit 1
+        export PREFLIGHT_SECRET CRON_SECRET
+        exec node server.js
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'PREFLIGHT_SECRET=$$(cat /run/secrets/lattice_preflight) || exit 1; export PREFLIGHT_SECRET; exec node /app/preflight-healthcheck.cjs'
+"""
+
+
 def compose_up(compose_file: str, env_file: str | None = None,
-               project_name: str = "lattice", detach: bool = True) -> bool:
-    """Start services via `docker compose up`."""
+               project_name: str = "lattice", detach: bool = True,
+               env: dict[str, str] | None = None) -> bool:
+    """Start the appliance. Only managed deployments use the secret overlay."""
     cmd = ["docker", "compose", "-f", compose_file, "-p", project_name]
+    overlay = None
+    if env is not None:
+        if not env_file or not env.get("PREFLIGHT_SECRET") or not env.get("CRON_SECRET"):
+            raise ValueError("Managed deployments require both runtime credentials and an instance file")
+        env = {**env, "LATTICE_INSTANCE_ENV": os.path.abspath(env_file)}
+        cmd.extend(["-f", "-"])
+        overlay = _APPLIANCE_OVERLAY
     if env_file:
         cmd.extend(["--env-file", env_file])
     cmd.append("up")
     if detach:
         cmd.append("-d")
-    r = _run(cmd, check=False, capture=False, timeout=600)
+    r = _run(cmd, check=False, capture=False, timeout=600, env=env, input_data=overlay)
     return r.returncode == 0
 
 

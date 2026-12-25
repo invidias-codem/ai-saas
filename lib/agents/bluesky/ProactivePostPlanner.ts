@@ -1,4 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
+import { requireBlueskyAdmin } from './database';
 import { searchMemories } from '@/lib/memory/vectorStore';
 import { findRelatedEntities, formatGraphContext } from '@/lib/memory/graphStore';
 import { nimGenerate } from './nimGenerate';
@@ -251,15 +251,6 @@ function inferTopicsFromLane(lane: BlueskyTopicLane): string[] {
   }
 }
 
-function getSupabaseAdmin() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) {
-    throw new Error('[ProactivePostPlanner] Missing Supabase admin env vars');
-  }
-  return createClient(url, key, { auth: { persistSession: false } });
-}
-
 function normalizeForDedupe(text: string): string {
   return text
     .toLowerCase()
@@ -278,36 +269,29 @@ function sanitizeHeadlineText(text: string): string {
 }
 
 async function fetchRecentPlannerState(runId?: string): Promise<RecentPlannerState[]> {
-  try {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
-      .from('bluesky_proactive_posts')
-      .select('intent, lane, source_kind, topic_cluster, created_at')
-      .order('created_at', { ascending: false })
-      .limit(15);
+  // Both posting paths must establish access before planning or publishing.
+  const { data, error } = await requireBlueskyAdmin()
+    .from('bluesky_proactive_posts')
+    .select('intent, lane, source_kind, topic_cluster, created_at')
+    .order('created_at', { ascending: false })
+    .limit(15);
 
-    if (error) {
-      console.warn(JSON.stringify({ runId, event: 'planner_fetch_recent_state_db_error', error: formatError(error) }));
-      return [];
-    }
-
-    if (!data?.length) return [];
-
-    return (data ?? []).map((row) => ({
-      intent: (row.intent as BlueskyPostIntent | null | undefined) ?? null,
-      lane: (row.lane as BlueskyTopicLane | null | undefined) ?? null,
-      sourceKind: (row.source_kind as BlueskySourceKind | null | undefined) ?? null,
-      topicCluster: (row.topic_cluster as string | null | undefined) ?? null,
-    }));
-  } catch (err) {
-    console.warn(JSON.stringify({ runId, event: 'planner_fetch_recent_state_error', error: formatError(err) }));
-    return [];
+  if (error || !Array.isArray(data)) {
+    console.warn(JSON.stringify({ runId, event: 'planner_fetch_recent_state_db_error', code: error?.code }));
+    throw new Error('Bluesky posting history unavailable');
   }
+
+  return data.map((row) => ({
+    intent: (row.intent as BlueskyPostIntent | null | undefined) ?? null,
+    lane: (row.lane as BlueskyTopicLane | null | undefined) ?? null,
+    sourceKind: (row.source_kind as BlueskySourceKind | null | undefined) ?? null,
+    topicCluster: (row.topic_cluster as string | null | undefined) ?? null,
+  }));
 }
 
 async function fetchRecentPostContext(runId?: string): Promise<string> {
   try {
-    const supabase = getSupabaseAdmin();
+    const supabase = requireBlueskyAdmin();
     const { data, error } = await supabase
       .from('bluesky_proactive_posts')
       .select('text, lane, intent, created_at')
@@ -335,17 +319,14 @@ async function fetchRecentPostContext(runId?: string): Promise<string> {
 
 async function isTooSimilarToRecentPosts(text: string, runId?: string): Promise<boolean> {
   try {
-    const supabase = getSupabaseAdmin();
+    const supabase = requireBlueskyAdmin();
     const { data, error } = await supabase
       .from('bluesky_proactive_posts')
       .select('text, created_at')
       .order('created_at', { ascending: false })
       .limit(12);
 
-    if (error) {
-      console.warn(JSON.stringify({ runId, event: 'planner_dedupe_lookup_db_error', error: formatError(error) }));
-      return false;
-    }
+    if (error || !Array.isArray(data)) throw new Error('Bluesky history unavailable');
 
     const candidate = normalizeForDedupe(text);
     const candidateWords = new Set(candidate.split(' ').filter(Boolean));
@@ -363,15 +344,15 @@ async function isTooSimilarToRecentPosts(text: string, runId?: string): Promise<
       // Reduced threshold: 0.65 (was 0.80). Short posts share too many words by coincidence.
       return meaningfulCandidate.length >= 5 && overlap / baseline >= 0.65;
     });
-  } catch (err) {
-    console.warn(JSON.stringify({ runId, event: 'planner_dedupe_lookup_error', error: formatError(err) }));
-    return false;
+  } catch {
+    console.warn(JSON.stringify({ runId, event: 'planner_dedupe_lookup_error' }));
+    throw new Error('Bluesky history unavailable');
   }
 }
 
 async function hasRecentPostCooldown(hours = 12, runId?: string): Promise<boolean> {
   try {
-    const supabase = getSupabaseAdmin();
+    const supabase = requireBlueskyAdmin();
     const since = new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
     const { data, error } = await supabase
       .from('bluesky_proactive_posts')
@@ -381,21 +362,18 @@ async function hasRecentPostCooldown(hours = 12, runId?: string): Promise<boolea
       .order('created_at', { ascending: false })
       .limit(1);
 
-    if (error) {
-      console.warn(JSON.stringify({ runId, event: 'planner_cooldown_lookup_db_error', error: formatError(error) }));
-      return false;
-    }
+    if (error || !Array.isArray(data)) throw new Error('Bluesky history unavailable');
 
     return (data?.length ?? 0) > 0;
-  } catch (err) {
-    console.warn(JSON.stringify({ runId, event: 'planner_cooldown_lookup_error', error: formatError(err) }));
-    return false;
+  } catch {
+    console.warn(JSON.stringify({ runId, event: 'planner_cooldown_lookup_error' }));
+    throw new Error('Bluesky history unavailable');
   }
 }
 
 async function hasRecentPublicationMatch(url: string, hours = 72, runId?: string): Promise<boolean> {
   try {
-    const supabase = getSupabaseAdmin();
+    const supabase = requireBlueskyAdmin();
     const since = new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
     const { data, error } = await supabase
       .from('bluesky_proactive_posts')
@@ -405,15 +383,12 @@ async function hasRecentPublicationMatch(url: string, hours = 72, runId?: string
       .gte('created_at', since)
       .limit(1);
 
-    if (error) {
-      console.warn(JSON.stringify({ runId, event: 'planner_publication_dedupe_db_error', error: formatError(error) }));
-      return false;
-    }
+    if (error || !Array.isArray(data)) throw new Error('Bluesky history unavailable');
 
     return (data?.length ?? 0) > 0;
-  } catch (err) {
-    console.warn(JSON.stringify({ runId, event: 'planner_publication_dedupe_error', error: formatError(err) }));
-    return false;
+  } catch {
+    console.warn(JSON.stringify({ runId, event: 'planner_publication_dedupe_error' }));
+    throw new Error('Bluesky history unavailable');
   }
 }
 
@@ -422,7 +397,7 @@ async function getTopicState(topic: string, lane: BlueskyTopicLane, runId?: stri
   postCount30d: number;
 }> {
   try {
-    const supabase = getSupabaseAdmin();
+    const supabase = requireBlueskyAdmin();
     const { data, error } = await supabase
       .from('bluesky_topic_state')
       .select('post_count_7d, post_count_30d')
@@ -430,10 +405,7 @@ async function getTopicState(topic: string, lane: BlueskyTopicLane, runId?: stri
       .eq('lane', lane)
       .maybeSingle();
 
-    if (error) {
-      console.warn(JSON.stringify({ runId, event: 'planner_fetch_topic_state_db_error', error: formatError(error), topic, lane }));
-      return { postCount7d: 0, postCount30d: 0 };
-    }
+    if (error) throw new Error('Bluesky history unavailable');
 
     if (!data) return { postCount7d: 0, postCount30d: 0 };
 
@@ -441,9 +413,9 @@ async function getTopicState(topic: string, lane: BlueskyTopicLane, runId?: stri
       postCount7d: data.post_count_7d ?? 0,
       postCount30d: data.post_count_30d ?? 0,
     };
-  } catch (err) {
-    console.warn(JSON.stringify({ runId, event: 'planner_fetch_topic_state_error', error: formatError(err), topic, lane }));
-    return { postCount7d: 0, postCount30d: 0 };
+  } catch {
+    console.warn(JSON.stringify({ runId, event: 'planner_fetch_topic_state_error' }));
+    throw new Error('Bluesky history unavailable');
   }
 }
 
@@ -594,7 +566,7 @@ export async function logProactiveBlueskyPost(params: {
   runId?: string;
 }): Promise<void> {
   try {
-    const supabase = getSupabaseAdmin();
+    const supabase = requireBlueskyAdmin();
     const { error } = await supabase.from('bluesky_proactive_posts').insert({
       lane: params.lane,
       intent: params.intent ?? null,
@@ -635,7 +607,7 @@ export async function updateBlueskyTopicState(params: {
   runId?: string;
 }): Promise<void> {
   try {
-    const supabase = getSupabaseAdmin();
+    const supabase = requireBlueskyAdmin();
     const now = new Date().toISOString();
     const current = await getTopicState(params.topic, params.lane, params.runId);
 

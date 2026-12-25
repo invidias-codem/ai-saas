@@ -13,7 +13,8 @@
  */
 
 import { BskyAgent, RichText } from '@atproto/api';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { requireBlueskyAdmin } from './database';
 import { classifyQuery } from '@/lib/ucol/agentRouter';
 import { buildKnowledgeContext } from '@/lib/ucol/knowledgeContext';
 import { nimGenerate } from './nimGenerate';
@@ -224,19 +225,6 @@ function finalizeResponse(raw: string, sourceText: string): string {
   return `${text.slice(0, RESPONSE_MAX_CHARS - 3).trim()}...`;
 }
 
-function getSupabaseClient(): SupabaseClient {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!url || !key) {
-    throw new Error('[BlueskyResponder] Missing Supabase env vars: NEXT_PUBLIC_SUPABASE_URL and/or SUPABASE_SERVICE_ROLE_KEY');
-  }
-
-  return createClient(url, key, {
-    auth: { persistSession: false },
-  });
-}
-
 function extractRecordText(record: unknown): string | null {
   if (!record || typeof record !== 'object') return null;
   const candidate = (record as Record<string, unknown>).text;
@@ -273,7 +261,7 @@ export class BlueskyResponder {
     }
 
     this.agent = new BskyAgent({ service: 'https://bsky.social' });
-    this.supabase = getSupabaseClient();
+    this.supabase = requireBlueskyAdmin();
   }
 
   private async ensureAuth(): Promise<void> {
@@ -295,9 +283,9 @@ export class BlueskyResponder {
       .gte('created_at', windowStart)
       .limit(1);
 
-    if (error) {
-      console.error(JSON.stringify({ runId, event: 'responder_db_rate_limit_error', error: formatError(error) }));
-      return false;
+    if (error || !Array.isArray(data)) {
+      console.error(JSON.stringify({ runId, event: 'responder_db_rate_limit_error', code: error?.code }));
+      return true;
     }
 
     return !!data && data.length > 0;
