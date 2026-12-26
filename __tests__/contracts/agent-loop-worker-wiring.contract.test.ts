@@ -37,6 +37,7 @@ jest.mock('@/lib/supabaseClient', () => ({
             data: {
               id: 'run-9',
               user_id: 'u1',
+              workspace_id: 'ws1',
               conversation_id: 'conv-9',
               trigger_run_id: null,
               result_ref: null,
@@ -46,7 +47,14 @@ jest.mock('@/lib/supabaseClient', () => ({
           }),
           update: jest.fn().mockImplementation(() => ({
             eq: jest.fn().mockImplementation(() => ({
-              is: jest.fn().mockResolvedValue({ error: null, count: 1 }),
+              is: jest.fn().mockImplementation(() => ({
+                select: jest.fn().mockImplementation(() => ({
+                  single: jest.fn().mockResolvedValue({
+                    data: { result_ref: 'trigger:tr-9' },
+                    error: null,
+                  }),
+                })),
+              })),
             })),
           })),
         };
@@ -57,7 +65,14 @@ jest.mock('@/lib/supabaseClient', () => ({
         single: jest.fn().mockResolvedValue({ data: null, error: null }),
         update: jest.fn().mockImplementation(() => ({
           eq: jest.fn().mockImplementation(() => ({
-            is: jest.fn().mockResolvedValue({ error: null, count: 0 }),
+            is: jest.fn().mockImplementation(() => ({
+              select: jest.fn().mockImplementation(() => ({
+                single: jest.fn().mockResolvedValue({
+                  data: null,
+                  error: null,
+                }),
+              })),
+            })),
           })),
         })),
       };
