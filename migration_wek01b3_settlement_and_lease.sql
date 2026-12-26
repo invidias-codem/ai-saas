@@ -188,16 +188,31 @@ BEGIN
         );
     END IF;
 
-    -- Idempotency: already completed
+    -- Idempotency: already completed — verify settlement actually occurred
     IF v_status = 'completed' THEN
-        SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
-        FROM public.supporter_credits
-        WHERE user_id = v_user_id;
+        -- Derive namespaced ledger key from execution identity
+        IF p_idempotency_key IS NOT NULL THEN
+            IF EXISTS (
+                SELECT 1 FROM public.credit_transactions
+                WHERE user_id = v_user_id
+                  AND idempotency_key = 'settle:' || p_run_id::text
+                  AND transaction_type = 'SETTLEMENT'
+            ) THEN
+                SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
+                FROM public.supporter_credits
+                WHERE user_id = v_user_id;
+                RETURN jsonb_build_object(
+                    'success', true,
+                    'duplicate', true,
+                    'run_id', p_run_id::text,
+                    'remaining_spendable', COALESCE(v_current_balance, 0) - COALESCE(v_reserved, 0)
+                );
+            END IF;
+        END IF;
         RETURN jsonb_build_object(
-            'success', true,
-            'duplicate', true,
-            'run_id', p_run_id::text,
-            'remaining_spendable', COALESCE(v_current_balance, 0) - COALESCE(v_reserved, 0)
+            'success', false,
+            'error', 'Completed run has no settlement record',
+            'run_id', p_run_id::text
         );
     END IF;
 
@@ -212,7 +227,7 @@ BEGIN
     END IF;
 
     -- Require nonempty trigger_run_id (rejects null/empty execution identity)
-    IF p_trigger_run_id IS NULL OR length(p_trigger_run_id) = 0 THEN
+    IF p_trigger_run_id IS NULL OR length(trim(p_trigger_run_id)) = 0 THEN
         RETURN jsonb_build_object(
             'success', false,
             'error', 'Trigger run ID required',
@@ -225,6 +240,16 @@ BEGIN
         RETURN jsonb_build_object(
             'success', false,
             'error', 'Trigger run ID mismatch',
+            'run_id', p_run_id::text
+        );
+    END IF;
+
+    -- Require persisted completion evidence before any debit
+    IF (SELECT result_ref FROM public.conversation_runs WHERE id = p_run_id) IS NULL
+       OR length(trim((SELECT result_ref FROM public.conversation_runs WHERE id = p_run_id))) = 0 THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'No persisted completion result',
             'run_id', p_run_id::text
         );
     END IF;
@@ -251,12 +276,13 @@ BEGIN
         );
     END IF;
 
-    -- Idempotency: duplicate settlement for this run + key returns cached result
+    -- Idempotency: duplicate settlement for this run returns cached result
+    -- Derive namespaced ledger key from execution identity (not caller key)
     IF p_idempotency_key IS NOT NULL THEN
         IF EXISTS (
             SELECT 1 FROM public.credit_transactions
             WHERE user_id = v_user_id
-              AND description = 'Settlement of execution ' || p_run_id::text
+              AND idempotency_key = 'settle:' || p_run_id::text
               AND transaction_type = 'SETTLEMENT'
         ) THEN
             SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
@@ -305,7 +331,7 @@ BEGIN
     SET status = 'settled', settled_at = NOW()
     WHERE id = v_reservation_id;
 
-    -- Log settlement transaction
+    -- Log settlement transaction with namespaced idempotency key
     INSERT INTO public.credit_transactions (
         user_id, amount, transaction_type, description, metadata, idempotency_key
     )
@@ -313,7 +339,7 @@ BEGIN
         v_user_id, -v_amount, 'SETTLEMENT',
         'Settlement of execution ' || p_run_id::text,
         p_metadata,
-        p_idempotency_key
+        'settle:' || p_run_id::text
     );
 
     -- Log completion event with consistent event cursor

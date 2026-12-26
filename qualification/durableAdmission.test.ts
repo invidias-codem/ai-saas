@@ -57,6 +57,13 @@ async function setupConversation(client: import('pg').PoolClient, ownerId: strin
   return res.rows[0].id;
 }
 
+async function persistResult(client: import('pg').PoolClient, runId: string): Promise<void> {
+  await client.query(
+    'UPDATE public.conversation_runs SET result_ref = $1 WHERE id = $2',
+    ['result:' + runId, runId]
+  );
+}
+
 describe('WEK-01B.2 — Durable admission and transactional dispatch outbox', () => {
   const userId = 'test-user-b2';
   let conversationId: string;
@@ -297,6 +304,10 @@ describe('WEK-01B.2 — Durable admission and transactional dispatch outbox', ()
 
       // Acknowledge then settle
       await callRpc(client, 'acknowledge_dispatch', [admit.run_id, 'tr_run_complete_settle']);
+
+      // Persist completion result before settlement
+      await persistResult(client, admit.run_id);
+
       const settle = await callRpc(client, 'settle_execution', [
         admit.run_id, 'tr_run_complete_settle', 'key-settle-d01', '{}',
       ]);
@@ -379,6 +390,10 @@ describe('WEK-01B.2 — Durable admission and transactional dispatch outbox', ()
 
       // Settle first (reservation → settled)
       await callRpc(client, 'acknowledge_dispatch', [admit.run_id, 'tr_run_d03']);
+
+      // Persist completion result before settlement
+      await persistResult(client, admit.run_id);
+
       const settle = await callRpc(client, 'settle_execution', [
         admit.run_id, 'tr_run_d03', 'key-settle-d03', '{}',
       ]);

@@ -62,6 +62,13 @@ async function admitRun(client: import('pg').PoolClient, userId: string, convers
   return callRpc(client, 'admit_execution', [userId, conversationId, requestKey, 'conversation', amount, requestKey, 'Test admission', '{}']);
 }
 
+async function persistResult(client: import('pg').PoolClient, runId: string): Promise<void> {
+  await client.query(
+    'UPDATE public.conversation_runs SET result_ref = $1 WHERE id = $2',
+    ['result:' + runId, runId]
+  );
+}
+
 describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable dispatch', () => {
   const userId = 'test-user-b3';
   let conversationId: string;
@@ -107,6 +114,9 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
       const ack = await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_settle_1']);
       expect(ack.success).toBe(true);
 
+      // Persist completion result before settlement
+      await persistResult(client, runId);
+
       // Settle
       const settle = await callRpc(client, 'settle_execution', [runId, 'tr_run_settle_1', 'key-settle-1', '{}']);
       expect(settle.success).toBe(true);
@@ -131,6 +141,9 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
 
       await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_dup_settle']);
 
+      // Persist completion result before settlement
+      await persistResult(client, runId);
+
       const s1 = await callRpc(client, 'settle_execution', [runId, 'tr_run_dup_settle', 'key-settle-dup', '{}']);
       expect(s1.success).toBe(true);
       expect(s1.duplicate).toBe(false);
@@ -150,6 +163,9 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
       const runId = admit.run_id;
 
       await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_correct']);
+
+      // Persist completion result before settlement
+      await persistResult(client, runId);
 
       const settle = await callRpc(client, 'settle_execution', [runId, 'tr_run_WRONG', 'key-mismatch', '{}']);
       expect(settle.success).toBe(false);
@@ -185,6 +201,9 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
       const admit1 = await admitRun(client, userId, conversationId, 20);
       const runId1 = admit1.run_id;
       await callRpc(client, 'acknowledge_dispatch', [runId1, 'tr_run_cross_tenant']);
+
+      // Persist completion result before settlement
+      await persistResult(client, runId1);
 
       // This should succeed (same user)
       const settle = await callRpc(client, 'settle_execution', [runId1, 'tr_run_cross_tenant', 'key-cross-ok', '{}']);
@@ -343,6 +362,9 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
       const runId = admit.run_id;
       await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_dup_complete']);
 
+      // Persist completion result before settlement
+      await persistResult(client, runId);
+
       const s1 = await callRpc(client, 'settle_execution', [runId, 'tr_run_dup_complete', 'key-dup-complete', '{}']);
       expect(s1.success).toBe(true);
 
@@ -424,6 +446,10 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
     await withClient(async (client) => {
       // Only the first ack's trigger_run_id is stored. Settle with that one.
       const storedRun = await getRun(client, runId1);
+
+      // Persist completion result before settlement
+      await persistResult(client, runId1);
+
       const settle = await callRpc(client, 'settle_execution', [runId1, storedRun.trigger_run_id, 'key-conc-settle', '{}']);
       expect(settle.success).toBe(true);
 
@@ -441,6 +467,9 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
       const admit = await admitRun(client, userId, conversationId, 20);
       const runId = admit.run_id;
       await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_null']);
+
+      // Persist completion result before settlement
+      await persistResult(client, runId);
 
       const settle = await callRpc(client, 'settle_execution', [runId, null, 'key-null-trigger', '{}']);
       expect(settle.success).toBe(false);
@@ -462,6 +491,9 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
       const admit = await admitRun(client, userId, conversationId, 20);
       const runId = admit.run_id;
       await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_conflict_1']);
+
+      // Persist completion result before settlement
+      await persistResult(client, runId);
 
       // Settle with different trigger — rejected
       const settle = await callRpc(client, 'settle_execution', [runId, 'tr_run_conflict_2', 'key-conflict', '{}']);
@@ -490,11 +522,13 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
       await callRpc(client, 'acknowledge_dispatch', [runId2, 'tr_run_per_run_2']);
 
       // Settle run1
+      await persistResult(client, runId1);
       const s1 = await callRpc(client, 'settle_execution', [runId1, 'tr_run_per_run_1', 'key-per-run', '{}']);
       expect(s1.success).toBe(true);
       expect(s1.duplicate).toBe(false);
 
       // Same key on run2 should NOT be duplicate (different run)
+      await persistResult(client, runId2);
       const s2 = await callRpc(client, 'settle_execution', [runId2, 'tr_run_per_run_2', 'key-per-run', '{}']);
       expect(s2.success).toBe(true);
       expect(s2.duplicate).toBe(false);
@@ -505,22 +539,22 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
     });
   });
 
-  test('release_credits with wrong amount is rejected', async () => {
+  test('release_credits on execution-bound reservation is rejected', async () => {
     await withClient(async (client) => {
       const admit = await admitRun(client, userId, conversationId, 10);
       const reservationId = admit.reservation_id;
 
-      // Try to release 15 against a 10-credit hold — rejected
-      const release = await callRpc(client, 'release_credits', [userId, 15, reservationId]);
+      // Direct release on execution-bound reservation must be rejected
+      const release = await callRpc(client, 'release_credits', [userId, 10, reservationId]);
       expect(release.success).toBe(false);
-      expect(release.error).toBe('Amount mismatch');
+      expect(release.error).toBe('Reservation bound to execution');
 
       // Reservation still active, reserved still 10
       const { balance, reserved } = await getBalance(client, userId);
       expect(balance).toBe(100);
       expect(reserved).toBe(10);
 
-      // Cleanup with correct amount
+      // Cleanup via release_admission
       await callRpc(client, 'release_admission', [admit.run_id, 'Test cleanup']);
     });
   });

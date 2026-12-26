@@ -256,6 +256,7 @@ DECLARE
     v_reservation_amount INTEGER;
     v_current_balance INTEGER;
     v_reserved INTEGER;
+    v_linked_run UUID;
 BEGIN
     -- Authorization: service_role only
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -294,6 +295,21 @@ BEGIN
         RETURN jsonb_build_object(
             'success', false,
             'error', 'Reservation not found',
+            'remaining', 0
+        );
+    END IF;
+
+    -- Guard: reject direct settlement of execution-bound reservations
+    -- Must go through settle_execution which validates completion evidence
+    SELECT id INTO v_linked_run
+    FROM public.conversation_runs
+    WHERE reservation_id = p_reservation_id
+    LIMIT 1;
+
+    IF FOUND THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Reservation bound to execution',
             'remaining', 0
         );
     END IF;
@@ -372,6 +388,8 @@ DECLARE
     v_reservation_amount INTEGER;
     v_current_balance INTEGER;
     v_reserved INTEGER;
+    v_linked_run UUID;
+    v_run_status TEXT;
 BEGIN
     -- Authorization: service_role ***
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -400,6 +418,28 @@ BEGIN
         RETURN jsonb_build_object(
             'success', false,
             'error', 'Reservation not active',
+            'remaining_spendable', 0
+        );
+    END IF;
+
+    -- Guard: reject direct release of execution-bound reservations
+    -- Must go through release_admission which validates state transitions
+    SELECT id, status INTO v_linked_run, v_run_status
+    FROM public.conversation_runs
+    WHERE reservation_id = p_reservation_id
+    LIMIT 1;
+
+    IF FOUND THEN
+        IF v_run_status = 'running' THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Cannot release running execution',
+                'remaining_spendable', 0
+            );
+        END IF;
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Reservation bound to execution',
             'remaining_spendable', 0
         );
     END IF;

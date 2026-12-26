@@ -112,12 +112,13 @@ BEGIN
         );
     END IF;
 
-    -- Insert run record (queued)
+    -- Insert run record (queued) + advance event cursor
     INSERT INTO public.conversation_runs (
-        user_id, conversation_id, request_key, status, phase, engine, created_at, updated_at
+        user_id, conversation_id, request_key, status, phase, engine, created_at, updated_at,
+        last_event_sequence
     )
     VALUES (
-        p_user_id, p_conversation_id, p_request_key, 'queued', 'queued', p_engine, now(), now()
+        p_user_id, p_conversation_id, p_request_key, 'queued', 'queued', p_engine, now(), now(), 1
     )
     RETURNING id INTO v_run_id;
 
@@ -244,12 +245,22 @@ BEGIN
         );
     END IF;
 
-    -- Update run: running + trigger_run_id
+    -- Require nonempty trigger_run_id before state change
+    IF p_trigger_run_id IS NULL OR length(trim(p_trigger_run_id)) = 0 THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Trigger run ID required',
+            'run_id', p_run_id::text
+        );
+    END IF;
+
+    -- Update run: running + trigger_run_id + advance event cursor
     UPDATE public.conversation_runs
     SET status = 'running',
         trigger_run_id = p_trigger_run_id,
         started_at = now(),
-        updated_at = now()
+        updated_at = now(),
+        last_event_sequence = COALESCE((SELECT MAX(event_sequence) FROM public.conversation_run_events WHERE run_id = p_run_id), 0) + 1
     WHERE id = p_run_id;
 
     -- Log dispatch event
@@ -292,7 +303,6 @@ DECLARE
     v_user_id TEXT;
     v_current_balance INTEGER;
     v_reserved INTEGER;
-    v_release_result JSONB;
 BEGIN
     -- Authorization: service_role only
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -346,23 +356,22 @@ BEGIN
     FROM public.credit_reservations
     WHERE id = v_reservation_id AND status = 'active';
 
-    -- D03: capture release_credits() result; fail closed on failure
-    SELECT public.release_credits(v_user_id, v_amount, v_reservation_id) INTO v_release_result;
+    -- Release credits inline (do not call release_credits to avoid execution-bound guard)
+    UPDATE public.supporter_credits
+    SET reserved_credits = reserved_credits - v_amount,
+        updated_at = now()
+    WHERE user_id = v_user_id;
 
-    IF NOT (v_release_result->>'success')::boolean THEN
-        RETURN jsonb_build_object(
-            'success', false,
-            'error', 'Reservation release failed',
-            'run_id', p_run_id::text,
-            'remaining_spendable', 0
-        );
-    END IF;
+    UPDATE public.credit_reservations
+    SET status = 'released', released_at = now()
+    WHERE id = v_reservation_id;
 
-    -- Mark run cancelled (only after successful release)
+    -- Mark run cancelled (only after successful release) + advance event cursor
     UPDATE public.conversation_runs
     SET status = 'cancelled',
         error_code = p_reason,
-        updated_at = now()
+        updated_at = now(),
+        last_event_sequence = COALESCE((SELECT MAX(event_sequence) FROM public.conversation_run_events WHERE run_id = p_run_id), 0) + 1
     WHERE id = p_run_id;
 
     -- Log release event
