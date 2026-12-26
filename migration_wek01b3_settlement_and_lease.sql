@@ -80,6 +80,16 @@ BEGIN
         );
     END IF;
 
+    -- Retry ceiling: reject after max attempts
+    IF COALESCE(v_dispatch_attempts, 0) >= 5 THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Dispatch retry ceiling exceeded',
+            'run_id', p_run_id::text,
+            'dispatch_attempts', COALESCE(v_dispatch_attempts, 0)
+        );
+    END IF;
+
     -- Claim: set lease, increment attempts
     v_new_lease := NOW() + (p_lease_ttl_seconds * interval '1 second');
 
@@ -201,8 +211,17 @@ BEGIN
         );
     END IF;
 
+    -- Require nonempty trigger_run_id (rejects null/empty execution identity)
+    IF p_trigger_run_id IS NULL OR length(p_trigger_run_id) = 0 THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Trigger run ID required',
+            'run_id', p_run_id::text
+        );
+    END IF;
+
     -- Verify trigger_run_id matches (rejects mismatched execution identity)
-    IF (SELECT trigger_run_id FROM public.conversation_runs WHERE id = p_run_id) != p_trigger_run_id THEN
+    IF (SELECT trigger_run_id FROM public.conversation_runs WHERE id = p_run_id) IS DISTINCT FROM p_trigger_run_id THEN
         RETURN jsonb_build_object(
             'success', false,
             'error', 'Trigger run ID mismatch',
@@ -232,12 +251,12 @@ BEGIN
         );
     END IF;
 
-    -- Idempotency: duplicate settlement request
+    -- Idempotency: duplicate settlement for this run + key returns cached result
     IF p_idempotency_key IS NOT NULL THEN
         IF EXISTS (
             SELECT 1 FROM public.credit_transactions
             WHERE user_id = v_user_id
-              AND idempotency_key = p_idempotency_key
+              AND description = 'Settlement of execution ' || p_run_id::text
               AND transaction_type = 'SETTLEMENT'
         ) THEN
             SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
@@ -266,7 +285,16 @@ BEGIN
         );
     END IF;
 
-    -- Atomic settlement: debit balance, reduce reserved, settle reservation, complete run
+    -- Atomic settlement: set result_ref (required for completed), debit balance,
+    -- reduce reserved, settle reservation, complete run — all in one transaction
+    UPDATE public.conversation_runs
+    SET status = 'completed',
+        completed_at = NOW(),
+        updated_at = NOW(),
+        result_ref = p_run_id::text,
+        last_event_sequence = COALESCE((SELECT MAX(event_sequence) FROM public.conversation_run_events WHERE run_id = p_run_id), 0) + 1
+    WHERE id = p_run_id;
+
     UPDATE public.supporter_credits
     SET credit_balance = credit_balance - v_amount,
         reserved_credits = reserved_credits - v_amount,
@@ -276,10 +304,6 @@ BEGIN
     UPDATE public.credit_reservations
     SET status = 'settled', settled_at = NOW()
     WHERE id = v_reservation_id;
-
-    UPDATE public.conversation_runs
-    SET status = 'completed', completed_at = NOW(), updated_at = NOW()
-    WHERE id = p_run_id;
 
     -- Log settlement transaction
     INSERT INTO public.credit_transactions (
@@ -292,7 +316,7 @@ BEGIN
         p_idempotency_key
     );
 
-    -- Log completion event
+    -- Log completion event with consistent event cursor
     INSERT INTO public.conversation_run_events (
         run_id, event_sequence, event_kind, engine, payload, created_at
     )

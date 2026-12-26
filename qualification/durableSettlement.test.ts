@@ -52,8 +52,8 @@ async function setupUser(client: import('pg').PoolClient, userId: string, balanc
   await client.query('DELETE FROM public.credit_transactions WHERE user_id = $1', [userId]);
 }
 
-async function setupConversation(client: import('pg').PoolClient): Promise<string> {
-  const res = await client.query('INSERT INTO public.conversations (id) VALUES (gen_random_uuid()) RETURNING id');
+async function setupConversation(client: import('pg').PoolClient, ownerId: string = 'test-user-b3'): Promise<string> {
+  const res = await client.query('INSERT INTO public.conversations (id, user_id) VALUES (gen_random_uuid(), $1) RETURNING id', [ownerId]);
   return res.rows[0].id;
 }
 
@@ -178,14 +178,10 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
     const userId2 = 'test-user-b3-tenant-2';
     await withClient(async (client) => {
       await setupUser(client, userId2, 200);
-      const conv2 = await setupConversation(client);
+      const conv2 = await setupConversation(client, userId2);
       const admit2 = await callRpc(client, 'admit_execution', [userId2, conv2, crypto.randomUUID(), 'conversation', 20, crypto.randomUUID(), 'Tenant 2', '{}']);
       expect(admit2.success).toBe(true);
 
-      // Now try to settle user1's run using user2's reservation... actually, settle_execution
-      // locks by run_id and checks reservation belongs to same user. Let's test that settle
-      // on user1's run with user2's trigger_run_id is rejected (already covered by mismatch test).
-      // The cross-tenant check: reservation_id on run belongs to user1, settle_credits checks user_id match.
       const admit1 = await admitRun(client, userId, conversationId, 20);
       const runId1 = admit1.run_id;
       await callRpc(client, 'acknowledge_dispatch', [runId1, 'tr_run_cross_tenant']);
@@ -436,6 +432,96 @@ describe('WEK-01B.3 — Verified completion, atomic settlement, recoverable disp
 
       // Cleanup
       await client.query("UPDATE public.conversation_runs SET status = 'cancelled' WHERE id = $1 AND status != 'completed'", [runId1]);
+    });
+  });
+
+  // ── Settlement identity: null trigger, conflicting trigger, per-run idempotency ──
+  test('null trigger_run_id is rejected', async () => {
+    await withClient(async (client) => {
+      const admit = await admitRun(client, userId, conversationId, 20);
+      const runId = admit.run_id;
+      await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_null']);
+
+      const settle = await callRpc(client, 'settle_execution', [runId, null, 'key-null-trigger', '{}']);
+      expect(settle.success).toBe(false);
+      expect(settle.error).toBe('Trigger run ID required');
+
+      // Balance untouched
+      const { balance, reserved } = await getBalance(client, userId);
+      expect(balance).toBe(100);
+      expect(reserved).toBe(20);
+
+      // Cleanup
+      await client.query("UPDATE public.conversation_runs SET status = 'cancelled', error_code = 'test' WHERE id = $1", [runId]);
+      await callRpc(client, 'release_credits', [userId, 20, admit.reservation_id]);
+    });
+  });
+
+  test('conflicting trigger_run_id on settlement is rejected', async () => {
+    await withClient(async (client) => {
+      const admit = await admitRun(client, userId, conversationId, 20);
+      const runId = admit.run_id;
+      await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_conflict_1']);
+
+      // Settle with different trigger — rejected
+      const settle = await callRpc(client, 'settle_execution', [runId, 'tr_run_conflict_2', 'key-conflict', '{}']);
+      expect(settle.success).toBe(false);
+      expect(settle.error).toBe('Trigger run ID mismatch');
+
+      // Balance untouched
+      const { balance, reserved } = await getBalance(client, userId);
+      expect(balance).toBe(100);
+      expect(reserved).toBe(20);
+
+      // Cleanup
+      await client.query("UPDATE public.conversation_runs SET status = 'cancelled', error_code = 'test' WHERE id = $1", [runId]);
+      await callRpc(client, 'release_credits', [userId, 20, admit.reservation_id]);
+    });
+  });
+
+  test('same settlement key on different run is not duplicate — per-run identity', async () => {
+    await withClient(async (client) => {
+      const admit1 = await admitRun(client, userId, conversationId, 20);
+      const runId1 = admit1.run_id;
+      await callRpc(client, 'acknowledge_dispatch', [runId1, 'tr_run_per_run_1']);
+
+      const admit2 = await admitRun(client, userId, conversationId, 20);
+      const runId2 = admit2.run_id;
+      await callRpc(client, 'acknowledge_dispatch', [runId2, 'tr_run_per_run_2']);
+
+      // Settle run1
+      const s1 = await callRpc(client, 'settle_execution', [runId1, 'tr_run_per_run_1', 'key-per-run', '{}']);
+      expect(s1.success).toBe(true);
+      expect(s1.duplicate).toBe(false);
+
+      // Same key on run2 should NOT be duplicate (different run)
+      const s2 = await callRpc(client, 'settle_execution', [runId2, 'tr_run_per_run_2', 'key-per-run', '{}']);
+      expect(s2.success).toBe(true);
+      expect(s2.duplicate).toBe(false);
+
+      // Both debited
+      const { balance } = await getBalance(client, userId);
+      expect(balance).toBe(60); // 100 - 20 - 20
+    });
+  });
+
+  test('release_credits with wrong amount is rejected', async () => {
+    await withClient(async (client) => {
+      const admit = await admitRun(client, userId, conversationId, 10);
+      const reservationId = admit.reservation_id;
+
+      // Try to release 15 against a 10-credit hold — rejected
+      const release = await callRpc(client, 'release_credits', [userId, 15, reservationId]);
+      expect(release.success).toBe(false);
+      expect(release.error).toBe('Amount mismatch');
+
+      // Reservation still active, reserved still 10
+      const { balance, reserved } = await getBalance(client, userId);
+      expect(balance).toBe(100);
+      expect(reserved).toBe(10);
+
+      // Cleanup with correct amount
+      await callRpc(client, 'release_admission', [admit.run_id, 'Test cleanup']);
     });
   });
 });

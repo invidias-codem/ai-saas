@@ -16,14 +16,32 @@ ALTER TABLE public.supporter_credits
 ADD COLUMN IF NOT EXISTS reserved_credits INTEGER DEFAULT 0;
 
 -- 2. CHECK constraint: balance can never go negative
-ALTER TABLE public.supporter_credits
-ADD CONSTRAINT supporter_credits_balance_nonnegative
-CHECK (credit_balance >= 0);
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'supporter_credits_balance_nonnegative'
+      AND conrelid = 'public.supporter_credits'::regclass
+  ) THEN
+    ALTER TABLE public.supporter_credits
+    ADD CONSTRAINT supporter_credits_balance_nonnegative
+    CHECK (credit_balance >= 0);
+  END IF;
+END $$;
 
 -- 3. CHECK constraint: reserved can never exceed balance (spendable = balance - reserved >= 0)
-ALTER TABLE public.supporter_credits
-ADD CONSTRAINT supporter_credits_reserve_not_exceed_balance
-CHECK (credit_balance - reserved_credits >= 0);
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'supporter_credits_reserve_not_exceed_balance'
+      AND conrelid = 'public.supporter_credits'::regclass
+  ) THEN
+    ALTER TABLE public.supporter_credits
+    ADD CONSTRAINT supporter_credits_reserve_not_exceed_balance
+    CHECK (credit_balance - reserved_credits >= 0);
+  END IF;
+END $$;
 
 -- 4. Credit reservations table — tracks active, settled, released reservations
 CREATE TABLE IF NOT EXISTS public.credit_reservations (
@@ -351,10 +369,11 @@ CREATE OR REPLACE FUNCTION release_credits(
 RETURNS JSONB AS $$
 DECLARE
     v_reservation_status TEXT;
+    v_reservation_amount INTEGER;
     v_current_balance INTEGER;
     v_reserved INTEGER;
 BEGIN
-    -- Authorization: service_role only
+    -- Authorization: service_role ***
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
         RETURN jsonb_build_object(
             'success', false,
@@ -363,8 +382,8 @@ BEGIN
         );
     END IF;
 
-    -- Lock reservation row
-    SELECT status INTO v_reservation_status
+    -- Lock reservation row and derive amount from it (reject caller-supplied mismatch)
+    SELECT status, amount INTO v_reservation_status, v_reservation_amount
     FROM public.credit_reservations
     WHERE id = p_reservation_id AND user_id = p_user_id
     FOR UPDATE;
@@ -385,9 +404,18 @@ BEGIN
         );
     END IF;
 
-    -- Release: reduce reserved_credits, mark reservation released
+    -- Reject amount mismatch: caller must specify the reservation's actual amount
+    IF p_amount IS DISTINCT FROM v_reservation_amount THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Amount mismatch',
+            'remaining_spendable', 0
+        );
+    END IF;
+
+    -- Release: reduce reserved_credits by the locked reservation amount, mark reservation released
     UPDATE public.supporter_credits
-    SET reserved_credits = reserved_credits - p_amount,
+    SET reserved_credits = reserved_credits - v_reservation_amount,
         updated_at = NOW()
     WHERE user_id = p_user_id;
 
