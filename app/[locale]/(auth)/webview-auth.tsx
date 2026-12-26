@@ -95,6 +95,8 @@ export default function WebviewAwareAuth({
 
   return (
     <SignIn
+      fallbackRedirectUrl={'/' + locale + '/weaver/genesis'}
+      signUpFallbackRedirectUrl={'/' + locale + '/weaver/genesis'}
       path={path || `/${locale}/sign-in`}
       appearance={{
         ...appearance,

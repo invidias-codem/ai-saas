@@ -1,5 +1,6 @@
 "use client";
 
+import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
 import { useState } from "react";
 import { Check, X } from "lucide-react";
 import { ApprovalEnvelope, MediaEnvelope } from "@/lib/media/envelope";
@@ -7,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 interface MediaApprovalCardProps {
+  weaver?: boolean;
   approvalRequest: ApprovalEnvelope;
   /** Fired with the resolved media (approve) or [] (deny) so the parent can update the message. */
   onResolved: (media: MediaEnvelope[]) => void;
@@ -30,8 +32,9 @@ const TOOL_LABEL: Record<string, string> = {
  * `_media` envelope for inline rendering); Deny drops the request with zero
  * credit deduction.
  */
-export function MediaApprovalCard({ approvalRequest, onResolved }: MediaApprovalCardProps) {
+export function MediaApprovalCard({ weaver, approvalRequest, onResolved }: MediaApprovalCardProps) {
   const [state, setState] = useState<"pending" | "resolving" | "approved" | "denied">("pending");
+  const [failed, setFailed] = useState(false);
   const accent = ACCENTS[approvalRequest.toolName] ?? "text-muted-foreground border-border";
   const label = TOOL_LABEL[approvalRequest.toolName] ?? approvalRequest.toolName;
   const prompt = typeof approvalRequest.params?.prompt === "string" ? approvalRequest.params.prompt : null;
@@ -39,13 +42,14 @@ export function MediaApprovalCard({ approvalRequest, onResolved }: MediaApproval
   const resolve = async (approved: boolean) => {
     setState("resolving");
     try {
-      const res = await fetch("/api/approval/resume", {
+      const res = await fetch(weaver ? conversationEndpoint : "/api/approval/resume", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(weaver ? operationHeaders("approval") : {}) },
         body: JSON.stringify({ approvalId: approvalRequest.approvalId, approved }),
       });
       const data = await res.json().catch(() => ({}));
 
+      if (!res.ok || !data.success || data.result?.success === false) throw new Error("Decision unavailable");
       if (approved) {
         const media = data.media ? [data.media as MediaEnvelope] : [];
         setState("approved");
@@ -55,6 +59,7 @@ export function MediaApprovalCard({ approvalRequest, onResolved }: MediaApproval
         onResolved([]);
       }
     } catch {
+      setFailed(true);
       setState("pending");
     }
   };
@@ -75,7 +80,8 @@ export function MediaApprovalCard({ approvalRequest, onResolved }: MediaApproval
         </div>
       </div>
 
-      {state !== "denied" && (
+      {failed && <p role="alert">Could not verify this action. Check your access and request status.</p>}
+      {!failed && state !== "denied" && (
         <div className="mt-3 flex gap-2">
           <Button
             size="sm"

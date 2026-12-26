@@ -50,6 +50,35 @@ class CliContracts(unittest.TestCase):
                 module.build('macos-arm64')
 
 
+class PreflightCredentialContracts(unittest.TestCase):
+    def test_legacy_secret_flag_is_rejected_without_echo(self):
+        from lattice_cli import health
+        output = io.StringIO()
+        with patch.object(health, 'load_config', side_effect=AssertionError('must reject before operations')):
+            with contextlib.redirect_stderr(output):
+                result = health.cmd_check(type('Args', (), {'secret': 'synthetic-legacy-marker'})())
+        self.assertEqual(result, 2)
+        self.assertNotIn('synthetic-legacy-marker', output.getvalue())
+
+    def test_stdin_credential_is_used_only_as_header(self):
+        from lattice_cli import health
+        args = type('Args', (), {'secret': None, 'secret_stdin': True, 'instance': 'default', 'port': 3000})()
+        response = dict(db_configured=True, auth_configured=True, ai_configured=True, db_reachable=True)
+        with patch.object(sys, 'stdin', io.StringIO('synthetic-stdin-marker\n')), \
+             patch.object(health, 'load_config', return_value={}), \
+             patch.object(health, 'deployment_state', return_value={}), \
+             patch.object(health, 'save_deployment_state'), \
+             patch.object(health.docker_ops, 'check_docker', return_value=True), \
+             patch.object(health.docker_ops, 'compose_ps', return_value=[{'State': 'running'}]), \
+             patch.object(health.lic, 'get_active_license', return_value=None), \
+             patch.object(health, '_http_get', return_value=response) as request, \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(health.cmd_check(args), 0)
+        request.assert_called_once_with('http://localhost:3000/api/preflight',
+                                        headers={'Authorization': 'Bearer synthetic-stdin-marker'})
+        self.assertNotIn('synthetic-stdin-marker', output.getvalue())
+
+
 @unittest.skipIf(sys.platform == 'win32', 'POSIX installer; PowerShell parser is checked separately')
 class InstallerContracts(unittest.TestCase):
     def run_installer(self, failure):

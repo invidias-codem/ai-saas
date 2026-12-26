@@ -17,9 +17,13 @@ coverage
 # Local env and secrets
 .env
 .env.*
+**/.env
+**/.env.*
 !.env.example
 *.pem
 *.key
+**/*.pem
+**/*.key
 
 # Large or non-runtime workspaces excluded from appliance image context
 anycrawl
