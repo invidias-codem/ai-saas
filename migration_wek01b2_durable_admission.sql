@@ -303,6 +303,7 @@ DECLARE
     v_user_id TEXT;
     v_current_balance INTEGER;
     v_reserved INTEGER;
+    v_reservation_owner TEXT;
 BEGIN
     -- Authorization: service_role only
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -351,12 +352,32 @@ BEGIN
         );
     END IF;
 
-    -- Get reservation amount before releasing
-    SELECT amount INTO v_amount
+    -- Lock reservation row and verify it belongs to this run's owner and is active
+    SELECT amount, user_id INTO v_amount, v_reservation_owner
     FROM public.credit_reservations
-    WHERE id = v_reservation_id AND status = 'active';
+    WHERE id = v_reservation_id AND status = 'active'
+    FOR UPDATE;
 
-    -- Release credits inline (do not call release_credits to avoid execution-bound guard)
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'No active reservation found',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
+    END IF;
+
+    -- Enforce owner relationship: reservation must belong to same user as the run
+    IF v_reservation_owner IS DISTINCT FROM v_user_id THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Reservation owner mismatch',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
+    END IF;
+
+    -- Release credits inline (locked amount, owner-verified)
     UPDATE public.supporter_credits
     SET reserved_credits = reserved_credits - v_amount,
         updated_at = now()
