@@ -119,10 +119,21 @@ Worker                          DB                          Reservation
 |------|---------|-------------|----------|
 | `migration_reservation_credits.sql` | B.1: `reserved_credits` column, `credit_reservations` table, `reserve_credits`/`settle_credits`/`release_credits`/`spend_credits` RPCs | Partially | DROP functions, DROP table, DROP column (data loss on reservations) |
 | `migration_wek01b2_durable_admission.sql` | B.2: `reservation_id` column on `conversation_runs`, `admit_execution`/`acknowledge_dispatch`/`release_admission` RPCs | Partially | DROP functions, DROP column |
-| `migration_wek01b3_settlement_and_lease.sql` | B.3: `leased_until` + `dispatch_attempts` columns, `claim_dispatch`/`reconcile_abandoned_dispatches`/`settle_execution` RPCs | Partially | DROP functions, DROP columns |
+| `supabase/migrations/20261109000001_conversation_deletion_guard.sql` | WEK-01B.3A-R6: BEFORE DELETE trigger blocking conversation deletion while active credit holds exist | Partially | DROP trigger, DROP function (before dropping reservation/run dependencies) |
 
 ### Rollback strategy
-All migrations use `ADD COLUMN IF NOT EXISTS`, `CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE FUNCTION`, and idempotent enum guards. Rollback = DROP the added RPCs and columns in reverse order. No data-migration dependencies between migrations. Existing `conversation_runs` data is preserved (columns are additive).
+All migrations use `ADD COLUMN IF NOT EXISTS`, `CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE FUNCTION`, and idempotent enum guards. Rollback order (reverse of application):
+
+1. Drop `block_conversation_delete_with_active_hold()` trigger and function **before** dropping `credit_reservations` or `conversation_runs` (trigger references both).
+2. Drop B.3 RPCs (`claim_dispatch`, `reconcile_abandoned_dispatches`, `settle_execution`) and columns (`leased_until`, `dispatch_attempts`).
+3. Drop B.2 RPCs (`admit_execution`, `acknowledge_dispatch`, `release_admission`) and `reservation_id` column.
+4. Drop B.1 RPCs (`spend_credits` restoration, `reserve_credits`, `settle_credits`, `release_credits`), `credit_reservations` table, `reserved_credits` column, and `idempotency_key` column on `credit_transactions`.
+
+**spend_credits restoration:** Before dropping `reserved_credits`, restore the previous `spend_credits` implementation from `migration_refactor_credits.sql` and its grants, then verify an ordinary spend succeeds. This prevents `42703` (missing column) errors on dependent callers.
+
+**Deletion guard reversal:** Drop the trigger, then the function, before removing `credit_reservations` or `conversation_runs`. Dropping dependencies first leaves the trigger referencing missing relations (`42P01`).
+
+Existing `conversation_runs` data is preserved (columns are additive). Reconcile all active holds before rollback — orphaned reservations must be released or settled first.
 
 **Production gate:** No production migrations are applied or authorized. All migrations are isolated to the test database (`weaver_test` at `/tmp/pgtest`) for qualification only.
 
