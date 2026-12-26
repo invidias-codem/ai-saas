@@ -94,8 +94,54 @@ export async function claimDispatch(
     };
 }
 
+export interface RenewDispatchLeaseResult {
+    success: boolean;
+    runId: string | null;
+    leasedUntil: string | null;
+    error?: string;
+}
+
 /**
- * Clear expired dispatch leases on queued runs, making them reclaimable.
+ * Extend the dispatch lease on a running run (worker heartbeat).
+ * Only 'running' runs with an active lease can be renewed.
+ * Prevents lease expiry from permitting overlapping provider execution.
+ */
+export async function renewDispatchLease(
+    runId: string,
+    leaseTtlSeconds: number = 300
+): Promise<RenewDispatchLeaseResult> {
+    if (!supabaseAdmin) {
+        return {
+            success: false,
+            runId: null,
+            leasedUntil: null,
+            error: 'Supabase not configured',
+        };
+    }
+
+    const { data, error } = await supabaseAdmin.rpc('renew_dispatch_lease', {
+        p_run_id: runId,
+        p_lease_ttl_seconds: leaseTtlSeconds,
+    });
+
+    if (error) {
+        return {
+            success: false,
+            runId: null,
+            leasedUntil: null,
+            error: error.message,
+        };
+    }
+
+    const result = data as any;
+    return {
+        success: result.success,
+        runId: result.run_id ?? null,
+        leasedUntil: result.leased_until ?? null,
+        error: result.success ? undefined : result.error,
+    };
+}
+/**
  * Does NOT release reservations — those remain held until explicit release
  * or settlement. Safe to run on a recovery interval.
  */
