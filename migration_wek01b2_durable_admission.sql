@@ -245,8 +245,8 @@ BEGIN
         );
     END IF;
 
-    -- Require nonempty trigger_run_id before state change
-    IF p_trigger_run_id IS NULL OR length(trim(p_trigger_run_id)) = 0 THEN
+    -- Require nonempty, non-whitespace trigger_run_id before state change
+    IF p_trigger_run_id IS NULL OR p_trigger_run_id ~ '^\s*$' THEN
         RETURN jsonb_build_object(
             'success', false,
             'error', 'Trigger run ID required',
