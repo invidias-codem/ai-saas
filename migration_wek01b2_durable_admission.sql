@@ -6,6 +6,9 @@
 ALTER TABLE public.conversation_runs
 ADD COLUMN IF NOT EXISTS reservation_id uuid;
 
+-- R3: workspace_id already exists on conversation_runs (uuid, references workspaces.id)
+--     admit_execution now accepts p_workspace_id to populate it.
+
 -- D07: foreign key + uniqueness on reservation_id (one reservation per run)
 ALTER TABLE public.conversation_runs
 DROP CONSTRAINT IF EXISTS conversation_runs_reservation_id_key;
@@ -28,7 +31,8 @@ CREATE OR REPLACE FUNCTION public.admit_execution(
     p_amount INTEGER,
     p_idempotency_key TEXT,
     p_description TEXT DEFAULT 'Execution admission',
-    p_metadata JSONB DEFAULT '{}'::jsonb
+    p_metadata JSONB DEFAULT '{}'::jsonb,
+    p_workspace_id UUID DEFAULT NULL
 )
 RETURNS JSONB AS $$
 DECLARE
@@ -114,11 +118,11 @@ BEGIN
 
     -- Insert run record (queued) + advance event cursor
     INSERT INTO public.conversation_runs (
-        user_id, conversation_id, request_key, status, phase, engine, created_at, updated_at,
+        user_id, conversation_id, request_key, status, phase, engine, workspace_id, created_at, updated_at,
         last_event_sequence
     )
     VALUES (
-        p_user_id, p_conversation_id, p_request_key, 'queued', 'queued', p_engine, now(), now(), 1
+        p_user_id, p_conversation_id, p_request_key, 'queued', 'queued', p_engine, p_workspace_id, now(), now(), 1
     )
     RETURNING id INTO v_run_id;
 
@@ -420,12 +424,138 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
+-- R3: fail_execution_and_release — atomic failure + credit release
+--    Marks the run failed AND releases the reservation credits in one
+--    transaction. Used when a worker fails after acknowledgement (status = 'running')
+--    so credits are never stranded. release_admission alone cannot release
+--    credits for already-terminal runs (it returns success without releasing).
+CREATE OR REPLACE FUNCTION public.fail_execution_and_release(
+    p_run_id UUID,
+    p_reason TEXT DEFAULT 'Execution failed'
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_reservation_id UUID;
+    v_amount INTEGER;
+    v_status TEXT;
+    v_user_id TEXT;
+    v_current_balance INTEGER;
+    v_reserved INTEGER;
+    v_reservation_owner TEXT;
+BEGIN
+    -- Authorization: service_role ***
+    IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Unauthorized',
+            'run_id', NULL::text,
+            'remaining_spendable', 0
+        );
+    END IF;
+
+    -- Lock run row
+    SELECT reservation_id, status, user_id INTO v_reservation_id, v_status, v_user_id
+    FROM public.conversation_runs
+    WHERE id = p_run_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Run not found',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
+    END IF;
+
+    -- Idempotency: already terminal
+    IF v_status IN ('cancelled', 'failed', 'completed') THEN
+        SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
+        FROM public.supporter_credits
+        WHERE user_id = v_user_id;
+        RETURN jsonb_build_object(
+            'success', true,
+            'run_id', p_run_id::text,
+            'remaining_spendable', COALESCE(v_current_balance, 0) - COALESCE(v_reserved, 0)
+        );
+    END IF;
+
+    -- Lock reservation row and verify it belongs to this run's owner and is active
+    SELECT amount, user_id INTO v_amount, v_reservation_owner
+    FROM public.credit_reservations
+    WHERE id = v_reservation_id AND status = 'active'
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'No active reservation found',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
+    END IF;
+
+    -- Enforce owner relationship: reservation must belong to same user as the run
+    IF v_reservation_owner IS DISTINCT FROM v_user_id THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Reservation owner mismatch',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
+    END IF;
+
+    -- Release credits inline (locked amount, owner-verified)
+    UPDATE public.supporter_credits
+    SET reserved_credits = reserved_credits - v_amount,
+        updated_at = now()
+    WHERE user_id = v_user_id;
+
+    UPDATE public.credit_reservations
+    SET status = 'released', released_at = now()
+    WHERE id = v_reservation_id;
+
+    -- Mark run failed (only after successful release)
+    UPDATE public.conversation_runs
+    SET status = 'failed',
+        error_code = p_reason,
+        updated_at = now(),
+        last_event_sequence = COALESCE((SELECT MAX(event_sequence) FROM public.conversation_run_events WHERE run_id = p_run_id), 0) + 1
+    WHERE id = p_run_id;
+
+    -- Log failure event
+    INSERT INTO public.conversation_run_events (
+        run_id, event_sequence, event_kind, engine, payload, created_at
+    )
+    SELECT p_run_id,
+           COALESCE((SELECT MAX(event_sequence) FROM public.conversation_run_events WHERE run_id = p_run_id), 0) + 1,
+           'failed',
+           cr.engine,
+           jsonb_build_object('reason', p_reason, 'reservation_id', v_reservation_id),
+           now()
+    FROM public.conversation_runs cr
+    WHERE cr.id = p_run_id;
+
+    SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
+    FROM public.supporter_credits
+    WHERE user_id = v_user_id;
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'run_id', p_run_id::text,
+        'remaining_spendable', COALESCE(v_current_balance, 0) - COALESCE(v_reserved, 0)
+    );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
 -- 5. Restrict all admission RPCs to service_role only
-REVOKE ALL ON FUNCTION public.admit_execution(text, uuid, uuid, text, integer, text, text, jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.admit_execution(text, uuid, uuid, text, integer, text, text, jsonb) TO service_role;
+REVOKE ALL ON FUNCTION public.admit_execution(text, uuid, uuid, text, integer, text, text, jsonb, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.admit_execution(text, uuid, uuid, text, integer, text, text, jsonb, uuid) TO service_role;
 
 REVOKE ALL ON FUNCTION public.acknowledge_dispatch(uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.acknowledge_dispatch(uuid, text) TO service_role;
 
 REVOKE ALL ON FUNCTION public.release_admission(uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.release_admission(uuid, text) TO service_role;
+
+GRANT EXECUTE ON FUNCTION public.fail_execution_and_release(uuid, text) TO service_role;

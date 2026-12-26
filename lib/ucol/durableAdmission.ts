@@ -233,7 +233,8 @@ export async function admitExecution(
     amount: number,
     idempotencyKey: string | null,
     description: string = 'Execution admission',
-    metadata: Record<string, unknown> = {}
+    metadata: Record<string, unknown> = {},
+    workspaceId: string | null = null
 ): Promise<AdmitResult> {
     if (!supabaseAdmin) {
         return {
@@ -265,6 +266,7 @@ export async function admitExecution(
         p_idempotency_key: idempotencyKey,
         p_description: description,
         p_metadata: metadata,
+        p_workspace_id: workspaceId,
     });
 
     if (error) {
@@ -350,6 +352,55 @@ export async function releaseAdmission(
     }
 
     const { data, error } = await supabaseAdmin.rpc('release_admission', {
+        p_run_id: runId,
+        p_reason: reason,
+    });
+
+    if (error) {
+        return {
+            success: false,
+            runId: null,
+            remainingSpendable: 0,
+            error: error.message,
+        };
+    }
+
+    const result = data as any;
+    return {
+        success: result.success,
+        runId: result.run_id ?? null,
+        remainingSpendable: result.remaining_spendable ?? 0,
+        error: result.success ? undefined : result.error,
+    };
+}
+
+export interface FailExecutionResult {
+    success: boolean;
+    runId: string | null;
+    remainingSpendable: number;
+    error?: string;
+}
+
+/**
+ * Atomically mark a run failed AND release its reservation credits.
+ * Used when a worker fails after acknowledgement (status = 'running'),
+ * since release_admission() returns success without releasing credits
+ * for already-terminal runs.
+ */
+export async function failExecutionAndRelease(
+    runId: string,
+    reason: string = 'Execution failed'
+): Promise<FailExecutionResult> {
+    if (!supabaseAdmin) {
+        return {
+            success: false,
+            runId: null,
+            remainingSpendable: 0,
+            error: 'Supabase not configured',
+        };
+    }
+
+    const { data, error } = await supabaseAdmin.rpc('fail_execution_and_release', {
         p_run_id: runId,
         p_reason: reason,
     });

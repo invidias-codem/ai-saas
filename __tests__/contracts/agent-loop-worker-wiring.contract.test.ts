@@ -23,6 +23,7 @@ jest.mock('@/lib/ucol/durableAdmission', () => ({
   claimDispatch: jest.fn().mockResolvedValue({ success: true, dispatchAuthorized: true, runId: 'run-9', leasedUntil: null, dispatchAttempts: 1 }),
   acknowledgeDispatch: jest.fn().mockResolvedValue({ success: true, duplicate: false, runId: 'run-9', remainingSpendable: 0 }),
   settleExecution: jest.fn().mockResolvedValue({ success: true, duplicate: false, runId: 'run-9', remainingSpendable: 0 }),
+  failExecutionAndRelease: jest.fn().mockResolvedValue({ success: true, runId: 'run-9', remainingSpendable: 0 }),
   releaseAdmission: jest.fn().mockResolvedValue({ success: true, runId: 'run-9', remainingSpendable: 0 }),
   renewDispatchLease: jest.fn().mockResolvedValue({ success: true, runId: 'run-9', leasedUntil: null }),
 }));
@@ -86,17 +87,20 @@ import { buildAgenticRuntime } from '@/src/trigger/_registry';
 
 describe('worker agent-loop wiring (#440)', () => {
   it('builds the authorized runtime with correlation ids and passes its instruction to the loop', async () => {
-    await (agentLoopTask as any).run({
-      userId: 'u1',
-      workspaceId: 'ws1',
-      conversationId: 'conv-9',
-      requestId: 'req-9',
-      runId: 'run-9',
-      triggerRunId: 'tr-9',
-      userQuery: 'do it',
-      modelName: 'gemini-2.5-flash',
-      mode: 'agentic',
-    });
+    await (agentLoopTask as any).run(
+      {
+        userId: 'u1',
+        workspaceId: 'ws1',
+        conversationId: 'conv-9',
+        requestId: 'req-9',
+        runId: 'run-9',
+        triggerRunId: 'tr-9',
+        userQuery: 'do it',
+        modelName: 'gemini-2.5-flash',
+        mode: 'agentic',
+      },
+      { ctx: { run: { id: 'tr-9' } } }
+    );
 
     expect(buildAgenticRuntime).toHaveBeenCalledWith({
       userId: 'u1',
@@ -114,17 +118,20 @@ describe('worker agent-loop wiring (#440)', () => {
   });
 
   it('returns the loop result status to the caller', async () => {
-    const result = await (agentLoopTask as any).run({
-      userId: 'u1',
-      workspaceId: 'ws1',
-      conversationId: 'conv-9',
-      requestId: 'req-9',
-      runId: 'run-9',
-      triggerRunId: 'tr-9',
-      userQuery: 'q',
-      modelName: 'm',
-      mode: 'agentic',
-    });
+    const result = await (agentLoopTask as any).run(
+      {
+        userId: 'u1',
+        workspaceId: 'ws1',
+        conversationId: 'conv-9',
+        requestId: 'req-9',
+        runId: 'run-9',
+        triggerRunId: 'tr-9',
+        userQuery: 'q',
+        modelName: 'm',
+        mode: 'agentic',
+      },
+      { ctx: { run: { id: 'tr-9' } } }
+    );
     expect(result.status).toBe('success');
     expect(result.answer).toBe('ok');
   });
