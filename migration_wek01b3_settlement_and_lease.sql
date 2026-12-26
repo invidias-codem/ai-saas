@@ -190,6 +190,16 @@ BEGIN
 
     -- Idempotency: already completed — verify settlement actually occurred
     IF v_status = 'completed' THEN
+        -- Validate accepted worker before returning duplicate success
+        IF p_trigger_run_id IS NOT NULL THEN
+            IF (SELECT trigger_run_id FROM public.conversation_runs WHERE id = p_run_id) IS DISTINCT FROM p_trigger_run_id THEN
+                RETURN jsonb_build_object(
+                    'success', false,
+                    'error', 'Trigger run ID mismatch',
+                    'run_id', p_run_id::text
+                );
+            END IF;
+        END IF;
         -- Derive namespaced ledger key from execution identity
         IF p_idempotency_key IS NOT NULL THEN
             IF EXISTS (
@@ -311,13 +321,12 @@ BEGIN
         );
     END IF;
 
-    -- Atomic settlement: set result_ref (required for completed), debit balance,
+    -- Atomic settlement: preserve persisted result reference, debit balance,
     -- reduce reserved, settle reservation, complete run — all in one transaction
     UPDATE public.conversation_runs
     SET status = 'completed',
         completed_at = NOW(),
         updated_at = NOW(),
-        result_ref = p_run_id::text,
         last_event_sequence = COALESCE((SELECT MAX(event_sequence) FROM public.conversation_run_events WHERE run_id = p_run_id), 0) + 1
     WHERE id = p_run_id;
 
