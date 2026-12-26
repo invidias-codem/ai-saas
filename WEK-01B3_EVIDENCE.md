@@ -128,8 +128,9 @@ All migrations use `ADD COLUMN IF NOT EXISTS`, `CREATE TABLE IF NOT EXISTS`, `CR
 2. Restore `spend_credits` from `migration_refactor_credits.sql` and verify an ordinary spend succeeds (must happen before `idempotency_key` removal).
 3. Drop B.3 RPCs (`claim_dispatch`, `reconcile_abandoned_dispatches`, `settle_execution`) and columns (`leased_until`, `dispatch_attempts`).
 4. Drop B.2 RPCs (`admit_execution`, `acknowledge_dispatch`, `release_admission`) and `reservation_id` column.
-5. Drop `idempotency_key` column from `credit_transactions` (only after `spend_credits` restoration verified).
-6. Drop B.1 RPCs (`reserve_credits`, `settle_credits`, `release_credits`), `credit_reservations` table, `reserved_credits` column.
+5. Drop B.1 RPCs (`reserve_credits`, `settle_credits`, `release_credits`), `credit_reservations` table, `reserved_credits` column.
+
+**Preserve `idempotency_key` on `credit_transactions`:** Do NOT drop this column during rollback — `spend_credits` and `increment_credits` depend on it for duplicate-spend protection. The column is created idempotently (`ADD COLUMN IF NOT EXISTS`) and is harmless to leave behind.
 
 **spend_credits restoration:** Before dropping `reserved_credits`, restore the previous `spend_credits` implementation from `migration_refactor_credits.sql` and its grants, then verify an ordinary spend succeeds. This prevents `42703` (missing column) errors on dependent callers.
 
