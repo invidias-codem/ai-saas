@@ -486,3 +486,6 @@ GRANT EXECUTE ON FUNCTION public.reconcile_abandoned_dispatches() TO service_rol
 
 REVOKE ALL ON FUNCTION public.settle_execution(uuid, text, text, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.settle_execution(uuid, text, text, jsonb) TO service_role;
+
+REVOKE ALL ON FUNCTION public.renew_dispatch_lease(uuid, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.renew_dispatch_lease(uuid, integer) TO service_role;

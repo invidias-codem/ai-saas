@@ -12,7 +12,7 @@ import { z } from "zod";
  * The worker owns exclusive dispatch execution: it claims the dispatch lease,
  * acknowledges its Trigger.dev run id, runs the loop, persists the verified
  * result reference, then settles credits — all fail-closed. On any failure it
- * releases the admission so the hold is not stranded.
+ * marks the run failed and releases the admission so nothing is stranded.
  */
 
 export const agentLoopPayloadSchema = z.object({
@@ -38,20 +38,20 @@ export const agentLoopTask = task({
   run: async (payload: z.infer<typeof agentLoopPayloadSchema>, params: any) => {
     const { claimDispatch, acknowledgeDispatch, settleExecution, releaseAdmission, renewDispatchLease } =
       await import("@/lib/ucol/durableAdmission");
+    const { supabaseAdmin } = await import("@/lib/supabaseClient");
 
-    // Resolve Trigger.dev run id from execution context
-    const triggerRunId = params?.ctx?.trigger?.id ?? payload.triggerRunId;
+    // Resolve Trigger.dev run id from execution context (SDK 4.5.16 uses ctx.run.id)
+    const triggerRunId = params?.ctx?.run?.id ?? payload.triggerRunId;
     if (!triggerRunId) {
       throw new Error('No trigger run id available');
     }
 
     // C08: Verify tenant/workspace ownership — the run must belong to the
     // dispatched user and workspace. Fail-closed on mismatch.
-    const { supabaseAdmin } = await import("@/lib/supabaseClient");
     if (supabaseAdmin) {
       const { data: runRow, error: runError } = await supabaseAdmin
         .from("conversation_runs")
-        .select("id, user_id, conversation_id, trigger_run_id, result_ref, status")
+        .select("id, user_id, workspace_id, conversation_id, trigger_run_id, result_ref, status, reservation_id")
         .eq("id", payload.runId)
         .single();
 
@@ -61,22 +61,25 @@ export const agentLoopTask = task({
 
       // Verify result_ref not already set (C07: late worker cannot overwrite)
       if (runRow.result_ref) {
-        const { releaseAdmission: ra } = await import("@/lib/ucol/durableAdmission");
-        await ra(payload.runId, 'Result already settled');
+        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Result already settled');
         throw new Error('Result already settled');
       }
 
       // Verify user_id matches (C08: tenant isolation)
       if (runRow.user_id !== payload.userId) {
-        const { releaseAdmission: ra } = await import("@/lib/ucol/durableAdmission");
-        await ra(payload.runId, 'User mismatch');
+        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'User mismatch');
         throw new Error('User mismatch');
+      }
+
+      // Verify workspace_id matches (C08: tenant isolation)
+      if (runRow.workspace_id !== payload.workspaceId) {
+        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Workspace mismatch');
+        throw new Error('Workspace mismatch');
       }
 
       // Verify conversation ownership if conversation_id is set
       if (runRow.conversation_id && payload.conversationId && runRow.conversation_id !== payload.conversationId) {
-        const { releaseAdmission: ra } = await import("@/lib/ucol/durableAdmission");
-        await ra(payload.runId, 'Conversation mismatch');
+        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Conversation mismatch');
         throw new Error('Conversation mismatch');
       }
     }
@@ -90,14 +93,18 @@ export const agentLoopTask = task({
     // 2. Acknowledge the Trigger.dev worker run id on this admission
     const ack = await acknowledgeDispatch(payload.runId, triggerRunId);
     if (!ack.success) {
+      await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Dispatch acknowledgement failed');
       throw new Error(`Dispatch acknowledgement failed: ${ack.error ?? 'unknown'}`);
     }
 
     // C06: Lease renewal — heartbeat every 30s during generation (lease = 300s)
+    // If renewal fails, abort — lease expiry means worker is gone.
     let renewInterval: NodeJS.Timeout | null = null;
+    let leaseHealthy = true;
     const renewLease = async () => {
       const renewed = await renewDispatchLease(payload.runId, 300);
       if (!renewed.success) {
+        leaseHealthy = false;
         clearInterval(renewInterval!);
         renewInterval = null;
       }
@@ -106,10 +113,7 @@ export const agentLoopTask = task({
     renewLease(); // initial renewal
 
     try {
-      // Rebuild the authorized runtime (registry + manifest-derived system
-      // instruction) on the worker from stable module-level constants, never
-      // deserialize live tool objects from the payload. The instruction is
-      // derived from the SAME manifest that gates the catalog (#440).
+      // Rebuild the authorized runtime
       const { runReActLoop } = await import("@/lib/agents/core/reactLoop");
       const { buildAgenticRuntime } = await import("./_registry");
       const { getAgenticContext } = await import("./_context");
@@ -134,29 +138,34 @@ export const agentLoopTask = task({
         runtime.systemInstruction,
       );
 
-      // 3. Persist the verified result reference before settlement (fail-closed:
-      //    settlement rejects runs without a nonblank result_ref).
-      // Only completed (non-error) results may be charged.
+      // C06: If lease renewal failed during execution, abort
+      if (!leaseHealthy) {
+        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Lease renewal failed');
+        throw new Error('Lease renewal failed — worker may be stale');
+      }
+
+      // C04: Only completed (non-error) results may be charged.
       if (result.status !== 'success' || !result.answer || !result.answer.trim()) {
-        const { releaseAdmission } = await import("@/lib/ucol/durableAdmission");
-        await releaseAdmission(payload.runId, `No billable result: status=${result.status}`);
+        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, `No billable result: status=${result.status}`);
         throw new Error(`No billable result: status=${result.status}`);
       }
 
-      const { supabaseAdmin } = await import("@/lib/supabaseClient");
-      let persisted = false;
+      // 3b. Persist result_ref atomically, verify WE wrote it (C07)
+      let weWroteIt = false;
       if (supabaseAdmin) {
-        const update = await supabaseAdmin
+        const { data: updatedRow, error: updateError } = await supabaseAdmin
           .from("conversation_runs")
           .update({ result_ref: `trigger:${triggerRunId}` })
           .eq("id", payload.runId)
-          .is("result_ref", null); // only write if not already settled (C07)
-        persisted = !update.error && (update.count ?? 0) > 0;
+          .is("result_ref", null) // only write if not already settled (C07)
+          .select("result_ref")
+          .single();
+
+        weWroteIt = !updateError && updatedRow?.result_ref === `trigger:${triggerRunId}`;
       }
-      if (!persisted) {
-        const { releaseAdmission } = await import("@/lib/ucol/durableAdmission");
-        await releaseAdmission(payload.runId, 'Result persistence failed');
-        throw new Error('Result persistence failed');
+      if (!weWroteIt) {
+        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Result persistence failed or stale worker');
+        throw new Error('Result persistence failed or stale worker');
       }
 
       // 4. Settle credits — debit the reservation, mark run completed
@@ -168,8 +177,7 @@ export const agentLoopTask = task({
       );
 
       if (!settle.success) {
-        // Settlement failed — release the admission so the hold is not stranded
-        await releaseAdmission(payload.runId, `Settlement failed: ${settle.error ?? 'unknown'}`);
+        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, `Settlement failed: ${settle.error ?? 'unknown'}`);
         throw new Error(`Settlement failed: ${settle.error ?? 'unknown'}`);
       }
 
@@ -190,3 +198,24 @@ export const agentLoopTask = task({
     }
   },
 });
+
+/**
+ * Mark a run as failed and release its admission (which releases credits).
+ * Used on all failure paths after acknowledgement (status = 'running'),
+ * since release_admission rejects 'running' runs (D02).
+ */
+async function markRunFailedAndRelease(
+  releaseAdmission: any,
+  supabaseAdmin: any,
+  runId: string,
+  userId: string,
+  reason: string
+): Promise<void> {
+  if (supabaseAdmin) {
+    await supabaseAdmin
+      .from("conversation_runs")
+      .update({ status: 'failed', error_code: reason })
+      .eq("id", runId);
+  }
+  await releaseAdmission(runId, reason);
+}
