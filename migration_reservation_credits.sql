@@ -43,6 +43,19 @@ BEGIN
   END IF;
 END $$;
 
+-- 3b. Add idempotency_key column to credit_transactions if missing
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'credit_transactions'
+          AND column_name = 'idempotency_key'
+    ) THEN
+        ALTER TABLE public.credit_transactions
+        ADD COLUMN idempotency_key TEXT;
+    END IF;
+END $$;
+
 -- 4. Credit reservations table — tracks active, settled, released reservations
 CREATE TABLE IF NOT EXISTS public.credit_reservations (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),

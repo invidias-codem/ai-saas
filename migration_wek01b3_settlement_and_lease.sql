@@ -33,7 +33,8 @@ BEGIN
         );
     END IF;
 
-    IF p_lease_ttl_seconds <= 0 THEN
+    -- Reject null or non-positive lease duration
+    IF p_lease_ttl_seconds IS NULL OR p_lease_ttl_seconds <= 0 THEN
         RETURN jsonb_build_object(
             'success', false,
             'error', 'Lease TTL must be positive',
@@ -190,15 +191,21 @@ BEGIN
 
     -- Idempotency: already completed — verify settlement actually occurred
     IF v_status = 'completed' THEN
+        -- Reject null/blank worker identity on replay (fail closed)
+        IF p_trigger_run_id IS NULL OR p_trigger_run_id ~ '^\s*$' THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Trigger run ID required',
+                'run_id', p_run_id::text
+            );
+        END IF;
         -- Validate accepted worker before returning duplicate success
-        IF p_trigger_run_id IS NOT NULL THEN
-            IF (SELECT trigger_run_id FROM public.conversation_runs WHERE id = p_run_id) IS DISTINCT FROM p_trigger_run_id THEN
-                RETURN jsonb_build_object(
-                    'success', false,
-                    'error', 'Trigger run ID mismatch',
-                    'run_id', p_run_id::text
-                );
-            END IF;
+        IF (SELECT trigger_run_id FROM public.conversation_runs WHERE id = p_run_id) IS DISTINCT FROM p_trigger_run_id THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Trigger run ID mismatch',
+                'run_id', p_run_id::text
+            );
         END IF;
         -- Derive namespaced ledger key from execution identity
         IF p_idempotency_key IS NOT NULL THEN
@@ -236,8 +243,8 @@ BEGIN
         );
     END IF;
 
-    -- Require nonempty trigger_run_id (rejects null/empty execution identity)
-    IF p_trigger_run_id IS NULL OR length(trim(p_trigger_run_id)) = 0 THEN
+    -- Require nonempty, non-whitespace trigger_run_id (rejects blank execution identity)
+    IF p_trigger_run_id IS NULL OR p_trigger_run_id ~ '^\s*$' THEN
         RETURN jsonb_build_object(
             'success', false,
             'error', 'Trigger run ID required',
