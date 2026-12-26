@@ -2,6 +2,23 @@
 -- Depends on credit_reservations (B.1) and conversation_runs.reservation_id (B.2).
 -- Must be applied after migration_reservation_credits.sql and migration_wek01b2_durable_admission.sql.
 
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'credit_reservations'
+    ) THEN
+        RAISE EXCEPTION 'credit_reservations table missing — apply migration_reservation_credits.sql first';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'conversation_runs'
+          AND column_name = 'reservation_id'
+    ) THEN
+        RAISE EXCEPTION 'conversation_runs.reservation_id missing — apply migration_wek01b2_durable_admission.sql first';
+    END IF;
+END $$;
+
 CREATE OR REPLACE FUNCTION public.block_conversation_delete_with_active_hold()
 RETURNS TRIGGER AS $$
 DECLARE
