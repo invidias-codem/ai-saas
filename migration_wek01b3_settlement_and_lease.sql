@@ -207,24 +207,22 @@ BEGIN
                 'run_id', p_run_id::text
             );
         END IF;
-        -- Derive namespaced ledger key from execution identity
-        IF p_idempotency_key IS NOT NULL THEN
-            IF EXISTS (
-                SELECT 1 FROM public.credit_transactions
-                WHERE user_id = v_user_id
-                  AND idempotency_key = 'settle:' || p_run_id::text
-                  AND transaction_type = 'SETTLEMENT'
-            ) THEN
-                SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
-                FROM public.supporter_credits
-                WHERE user_id = v_user_id;
-                RETURN jsonb_build_object(
-                    'success', true,
-                    'duplicate', true,
-                    'run_id', p_run_id::text,
-                    'remaining_spendable', COALESCE(v_current_balance, 0) - COALESCE(v_reserved, 0)
-                );
-            END IF;
+        -- Validate ledger regardless of caller key presence
+        IF EXISTS (
+            SELECT 1 FROM public.credit_transactions
+            WHERE user_id = v_user_id
+              AND idempotency_key = 'settle:' || p_run_id::text
+              AND transaction_type = 'SETTLEMENT'
+        ) THEN
+            SELECT credit_balance, reserved_credits INTO v_current_balance, v_reserved
+            FROM public.supporter_credits
+            WHERE user_id = v_user_id;
+            RETURN jsonb_build_object(
+                'success', true,
+                'duplicate', true,
+                'run_id', p_run_id::text,
+                'remaining_spendable', COALESCE(v_current_balance, 0) - COALESCE(v_reserved, 0)
+            );
         END IF;
         RETURN jsonb_build_object(
             'success', false,
@@ -263,7 +261,7 @@ BEGIN
 
     -- Require persisted completion evidence before any debit
     IF (SELECT result_ref FROM public.conversation_runs WHERE id = p_run_id) IS NULL
-       OR length(trim((SELECT result_ref FROM public.conversation_runs WHERE id = p_run_id))) = 0 THEN
+       OR (SELECT result_ref FROM public.conversation_runs WHERE id = p_run_id) ~ '^\s*$' THEN
         RETURN jsonb_build_object(
             'success', false,
             'error', 'No persisted completion result',
