@@ -52,8 +52,8 @@ async function setupUser(client: import('pg').PoolClient, userId: string, balanc
   await client.query('DELETE FROM public.credit_transactions WHERE user_id = $1', [userId]);
 }
 
-async function setupConversation(client: import('pg').PoolClient): Promise<string> {
-  const res = await client.query('INSERT INTO public.conversations (id) VALUES (gen_random_uuid()) RETURNING id');
+async function setupConversation(client: import('pg').PoolClient, ownerId: string = 'test-user-b2'): Promise<string> {
+  const res = await client.query('INSERT INTO public.conversations (id, user_id) VALUES (gen_random_uuid(), $1) RETURNING id', [ownerId]);
   return res.rows[0].id;
 }
 
@@ -447,7 +447,7 @@ describe('WEK-01B.2 — Durable admission and transactional dispatch outbox', ()
         userId, fakeConversationId, requestKey, 'conversation', 20, requestKey, 'Cross-tenant', '{}',
       ]);
       expect(admit.success).toBe(false);
-      expect(admit.error).toBe('Conversation not found');
+      expect(admit.error).toBe('Conversation not found or not owned by user');
       expect(admit.run_id).toBeNull();
     });
   });
@@ -479,6 +479,28 @@ describe('WEK-01B.2 — Durable admission and transactional dispatch outbox', ()
       // Cleanup both
       await callRpc(client, 'release_admission', [admit1.run_id, 'Test cleanup 1']);
       await callRpc(client, 'release_admission', [admit2.run_id, 'Test cleanup 2']);
+    });
+  });
+
+  // ── D06: Cross-tenant conversation admission ──
+  test('admission rejects conversation owned by another user', async () => {
+    const requestKey = crypto.randomUUID();
+    const otherUserId = 'test-user-b2-other';
+    const otherConv = await withClient(async (client) => {
+      const res = await client.query('INSERT INTO public.conversations (id, user_id) VALUES (gen_random_uuid(), $1) RETURNING id', [otherUserId]);
+      return res.rows[0].id;
+    });
+
+    await withClient(async (client) => {
+      const admit = await callRpc(client, 'admit_execution', [
+        userId, otherConv, requestKey, 'conversation', 20, requestKey, 'Cross-tenant', '{}',
+      ]);
+      expect(admit.success).toBe(false);
+      expect(admit.error).toBe('Conversation not found or not owned by user');
+      expect(admit.run_id).toBeNull();
+
+      // Cleanup the other conversation
+      await client.query('DELETE FROM public.conversations WHERE id = $1', [otherConv]);
     });
   });
 

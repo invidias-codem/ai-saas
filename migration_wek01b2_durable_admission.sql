@@ -59,15 +59,16 @@ BEGIN
         );
     END IF;
 
-    -- D06: verify conversation exists
+    -- D06: verify conversation exists AND user owns it
     SELECT COUNT(*) INTO v_conv_exists
     FROM public.conversations
-    WHERE id = p_conversation_id;
+    WHERE id = p_conversation_id
+      AND user_id = p_user_id;
 
     IF v_conv_exists = 0 THEN
         RETURN jsonb_build_object(
             'success', false,
-            'error', 'Conversation not found',
+            'error', 'Conversation not found or not owned by user',
             'run_id', NULL,
             'reservation_id', NULL
         );
