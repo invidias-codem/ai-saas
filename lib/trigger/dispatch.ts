@@ -24,14 +24,16 @@ export async function dispatchCodeBuilderToTrigger(args: {
  * Fire-and-forget Trigger.dev dispatch helper.
  *
  * Offloads the long-running agentic ReAct loop to the durable `agent-loop`
- * task when (and only when) Trigger.dev is configured. NON-BLOCKING and
- * env-gated so it is inert in local dev / before the platform is wired.
+ * task when (and only when) Trigger.dev is configured.
  *
  * Returns the run id, or `null` when not configured (caller continues with the
  * inline execution path).
  *
  * NOTE: the task id must match the `id` field passed to `task({ id: ... })` in
  * src/trigger/agentLoopTask.ts — Trigger.dev resolves by id, not by import.
+ *
+ * @param idempotencyKey run-scoped key so duplicate dispatches collapse into
+ *        ONE logical task execution (Trigger.dev dedupes on this key).
  */
 export async function dispatchAgentLoopToTrigger(args: {
   userId: string;
@@ -41,13 +43,18 @@ export async function dispatchAgentLoopToTrigger(args: {
   userQuery: string;
   modelName: string;
   mode: "agentic";
+  idempotencyKey?: string;
 }): Promise<string | null> {
   if (!env.TRIGGER_SECRET_KEY) return null;
   try {
-    const handle = await tasks.trigger("agent-loop", args);
+    const handle = await tasks.trigger(
+      "agent-loop",
+      args,
+      { idempotencyKey: args.idempotencyKey ?? args.requestId ?? undefined }
+    );
     return handle.id ?? null;
   } catch (err) {
-    console.warn("[Trigger.dev] agent-loop dispatch failed (falling back inline):", err);
+    console.warn("[Trigger.dev] agent-loop dispatch failed:", err);
     return null;
   }
 }

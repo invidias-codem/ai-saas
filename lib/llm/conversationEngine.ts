@@ -1,5 +1,6 @@
 import { styleGuidance, type Style } from '@/lib/ucol/routing/weaverStyle';
 import { z } from "zod";
+import { randomUUID } from 'crypto';
 import { waitUntil } from "@vercel/functions";
 import { budgetKillSwitch } from "@/lib/budget/redisKillSwitch";
 import { tagMessagesForStorage, tagLLMMessage, extractWMRTMetadata } from "@/lib/world-model/trustTag";
@@ -451,14 +452,26 @@ export async function generateConversationReply(
             promotionRejectionCount: 0,
           };
 
-// ── Trigger.dev durable offload (best-effort, non-blocking) ──────────
-          // When Trigger.dev is configured, kindle the durable `agent-loop` task
-          // alongside the inline run. The inline path remains authoritative for
-          // the current request; the durable run exists for long-horizon / HITL
-          // scenarios that exceed serverless limits. Guarded by env so it is a
-          // no-op until TRIGGER_SECRET_KEY is provisioned.
-          void (async () => {
-            try {
+// ── Exclusive execution: Trigger.dev background OR inline, not both ──
+          const triggerConfigured = Boolean(env.TRIGGER_SECRET_KEY);
+          let backgroundCompleted = false;
+
+          if (triggerConfigured) {
+            // Background path: admit execution, dispatch to Trigger.dev, acknowledge,
+            // then stream a queued indication. The inline ReAct loop does NOT run.
+            const { admitExecution } = await import('@/lib/ucol/durableAdmission');
+            const admission = await admitExecution(
+              userId,
+              conversationId ?? randomUUID(),
+              options.requestId ?? randomUUID(),
+              'conversation',
+              20,
+              options.requestId ?? null,
+              'Agentic execution admission',
+              {}
+            );
+
+            if (admission.success && admission.runId) {
               const { dispatchAgentLoopToTrigger } = await import('@/lib/trigger/dispatch');
               const triggerRunId = await dispatchAgentLoopToTrigger({
                 userId,
@@ -468,10 +481,11 @@ export async function generateConversationReply(
                 userQuery: sanitizedQuery,
                 modelName: NIM_MODEL_CODE,
                 mode: 'agentic',
+                idempotencyKey: admission.runId,
               });
+
               if (triggerRunId) {
-                // Correlate request → durable worker run for attribution
-                // (#440 review finding 5).
+                // Worker owns claim + acknowledge + settle. We just log and stream queued.
                 logEvent({
                   eventType: 'agent_loop_offloaded',
                   userId,
@@ -480,14 +494,29 @@ export async function generateConversationReply(
                     requestId: options.requestId ?? 'unknown',
                     conversationId: conversationId ?? null,
                     triggerRunId,
+                    runId: admission.runId,
                   },
                 });
+                backgroundCompleted = true;
+                controller.enqueue(
+                  textEncoder.encode(
+                    JSON.stringify({
+                      status: 'queued',
+                      runId: admission.runId,
+                      triggerRunId,
+                      message: 'Execution dispatched to durable worker',
+                    })
+                  )
+                );
+                controller.close();
+                return;
+              } else {
+                const { releaseAdmission } = await import('@/lib/ucol/durableAdmission');
+                await releaseAdmission(admission.runId, 'Trigger dispatch failed');
               }
-            } catch (err) {
-              console.warn('[Trigger.dev] offload dispatch skipped:', err);
             }
-          })();
-          // ─────────────────────────────────────────────────────────────────────
+            // Fall through to inline execution if background path failed
+          }
 
           // ── Tool-calling route: NIM (OpenAI-compatible) vs Gemini Vertex ──────
           // NIM (Nemotron 3 Ultra) is the resolved agentic provider. Use the NIM ReAct
