@@ -478,6 +478,7 @@ export async function generateConversationReply(
                 workspaceId: parsed.workspaceId!,
                 conversationId: conversationId ?? undefined,
                 requestId: options.requestId,
+                runId: admission.runId,
                 userQuery: sanitizedQuery,
                 modelName: NIM_MODEL_CODE,
                 mode: 'agentic',
@@ -514,8 +515,22 @@ export async function generateConversationReply(
                 const { releaseAdmission } = await import('@/lib/ucol/durableAdmission');
                 await releaseAdmission(admission.runId, 'Trigger dispatch failed');
               }
+            } else {
+              // Admission failed — no run created, nothing to release
             }
-            // Fall through to inline execution if background path failed
+            // Background path failed: do NOT fall through to inline execution.
+            // Trigger.dev is configured — execution must go through the durable worker.
+            controller.enqueue(
+              textEncoder.encode(
+                JSON.stringify({
+                  status: 'error',
+                  error: 'durable_execution_unavailable',
+                  message: 'Execution could not be dispatched to the durable worker',
+                })
+              )
+            );
+            controller.close();
+            return;
           }
 
           // ── Tool-calling route: NIM (OpenAI-compatible) vs Gemini Vertex ──────

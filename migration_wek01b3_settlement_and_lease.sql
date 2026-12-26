@@ -110,6 +110,85 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
+-- 2b. renew_dispatch_lease — extend lease on a running run (worker heartbeats)
+--    Only 'running' runs with an active lease can be renewed.
+--    Prevents lease expiry from permitting overlapping provider execution (C06).
+CREATE OR REPLACE FUNCTION public.renew_dispatch_lease(
+    p_run_id UUID,
+    p_lease_ttl_seconds INTEGER DEFAULT 300
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_status TEXT;
+    v_leased_until TIMESTAMPTZ;
+    v_new_lease TIMESTAMPTZ;
+BEGIN
+    -- Authorization: service_role ***
+    IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Unauthorized',
+            'run_id', NULL::text
+        );
+    END IF;
+
+    -- Reject null or non-positive lease duration
+    IF p_lease_ttl_seconds IS NULL OR p_lease_ttl_seconds <= 0 THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Lease TTL must be positive',
+            'run_id', p_run_id::text
+        );
+    END IF;
+
+    -- Lock run row
+    SELECT status, leased_until INTO v_status, v_leased_until
+    FROM public.conversation_runs
+    WHERE id = p_run_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Run not found',
+            'run_id', p_run_id::text
+        );
+    END IF;
+
+    -- Only running runs with an active lease can be renewed
+    IF v_status != 'running' THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Run not running',
+            'run_id', p_run_id::text,
+            'status', v_status
+        );
+    END IF;
+
+    IF v_leased_until IS NULL OR v_leased_until <= NOW() THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Lease expired or absent',
+            'run_id', p_run_id::text
+        );
+    END IF;
+
+    -- Renew: extend lease
+    v_new_lease := NOW() + (p_lease_ttl_seconds * interval '1 second');
+
+    UPDATE public.conversation_runs
+    SET leased_until = v_new_lease,
+        updated_at = NOW()
+    WHERE id = p_run_id;
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'run_id', p_run_id::text,
+        'leased_until', v_new_lease
+    );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
 -- 3. reconcile_abandoned_dispatches — clear expired leases on queued runs
 --    Makes abandoned (never-acked) dispatches reclaimable without releasing
 --    reservations (reservation stays held until explicit release or settlement).

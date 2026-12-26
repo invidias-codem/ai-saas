@@ -24,13 +24,43 @@ jest.mock('@/lib/ucol/durableAdmission', () => ({
   acknowledgeDispatch: jest.fn().mockResolvedValue({ success: true, duplicate: false, runId: 'run-9', remainingSpendable: 0 }),
   settleExecution: jest.fn().mockResolvedValue({ success: true, duplicate: false, runId: 'run-9', remainingSpendable: 0 }),
   releaseAdmission: jest.fn().mockResolvedValue({ success: true, runId: 'run-9', remainingSpendable: 0 }),
+  renewDispatchLease: jest.fn().mockResolvedValue({ success: true, runId: 'run-9', leasedUntil: null }),
 }));
 jest.mock('@/lib/supabaseClient', () => ({
   supabaseAdmin: {
-    from: jest.fn().mockReturnValue({
-      update: jest.fn().mockReturnValue({
-        eq: jest.fn().mockResolvedValue({ error: null }),
-      }),
+    from: jest.fn().mockImplementation((table) => {
+      if (table === 'conversation_runs') {
+        return {
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({
+            data: {
+              id: 'run-9',
+              user_id: 'u1',
+              conversation_id: 'conv-9',
+              trigger_run_id: null,
+              result_ref: null,
+              status: 'queued',
+            },
+            error: null,
+          }),
+          update: jest.fn().mockImplementation(() => ({
+            eq: jest.fn().mockImplementation(() => ({
+              is: jest.fn().mockResolvedValue({ error: null, count: 1 }),
+            })),
+          })),
+        };
+      }
+      return {
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: null, error: null }),
+        update: jest.fn().mockImplementation(() => ({
+          eq: jest.fn().mockImplementation(() => ({
+            is: jest.fn().mockResolvedValue({ error: null, count: 0 }),
+          })),
+        })),
+      };
     }),
   },
 }));

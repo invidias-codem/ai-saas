@@ -40,6 +40,7 @@ export async function dispatchAgentLoopToTrigger(args: {
   workspaceId: string;
   conversationId?: string;
   requestId?: string;
+  runId: string; // C01: required — worker needs this to claim dispatch
   userQuery: string;
   modelName: string;
   mode: "agentic";
