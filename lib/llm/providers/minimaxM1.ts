@@ -10,7 +10,7 @@
 // ReadableStream<Uint8Array> (OpenAI-compatible SSE parsed into plain text), so
 // it pipes cleanly through conversationEngine's TransformStream.
 
-import { ChatMessage, CompletionOptions, LLMProvider, StreamResult } from '../types';
+import { ChatMessage, CompletionOptions, LLMProvider, StreamResult, StreamCompletionState } from '../types';
 import { logger } from '@/lib/logger';
 import { encodeProviderErrorEvent } from '@/lib/media/envelope';
 
@@ -114,6 +114,7 @@ export class MiniMaxM1Provider implements LLMProvider {
     const decoder = new TextDecoder();
     const encoder = new TextEncoder();
     let buffer = '';
+    const completion: StreamCompletionState = { status: 'pending' };
 
     // Mid-stream death: marker + clean close, never error() (Vercel 500s).
     // Idle-between-chunks watchdog (reset every upstream chunk, never fired by
@@ -137,6 +138,7 @@ export class MiniMaxM1Provider implements LLMProvider {
     };
 
     const failCleanly = (streamController: ReadableStreamDefaultController, reason: string) => {
+      completion.status = 'interrupted';
       logger.error(`[MiniMaxM1Provider] stream ended early: ${reason}`);
       try {
         streamController.enqueue(encoder.encode(encodeProviderErrorEvent({ provider: this.id, model: modelId, reason })));
@@ -155,6 +157,7 @@ export class MiniMaxM1Provider implements LLMProvider {
               failCleanly(streamController, `idle_timeout (no chunks for ${IDLE_TIMEOUT_MS}ms)`);
             } else {
               clearBudget();
+              if (completion.status === 'pending') completion.status = 'completed';
               streamController.close();
             }
             return;
@@ -170,6 +173,7 @@ export class MiniMaxM1Provider implements LLMProvider {
             const payload = line.slice(5).trim();
             if (payload === '[DONE]') {
               clearBudget();
+              if (completion.status === 'pending') completion.status = 'completed';
               streamController.close();
               return;
             }
@@ -201,6 +205,7 @@ export class MiniMaxM1Provider implements LLMProvider {
         }
       },
       cancel() {
+        completion.status = 'interrupted';
         clearBudget();
         reader.cancel().catch(() => {});
       },
@@ -208,6 +213,7 @@ export class MiniMaxM1Provider implements LLMProvider {
 
     return {
       stream,
+      completion,
       debug: { model: modelId, provider: this.id, upstreamLatencyMs },
     };
   }

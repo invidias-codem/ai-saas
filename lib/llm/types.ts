@@ -65,7 +65,13 @@ export interface CompletionOptions {
     tool_choice?: import('./toolCallTypes').NimToolChoice;
 }
 
+/** Server-owned provider lifecycle. Never populated from model text or user input. */
+export interface StreamCompletionState {
+    status: 'pending' | 'completed' | 'interrupted';
+}
+
 export interface StreamResult {
+    completion?: StreamCompletionState;
     stream: ReadableStream;
     debug?: any;
     thoughtSignaturePromise?: Promise<string | null>;

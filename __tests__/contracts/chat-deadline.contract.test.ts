@@ -15,6 +15,9 @@ jest.mock('@/lib/subscription/credits', () => ({ calculateInteractionCost: () =>
 jest.mock('@/lib/entitlements/documents', () => ({ checkDocumentEntitlement: () => ({ allowed: true }) }));
 jest.mock('@/lib/ucol/runtimeBridge', () => ({ runRuntimeBridge: jest.fn(async (options) => {
   const result = await options.execute({});
+  if (result.failure === 'provider_unavailable') {
+    return new Response(JSON.stringify({ error: 'AI provider unavailable' }), { status: 503 });
+  }
   return new Response(result.stream);
 }) }));
 jest.mock('@/lib/logger', () => ({ logger: { warn: jest.fn(), error: jest.fn() } }));
@@ -26,6 +29,7 @@ import { POST } from '@/app/api/chat/route';
 import { requireAuth } from '@/lib/security/apiAuth';
 import { generateConversationReply } from '@/lib/llm/conversationEngine';
 import { trackFreeInteraction } from '@/lib/subscription/interaction-tracker';
+import { runRuntimeBridge } from '@/lib/ucol/runtimeBridge';
 const request = () => new Request('https://lattice.test/api/chat', { method: 'POST', body: JSON.stringify({ prompt: 'hello' }) });
 
 describe('chat route deadline wiring', () => {
@@ -52,6 +56,19 @@ describe('chat route deadline wiring', () => {
     const options = (generateConversationReply as jest.Mock).mock.calls[0][1];
     expect(options.signal).toBeInstanceOf(AbortSignal);
     expect(options.requestId).toBe(response.headers.get('X-Lattice-Request-Id'));
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('provider exhaustion is passed as a failure and does not count as a free interaction', async () => {
+    (generateConversationReply as jest.Mock).mockResolvedValueOnce({
+      stream: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('provider diagnostic')); c.close(); } }),
+      debug: { error: 'all_providers_exhausted' },
+    });
+    const response = await POST(request());
+    expect(response.status).toBe(503);
+    expect((await response.json()).error).toBe('AI provider unavailable');
+    expect(runRuntimeBridge).toHaveBeenCalledTimes(1);
+    expect(trackFreeInteraction).not.toHaveBeenCalled();
     expect(jest.getTimerCount()).toBe(0);
   });
 
