@@ -1,87 +1,121 @@
-import { resolveRuntimeContext } from '@/lib/ucol/runtimeContextResolver';
-import { task } from '@trigger.dev/sdk';
-import type { z } from 'zod';
-import { agentJob, analysisJob, claimWeaverJob, assertJobOwner } from '@/lib/trigger/weaverJobs';
-import { NIM_MODEL_CODE } from '@/lib/llm/weaverModels';
-import { styleGuidance } from '@/lib/ucol/routing/weaverStyle';
-import { encodeApprovalEvent, encodeMediaEvent, hasMediaEnvelope, type MediaEnvelope } from '@/lib/media/envelope';
-import { calculateInteractionCost, getUserCredits } from '@/lib/subscription/credits';
-import { hasUnlimitedUsageAccess, spendCreditsAtomic } from '@/lib/credits';
-import { supabaseAdmin } from '@/lib/supabaseClient';
-import { budgetKillSwitch } from '@/lib/budget/redisKillSwitch';
+import { task } from "@trigger.dev/sdk";
+import { z } from "zod";
 
-export const agentLoopPayloadSchema = agentJob;
-type AgentJob = z.infer<typeof agentJob>;
-type AnalysisJob = z.infer<typeof analysisJob>;
+/**
+ * Durable agent-loop task.
+ *
+ * Wraps the existing `runReActLoop` (lib/agents/core/reactLoop.ts) so the
+ * multi-step ReAct loop — up to MAX_LOOPS iterations, each a full LLM call plus
+ * tool executions — runs OUTSIDE the Next.js serverless timeout in Trigger.dev's
+ * cloud runtime.
+ *
+ * The worker owns exclusive dispatch execution: it claims the dispatch lease,
+ * acknowledges its Trigger.dev run id, runs the loop, persists the verified
+ * result reference, then settles credits — all fail-closed. On any failure it
+ * releases the admission so the hold is not stranded.
+ */
 
-async function runTurn(job: AgentJob | AnalysisJob) {
-  const { userId, workspaceId, conversationId, requestId } = job;
-  const scope = { userId, workspaceId, conversationId, requestId };
-  const key = await claimWeaverJob(job);
-  const resolved = await resolveRuntimeContext({
-    userId, workspaceId, conversationId, strictValidation: true, surface: 'background-agent',
-  });
-  if (resolved.error || resolved.workspaceId !== workspaceId) throw new Error('Inactive job scope');
-  if (job.kind === 'agent-loop' && (resolved.mode !== 'agentic' ||
-      resolved.profile?.allow_agentic_runs === false || resolved.profile?.tool_use_level === 'none')) {
-    throw new Error('Agent permission changed');
-  }
-  const cost = calculateInteractionCost({ mode: job.kind === 'agent-loop' ? 'agentic' : 'quality', hasAttachments: false });
-  const included = await hasUnlimitedUsageAccess(userId);
-  if (!supabaseAdmin || (!included && await getUserCredits(userId) < cost)
-    || !(await budgetKillSwitch.checkBudget(userId)).allowed) throw new Error('Worker unavailable');
-
-  const { getAgenticContext } = await import('./_context');
-  const context = await getAgenticContext({ userId, workspaceId, conversationId });
-  const media: MediaEnvelope[] = [];
-  let answer: string;
-  let model: string;
-  if (job.kind === 'weaver-analysis') {
-    // Costly text analysis stays on the regular conversation engine. The
-    // request has no tool registry, agent mode, or serialized credentials.
-    const { analyzeTurn } = await import('./_analysis');
-    ({ answer, model } = await analyzeTurn(job, context.history, resolved));
-  } else {
-    const { runNimReactLoop } = await import('@/lib/agents/core/nimReactLoop');
-    const { buildAgenticRuntime } = await import('./_registry');
-    const runtime = await buildAgenticRuntime(scope);
-    model = NIM_MODEL_CODE;
-    const result = await runNimReactLoop(job.userQuery, context, runtime.registry, model,
-      runtime.systemInstruction + styleGuidance(job.style));
-    if (result.status === 'halted_for_approval' && result.approvalRequest) {
-      await assertJobOwner(scope);
-      return { ...scope, text: encodeApprovalEvent(result.approvalRequest) + '\n' + result.answer };
-    }
-    if (result.status !== 'success' || !result.answer.trim()) throw new Error('Agent did not finish');
-    answer = result.answer;
-    for (const step of result.trajectory) {
-      const data = step.observation?.data;
-      if (hasMediaEnvelope(data) && data._media) media.push(data._media);
-    }
-  }
-  await assertJobOwner(scope);
-  const now = Date.now();
-  const { error } = await supabaseAdmin.from('messages').insert([
-    { conversation_id: conversationId, role: 'user', content: job.userQuery, created_at: new Date(now).toISOString() },
-    { conversation_id: conversationId, role: 'bot', content: answer, created_at: new Date(now + 1).toISOString(),
-      metadata: { requestId, model, ...(media.length ? { weaverMedia: media[0] } : {}) } },
-  ]);
-  if (error) throw new Error('Could not save worker answer');
-  if (!included) {
-    const debit = await spendCreditsAtomic(userId, cost, key, 'Weaver background answer', { requestId });
-    if (!debit?.success || debit.error) console.error('[WEAVER_AGENT_SETTLEMENT_PENDING]', { requestId });
-  }
-  return { ...scope, text: [...media.map(encodeMediaEvent), answer].join('\n') };
-}
-
-export const agentLoopTask = task({
-  id: 'agent-loop',
-  retry: { maxAttempts: 1 },
-  run: async (payload: AgentJob) => runTurn(agentJob.parse(payload)),
+export const agentLoopPayloadSchema = z.object({
+  userId: z.string(),
+  workspaceId: z.string(),
+  conversationId: z.string().optional(),
+  requestId: z.string().optional(),
+  runId: z.string(),
+  triggerRunId: z.string().optional(),
+  userQuery: z.string(),
+  modelName: z.string().default("gemini-2.5-flash"),
+  mode: z.enum(["agentic"]).default("agentic"),
 });
 
-export const weaverAnalysisTask = task({
-  id: 'weaver-analysis',
-  retry: { maxAttempts: 1 },
-  run: async (payload: AnalysisJob) => runTurn(analysisJob.parse(payload)),
+export const agentLoopTask = task({
+  id: "agent-loop",
+  retry: {
+    maxAttempts: 3,
+    factor: 2,
+    minTimeoutInMs: 1_000,
+    maxTimeoutInMs: 60_000,
+  },
+  run: async (payload: z.infer<typeof agentLoopPayloadSchema>, params: any) => {
+    const { claimDispatch, acknowledgeDispatch, settleExecution, releaseAdmission } =
+      await import("@/lib/ucol/durableAdmission");
+
+    // Resolve Trigger.dev run id from context, falling back to payload
+    const triggerRunId = params?.trigger?.id ?? params?.run?.id ?? payload.triggerRunId;
+    if (!triggerRunId) {
+      throw new Error('No trigger run id available');
+    }
+
+    // 1. Claim exclusive dispatch rights on this run with a bounded lease
+    const claim = await claimDispatch(payload.runId, 300);
+    if (!claim.success || !claim.dispatchAuthorized) {
+      throw new Error(`Dispatch claim failed: ${claim.error ?? 'not authorized'}`);
+    }
+
+    // 2. Acknowledge the Trigger.dev worker run id on this admission
+    const ack = await acknowledgeDispatch(payload.runId, triggerRunId);
+    if (!ack.success) {
+      throw new Error(`Dispatch acknowledgement failed: ${ack.error ?? 'unknown'}`);
+    }
+
+    // Rebuild the authorized runtime (registry + manifest-derived system
+    // instruction) on the worker from stable module-level constants, never
+    // deserialize live tool objects from the payload. The instruction is
+    // derived from the SAME manifest that gates the catalog (#440).
+    const { runReActLoop } = await import("@/lib/agents/core/reactLoop");
+    const { buildAgenticRuntime } = await import("./_registry");
+    const { getAgenticContext } = await import("./_context");
+
+    const runtime = await buildAgenticRuntime({
+      userId: payload.userId,
+      workspaceId: payload.workspaceId,
+      requestId: payload.requestId,
+      conversationId: payload.conversationId,
+    });
+    const context = await getAgenticContext({
+      userId: payload.userId,
+      workspaceId: payload.workspaceId,
+      conversationId: payload.conversationId,
+    });
+
+    const result = await runReActLoop(
+      payload.userQuery,
+      context,
+      runtime.registry,
+      payload.modelName,
+      runtime.systemInstruction,
+    );
+
+    // 3. Persist the verified result reference before settlement (fail-closed:
+    //    settlement rejects runs without a nonblank result_ref).
+    const { supabaseAdmin } = await import("@/lib/supabaseClient");
+    if (supabaseAdmin) {
+      await supabaseAdmin
+        .from("conversation_runs")
+        .update({ result_ref: `trigger:${triggerRunId}` })
+        .eq("id", payload.runId);
+    }
+
+    // 4. Settle credits — debit the reservation, mark run completed
+    const settle = await settleExecution(
+      payload.runId,
+      triggerRunId,
+      payload.runId, // idempotency key = run id (namespaced by DB)
+      { status: result.status, answer: result.answer },
+    );
+
+    if (!settle.success) {
+      // Settlement failed — release the admission so the hold is not stranded
+      await releaseAdmission(payload.runId, `Settlement failed: ${settle.error ?? 'unknown'}`);
+      throw new Error(`Settlement failed: ${settle.error ?? 'unknown'}`);
+    }
+
+    return {
+      status: result.status,
+      answer: result.answer,
+      trajectory: result.trajectory,
+      approvalRequest: result.approvalRequest ?? null,
+      promotionState: result.promotionState ?? null,
+      settled: settle.success,
+    };
+  },
 });

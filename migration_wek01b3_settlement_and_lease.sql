@@ -118,6 +118,8 @@ CREATE OR REPLACE FUNCTION public.reconcile_abandoned_dispatches()
 RETURNS JSONB AS $$
 DECLARE
     v_released INTEGER DEFAULT 0;
+    v_queued_released INTEGER DEFAULT 0;
+    v_running_released INTEGER DEFAULT 0;
 BEGIN
     -- Authorization: service_role only
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -136,7 +138,21 @@ BEGIN
       AND leased_until IS NOT NULL
       AND leased_until < NOW();
 
-    GET DIAGNOSTICS v_released = ROW_COUNT;
+    GET DIAGNOSTICS v_queued_released = ROW_COUNT;
+
+    -- Reset expired leases on running runs back to queued (worker crashed mid-execution)
+    -- Lease expiry is the signal that the worker is gone; the run becomes reclaimable.
+    UPDATE public.conversation_runs
+    SET leased_until = NULL,
+        status = 'queued',
+        updated_at = NOW()
+    WHERE status = 'running'
+      AND leased_until IS NOT NULL
+      AND leased_until < NOW();
+
+    GET DIAGNOSTICS v_running_released = ROW_COUNT;
+
+    v_released := v_queued_released + v_running_released;
 
     RETURN jsonb_build_object(
         'success', true,

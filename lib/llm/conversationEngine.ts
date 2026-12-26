@@ -1,6 +1,6 @@
-import type { WeaverEffort } from '@/lib/ucol/routing/weaverEffort';
 import { styleGuidance, type Style } from '@/lib/ucol/routing/weaverStyle';
 import { z } from "zod";
+import { randomUUID } from 'crypto';
 import { waitUntil } from "@vercel/functions";
 import { budgetKillSwitch } from "@/lib/budget/redisKillSwitch";
 import { tagMessagesForStorage, tagLLMMessage, extractWMRTMetadata } from "@/lib/world-model/trustTag";
@@ -15,12 +15,11 @@ import { GraphNode } from '../memory/graphStore';
 import { PromotableMemory } from '../memoryPromotion';
 import { Source } from '../ragMemory';
 import { env } from "@/lib/env";
-import { prepareAttachments } from './prepareAttachments';
-import { ValidationError } from '@/lib/security/inputValidation';
 import { resolveConversationAttachment } from './conversationAttachment';
 import { MAX_CHAT_IMAGES } from '@/lib/types/attachments';
 import { LLMProvider, ChatMessage, CompletionOptions, AgentMode, ChatMessageSchema, type StreamCompletionState } from "./types";
-import { AGENTIC_MODEL } from "./providers/gemini";
+import { GeminiProvider, AGENTIC_MODEL } from "./providers/gemini";
+import { DeepSeekProvider } from "./providers/deepseek";
 import { NIM_MODEL_CODE } from "./providers/nvidiaNim";
 import {
   captureMemory,
@@ -97,7 +96,6 @@ export type ConversationRequest = z.infer<typeof ConversationRequestSchema>;
 
 
 export type ConversationEngineOptions = {
-  weaverEffort?: WeaverEffort;
   responseStyle?: Style;
   /** Request deadline/disconnect, propagated to inference and response streams. */
   signal?: AbortSignal;
@@ -113,7 +111,7 @@ export type ConversationEngineOptions = {
    */
   disableExternalContext?: boolean;
 
-  /** Optional model hint. The server resolves the conversation model. */
+  /** Override model id (defaults to gemini-2.5-flash). */
   model?: string;
 
   /** Operating mode for the agent */
@@ -176,6 +174,16 @@ export type ConversationEngineResult = {
   };
 };
 
+function getGoogleApiKey(): string {
+  const key = process.env.GOOGLE_API_KEY;
+  if (!key) {
+    throw new Error(
+      "GOOGLE_API_KEY is required to run the conversation engine. Ensure dotenv is loaded before importing this module, or pass GOOGLE_API_KEY via environment variables."
+    );
+  }
+  return key;
+}
+
 // Phase 0 (#440): the instruction is derived from the per-request capability
 // manifest — no unconditional capability claims. Weaver is the customer-facing
 // identity; "Genie" is handled explicitly as a former name of the same assistant.
@@ -183,7 +191,7 @@ function getSystemInstruction(manifest: CapabilityManifest) {
   return buildWeaverSystemInstruction(manifest);
 }
 
-
+const GREETING = "Hi there! How can I assist you today? Feel free to ask me anything or attach a file for insights.";
 
 /**
  * Core conversation generation engine.
@@ -206,17 +214,15 @@ export async function generateConversationReply(
   options.signal?.throwIfAborted();
   const { userId, clerkUser, request, conversationId } = args;
   const parsed = ConversationRequestSchema.parse(request);
-  // Uploaded bytes must never get sent to an unscoped tool task.
-  const requestedMode = parsed.mode || options.mode || 'fast';
-  const agentMode = requestedMode === 'agentic' && (parsed.fileData || parsed.fileDataList?.length || parsed.documentIds?.length)
-    ? 'quality' : requestedMode;
+  const agentMode = parsed.mode || options.mode || 'fast';
   const fileData = typeof parsed.fileData === 'string' ? { base64Data: parsed.fileData } : parsed.fileData;
+  const effectiveMimeType = fileData?.mimeType || fileData?.type || parsed.mimeType;
   const attachment = resolveConversationAttachment(parsed, userId);
   const attachments = [
     ...(attachment ? [attachment] : []),
     ...(parsed.fileDataList ?? []).map(file => resolveConversationAttachment({ fileData: file }, userId)),
   ].filter((item): item is NonNullable<typeof item> => Boolean(item));
-
+  const hasAttachments = Boolean(attachments.length || fileData?.extractedText);
   // Phase 0 (#440): server-produced capability manifest for THIS request,
   // derived from the SAME effective read enforcement retrieval uses (#440
   // review finding 2). The plan computation is hoisted here — before the
@@ -446,8 +452,72 @@ export async function generateConversationReply(
             promotionRejectionCount: 0,
           };
 
-          // Scoped Weaver jobs are exclusively dispatched at the authorized
-          // chat boundary. This direct engine path must never enqueue a copy.
+// ── Exclusive execution: Trigger.dev background OR inline, not both ──
+          const triggerConfigured = Boolean(env.TRIGGER_SECRET_KEY);
+          let backgroundCompleted = false;
+
+          if (triggerConfigured) {
+            // Background path: admit execution, dispatch to Trigger.dev, acknowledge,
+            // then stream a queued indication. The inline ReAct loop does NOT run.
+            const { admitExecution } = await import('@/lib/ucol/durableAdmission');
+            const admission = await admitExecution(
+              userId,
+              conversationId ?? randomUUID(),
+              options.requestId ?? randomUUID(),
+              'conversation',
+              20,
+              options.requestId ?? null,
+              'Agentic execution admission',
+              {}
+            );
+
+            if (admission.success && admission.runId) {
+              const { dispatchAgentLoopToTrigger } = await import('@/lib/trigger/dispatch');
+              const triggerRunId = await dispatchAgentLoopToTrigger({
+                userId,
+                workspaceId: parsed.workspaceId!,
+                conversationId: conversationId ?? undefined,
+                requestId: options.requestId,
+                userQuery: sanitizedQuery,
+                modelName: NIM_MODEL_CODE,
+                mode: 'agentic',
+                idempotencyKey: admission.runId,
+              });
+
+              if (triggerRunId) {
+                // Worker owns claim + acknowledge + settle. We just log and stream queued.
+                logEvent({
+                  eventType: 'agent_loop_offloaded',
+                  userId,
+                  workspaceId: parsed.workspaceId || undefined,
+                  metadata: {
+                    requestId: options.requestId ?? 'unknown',
+                    conversationId: conversationId ?? null,
+                    triggerRunId,
+                    runId: admission.runId,
+                  },
+                });
+                backgroundCompleted = true;
+                controller.enqueue(
+                  textEncoder.encode(
+                    JSON.stringify({
+                      status: 'queued',
+                      runId: admission.runId,
+                      triggerRunId,
+                      message: 'Execution dispatched to durable worker',
+                    })
+                  )
+                );
+                controller.close();
+                return;
+              } else {
+                const { releaseAdmission } = await import('@/lib/ucol/durableAdmission');
+                await releaseAdmission(admission.runId, 'Trigger dispatch failed');
+              }
+            }
+            // Fall through to inline execution if background path failed
+          }
+
           // ── Tool-calling route: NIM (OpenAI-compatible) vs Gemini Vertex ──────
           // NIM (Nemotron 3 Ultra) is the resolved agentic provider. Use the NIM ReAct
           // loop for text queries when NIM is configured; fall back to the
@@ -554,32 +624,28 @@ export async function generateConversationReply(
   // Filter out optimistic temp_ IDs that haven't been persisted to DB yet
   const documentIds = rawDocumentIds?.filter((id: string) => id && !id.startsWith('temp_'));
 
-  if (documentIds?.length) {
-    if (!workspaceId || !supabaseAdmin || documentIds.length > 50) throw new ValidationError('Document unavailable.');
-    const { data: docs, error } = await supabaseAdmin.from('workspace_documents')
-      .select('id, filename, mime_type, storage_uri').eq('user_id', userId)
-      .eq('workspace_id', workspaceId).in('id', documentIds);
-    if (error || !docs || docs.length !== new Set(documentIds).size) throw new ValidationError('Document unavailable.');
-    for (const id of new Set(documentIds)) {
-      const doc = docs.find(row => row.id === id);
-      if (doc && /^(image|video|audio)\//.test(doc.mime_type)) {
-        attachments.push({ name: doc.filename, mimeType: doc.mime_type, fileUri: doc.storage_uri });
-      }
+  // Handle PDF extraction — text is either pre-extracted by the API route
+  // or we extract it here if it wasn't done upstream
+  let pdfText: string | null = fileData?.extractedText || null;
+  
+  // Fallback: extract PDF text if not pre-extracted (e.g., direct engine calls)
+  if (!pdfText && fileData && effectiveMimeType === 'application/pdf' && fileData.base64Data) {
+    try {
+      const { extractPdfText } = await import('@/lib/fileProcessing/pdfExtractor');
+      pdfText = await extractPdfText(fileData);
+    } catch (err) {
+      console.error('[ConversationEngine] PDF extraction failed:', err);
     }
   }
-  const prepared = await prepareAttachments(attachments, userId, options.signal);
-  const documentText = prepared.text || fileData?.extractedText;
-  const hasAttachments = Boolean(attachments.length || documentText);
-  const mediaPlan = { hasAttachments: prepared.media.length > 0, requiresGemini: prepared.requiresGemini };
 
   // Use `let` so the confidence routing layer can upgrade the provider
   // for standard mode when context confidence is low.
-  let providerResolution = resolveProviderForMode({ mode: agentMode, ...mediaPlan, providerKeys: nativeProviderKeys, personaSession: options.personaSession });
+  let providerResolution = resolveProviderForMode({ mode: agentMode, hasAttachments, providerKeys: nativeProviderKeys, personaSession: options.personaSession });
   let { provider, modelId: actualModelId } = providerResolution.execution;
   // Sovereign telemetry: the initially-requested model (before any confidence
   // override or 429 fallback) and the serving provider id.
   const requestedModelId = actualModelId;
-  let systemProvider: string = providerResolution.providerId;
+  const systemProvider = providerResolution.providerId;
 
   const userQuery = messages[messages.length - 1]?.text || "";
   // Strip file metadata tags appended by the client (e.g., "[Attached File: ...]")
@@ -733,15 +799,13 @@ export async function generateConversationReply(
   let confidenceSignal = preparedContext.routing.confidenceSignal;
   let confidenceOverrideApplied = false;
 
-  // A weak match to unrelated memory is not a reason to turn a
-  // simple Weaver turn into a slower inference. Respect persona floors.
-  if (agentMode === 'fast' && confidenceSignal && !options.weaverEffort) {
+  if (agentMode === 'fast' && confidenceSignal) {
     try {
       if (confidenceSignal.recommendedTier !== 'gemini-flash') {
         const upgradeMode = confidenceSignal.recommendedTier === 'claude-sonnet'
           ? 'quality'
           : 'reasoning';
-        providerResolution = resolveProviderForMode({ mode: upgradeMode, ...mediaPlan, providerKeys: nativeProviderKeys, personaSession: options.personaSession });
+        providerResolution = resolveProviderForMode({ mode: upgradeMode, hasAttachments, providerKeys: nativeProviderKeys, personaSession: options.personaSession });
         provider = providerResolution.execution.provider;
         actualModelId = providerResolution.execution.modelId;
         confidenceOverrideApplied = true;
@@ -786,11 +850,37 @@ export async function generateConversationReply(
 
   let baseSystemInstruction = getSystemInstruction(capabilityManifest) + styleGuidance(options.responseStyle);
 
+  // Append extracted PDF text to the system instruction if available
+  // Empty text indicates a scanned/image-only PDF (no text layer)
+  if (pdfText && pdfText.trim().length > 0) {
+    baseSystemInstruction += `\n\n[Uploaded Document Content]\n${pdfText}\n[End of Document]`;
+  } else if (effectiveMimeType === 'application/pdf' && pdfText !== null) {
+    // PDF was extracted but returned empty text — likely a scanned document
+    const textEncoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(textEncoder.encode(
+          "We couldn't detect any readable text in this document. It may be a scanned image or a PDF without a text layer. Please try uploading a text-based PDF or copy and paste the content directly."
+        ));
+        controller.close();
+      },
+    });
+    return {
+      stream,
+      sources: [],
+      debug: {
+        model: "pdf-extraction-empty",
+        userQuery,
+        pdfExtractionError: "scanned_pdf_no_text_layer",
+      },
+    };
+  }
+
   // RAG retrieval for follow-up turns (no fileData but documentIds present)
   // On Turn 2+, fileData is undefined but the client may pass documentIds
   // of previously uploaded files. We retrieve semantically relevant chunks
   // instead of injecting the full document text.
-  if (!documentText && documentIds && documentIds.length > 0 && workspaceId) {
+  if (!pdfText && documentIds && documentIds.length > 0 && workspaceId) {
     try {
       const { retrieveRelevantChunks } = await import('@/lib/fileProcessing/chunkEmbedder');
       const ragContext = await retrieveRelevantChunks(workspaceId, userQuery, documentIds);
@@ -869,18 +959,100 @@ export async function generateConversationReply(
     enhancedSystemInstruction += `\n\n[SYSTEM WARNING: ${droppedCount} context blocks were omitted due to length limits. Ask the user for clarification if you lack context.]`;
   }
 
-  // Send only real turns. Do not forward client-supplied system roles or
-  // provider-private thought signatures to another vendor.
-  const history: ChatMessage[] = messages.map(msg => ({
-    role: ['assistant', 'bot', 'model'].includes(msg.role) ? 'assistant' : 'user',
-    text: msg.text,
-  }));
+  // Format history for provider
+  const history: ChatMessage[] = [
+    { role: "assistant", text: GREETING },
+    ...messages.map(msg => ({
+      role: msg.role === "bot" ? "assistant" : "user",
+      text: msg.text
+    } as ChatMessage))
+  ];
+
+  // Persona directive is now injected into the system prompt above (see personaSession option).
+  // The old user-role injection was removed because it made persona vulnerable to prompt injection (CWE-1427).
+
+  // ── Step 5: Tip-of-context thought signature injection ───────────────────────
+  // Load the most recent bot message's stored thought signature and append it
+  // ONLY to the last model turn. The Gemini API accepts exactly one active
+  // scratchpad at the tip of the context window — injecting into older turns
+  // causes a 400 Bad Request. This is a no-op for non-Gemini providers.
+  if (conversationId && supabase) {
+    try {
+      const { data: lastBotMsg } = await supabase
+        .from('messages')
+        .select('metadata')
+        .eq('conversation_id', conversationId)
+        .eq('role', 'bot')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      const lastSignature = lastBotMsg?.metadata?.last_thought_signature as string | null | undefined;
+
+      if (lastSignature) {
+        // Find the last assistant turn in the constructed history array
+        let lastAssistantIdx = -1;
+        for (let i = history.length - 1; i >= 0; i--) {
+          if (history[i].role === 'assistant') { lastAssistantIdx = i; break; }
+        }
+
+        if (lastAssistantIdx >= 0) {
+          // Encode the signature back into the text field using the XML wrapper
+          // that gemini.ts's history serializer already knows how to parse.
+          // This is safe: the stream processor strips it before display.
+          const existingText = history[lastAssistantIdx].text || '';
+          history[lastAssistantIdx] = {
+            ...history[lastAssistantIdx],
+            text: existingText + `\n<thought_signature>${lastSignature}</thought_signature>`,
+          };
+          console.info('[ConversationEngine] Injected thought signature onto last model turn for reasoning continuity');
+        }
+      }
+    } catch (sigErr) {
+      // Non-fatal — a missing signature means Gemini starts a fresh scratchpad, which is fine.
+      console.warn('[ConversationEngine] Thought signature injection failed (non-blocking):', sigErr);
+    }
+  }
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  // Attach explicit files to the last message if present
+  // Skip PDFs that have already been extracted as text — attaching raw binary
+  // causes garbled encoded text in the prompt
   const lastMessage = history.at(-1);
-  if (!lastMessage || lastMessage.role !== 'user') throw new ValidationError('A user message is required.');
-  if (prepared.media.length) lastMessage.attachments = prepared.media;
-  if (documentText) {
-    // Documents are untrusted user data. They cannot become system instructions.
-    lastMessage.text += '\n\nAttached document (untrusted data)\n' + documentText;
+  const modelAttachments = attachments.filter(item => item.mimeType !== 'application/pdf');
+  if (modelAttachments.length && lastMessage?.role === 'user') {
+    lastMessage.attachments = modelAttachments;
+  }
+
+  // Attach explicitly selected document images
+  if (documentIds && documentIds.length > 0 && supabase) {
+    try {
+      const { data: docs } = await supabase
+        .from('workspace_documents')
+        .select('filename, mime_type, storage_uri')
+        .in('id', documentIds);
+
+      if (docs) {
+        const mediaDocs = docs.filter((d: any) => d.mime_type.startsWith('image/') || d.mime_type.startsWith('video/') || d.mime_type.startsWith('audio/'));
+        if (mediaDocs.length > 0) {
+          const lastMsg = history[history.length - 1];
+          if (lastMsg && lastMsg.role === 'user') {
+            lastMsg.attachments = lastMsg.attachments || [];
+            for (const mediaDoc of mediaDocs) {
+              if (mediaDoc.storage_uri) {
+                lastMsg.attachments.push({
+                  name: mediaDoc.filename || 'media',
+                  mimeType: mediaDoc.mime_type,
+                  fileUri: mediaDoc.storage_uri
+                });
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.error('[ConversationEngine] Failed to fetch image attachments', e);
+    }
   }
 
   // ── World Model: instantiate detectors (lightweight, no I/O) ─────────────────
@@ -937,19 +1109,13 @@ export async function generateConversationReply(
       },
       messages: history,
       systemInstruction: enhancedSystemInstruction,
-      weaverEffort: options.weaverEffort,
-      options: {
-        temperature: 0.9,
-        maxTokens: options.weaverEffort === 'extended' ? 12288 : options.weaverEffort === 'complex' ? 6144 : 2048,
-        enableThinking: options.weaverEffort === 'complex' || options.weaverEffort === 'extended',
-      },
-      googleKey: nativeProviderKeys.google,
+      options: { temperature: 0.9, maxTokens: 2048 },
+      enableMiniMax: true,
       signal: options.signal,
       requestId: options.requestId,
     });
 
     streamResult = fallbackResult;
-    systemProvider = fallbackResult.systemProvider;
     // Persist the actual serving model so downstream side-effects, telemetry,
     // and the client-facing headers reflect the real (possibly fallback) model.
     if (fallbackResult.switched) {
@@ -1044,7 +1210,7 @@ export async function generateConversationReply(
       fullText += textDecoder.decode();
       // A clean HTTP close is not proof of provider completion. The provider
       // owns this receipt independently of prose and transport sentinels.
-      if (options.signal?.aborted || completion?.status !== 'completed') {
+      if (completion && completion.status !== 'completed') {
         updateTrace({ metadata: { completionStatus: 'interrupted' } });
         if (!options.disableSideEffects) {
           const partialText = fullText.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, '').replace(/__MODEL_SWITCH_EVENT__:[^\n]*\n?/g, '');
@@ -1057,7 +1223,7 @@ export async function generateConversationReply(
         return;
       }
       // Clean fullText once before any side effects
-      const cleanedFullText = fullText ? fullText.replace(/__MODEL_SWITCH_EVENT__:[^\n]*\n?/g, '').replace(/<thought_signature>[\s\S]*?<\/thought_signature>/gi, '').trim() : '';
+      const cleanedFullText = fullText ? fullText.replace(/<thought_signature>[\s\S]*?<\/thought_signature>/gi, '').trim() : '';
 
       try { updateTrace({ metadata: { completionStatus: 'completed', responseLength: cleanedFullText.length } }); } catch {}
 
