@@ -5,14 +5,14 @@ import { z } from "zod";
  * Durable agent-loop task.
  *
  * Wraps the existing `runReActLoop` (lib/agents/core/reactLoop.ts) so the
- * multi-step ReAct loop — up to MAX_LOOPS iterations, each a full LLM call plus
- * tool executions — runs OUTSIDE the Next.js serverless timeout in Trigger.dev's
- * cloud runtime.
+ * multi-step ReAct loop runs OUTSIDE the Next.js serverless timeout in
+ * Trigger.dev's cloud runtime.
  *
  * The worker owns exclusive dispatch execution: it claims the dispatch lease,
  * acknowledges its Trigger.dev run id, runs the loop, persists the verified
  * result reference, then settles credits — all fail-closed. On any failure it
- * marks the run failed and releases the admission so nothing is stranded.
+ * atomically marks the run failed AND releases reservation credits so nothing
+ * is stranded.
  */
 
 export const agentLoopPayloadSchema = z.object({
@@ -36,22 +36,23 @@ export const agentLoopTask = task({
     maxTimeoutInMs: 60_000,
   },
   run: async (payload: z.infer<typeof agentLoopPayloadSchema>, params: any) => {
-    const { claimDispatch, acknowledgeDispatch, settleExecution, releaseAdmission, renewDispatchLease } =
+    const { claimDispatch, acknowledgeDispatch, settleExecution, failExecutionAndRelease, renewDispatchLease } =
       await import("@/lib/ucol/durableAdmission");
     const { supabaseAdmin } = await import("@/lib/supabaseClient");
 
-    // Resolve Trigger.dev run id from execution context (SDK 4.5.16 uses ctx.run.id)
-    const triggerRunId = params?.ctx?.run?.id ?? payload.triggerRunId;
+    // C02: Trigger.dev SDK 4.5.16 identity is ctx.run.id — no payload fallback.
+    const triggerRunId = params?.ctx?.run?.id;
     if (!triggerRunId) {
       throw new Error('No trigger run id available');
     }
 
-    // C08: Verify tenant/workspace ownership — the run must belong to the
-    // dispatched user and workspace. Fail-closed on mismatch.
+    // C08 + C10: Verify tenant/workspace ownership and check if already terminal.
+    // If already completed (duplicate delivery), return idempotent success —
+    // never override a completed execution with failed.
     if (supabaseAdmin) {
       const { data: runRow, error: runError } = await supabaseAdmin
         .from("conversation_runs")
-        .select("id, user_id, workspace_id, conversation_id, trigger_run_id, result_ref, status, reservation_id")
+        .select("id, user_id, workspace_id, conversation_id, trigger_run_id, result_ref, status")
         .eq("id", payload.runId)
         .single();
 
@@ -59,27 +60,39 @@ export const agentLoopTask = task({
         throw new Error(`Run not found: ${runError?.message ?? 'unknown'}`);
       }
 
-      // Verify result_ref not already set (C07: late worker cannot overwrite)
+      // C10: Duplicate delivery — already completed, return idempotent success.
+      if (runRow.status === 'completed') {
+        return {
+          status: 'completed',
+          answer: null,
+          trajectory: [],
+          approvalRequest: null,
+          promotionState: null,
+          settled: true,
+        };
+      }
+
+      // Verify result_ref not already set by a different worker (C07)
       if (runRow.result_ref) {
-        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Result already settled');
+        await failExecutionAndRelease(payload.runId, 'Result already settled');
         throw new Error('Result already settled');
       }
 
       // Verify user_id matches (C08: tenant isolation)
       if (runRow.user_id !== payload.userId) {
-        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'User mismatch');
+        await failExecutionAndRelease(payload.runId, 'User mismatch');
         throw new Error('User mismatch');
       }
 
       // Verify workspace_id matches (C08: tenant isolation)
       if (runRow.workspace_id !== payload.workspaceId) {
-        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Workspace mismatch');
+        await failExecutionAndRelease(payload.runId, 'Workspace mismatch');
         throw new Error('Workspace mismatch');
       }
 
       // Verify conversation ownership if conversation_id is set
       if (runRow.conversation_id && payload.conversationId && runRow.conversation_id !== payload.conversationId) {
-        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Conversation mismatch');
+        await failExecutionAndRelease(payload.runId, 'Conversation mismatch');
         throw new Error('Conversation mismatch');
       }
     }
@@ -93,7 +106,7 @@ export const agentLoopTask = task({
     // 2. Acknowledge the Trigger.dev worker run id on this admission
     const ack = await acknowledgeDispatch(payload.runId, triggerRunId);
     if (!ack.success) {
-      await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Dispatch acknowledgement failed');
+      await failExecutionAndRelease(payload.runId, 'Dispatch acknowledgement failed');
       throw new Error(`Dispatch acknowledgement failed: ${ack.error ?? 'unknown'}`);
     }
 
@@ -140,13 +153,13 @@ export const agentLoopTask = task({
 
       // C06: If lease renewal failed during execution, abort
       if (!leaseHealthy) {
-        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Lease renewal failed');
+        await failExecutionAndRelease(payload.runId, 'Lease renewal failed');
         throw new Error('Lease renewal failed — worker may be stale');
       }
 
       // C04: Only completed (non-error) results may be charged.
       if (result.status !== 'success' || !result.answer || !result.answer.trim()) {
-        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, `No billable result: status=${result.status}`);
+        await failExecutionAndRelease(payload.runId, `No billable result: status=${result.status}`);
         throw new Error(`No billable result: status=${result.status}`);
       }
 
@@ -164,11 +177,12 @@ export const agentLoopTask = task({
         weWroteIt = !updateError && updatedRow?.result_ref === `trigger:${triggerRunId}`;
       }
       if (!weWroteIt) {
-        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, 'Result persistence failed or stale worker');
+        await failExecutionAndRelease(payload.runId, 'Result persistence failed or stale worker');
         throw new Error('Result persistence failed or stale worker');
       }
 
       // 4. Settle credits — debit the reservation, mark run completed
+      // C11: settlement success marks run completed; never mark failed after settlement.
       const settle = await settleExecution(
         payload.runId,
         triggerRunId,
@@ -177,7 +191,7 @@ export const agentLoopTask = task({
       );
 
       if (!settle.success) {
-        await markRunFailedAndRelease(releaseAdmission, supabaseAdmin, payload.runId, payload.userId, `Settlement failed: ${settle.error ?? 'unknown'}`);
+        await failExecutionAndRelease(payload.runId, `Settlement failed: ${settle.error ?? 'unknown'}`);
         throw new Error(`Settlement failed: ${settle.error ?? 'unknown'}`);
       }
 
@@ -198,24 +212,3 @@ export const agentLoopTask = task({
     }
   },
 });
-
-/**
- * Mark a run as failed and release its admission (which releases credits).
- * Used on all failure paths after acknowledgement (status = 'running'),
- * since release_admission rejects 'running' runs (D02).
- */
-async function markRunFailedAndRelease(
-  releaseAdmission: any,
-  supabaseAdmin: any,
-  runId: string,
-  userId: string,
-  reason: string
-): Promise<void> {
-  if (supabaseAdmin) {
-    await supabaseAdmin
-      .from("conversation_runs")
-      .update({ status: 'failed', error_code: reason })
-      .eq("id", runId);
-  }
-  await releaseAdmission(runId, reason);
-}

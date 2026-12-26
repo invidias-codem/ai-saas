@@ -468,7 +468,8 @@ export async function generateConversationReply(
               20,
               options.requestId ?? null,
               'Agentic execution admission',
-              {}
+              {},
+              parsed.workspaceId ?? null
             );
 
             if (admission.success && admission.runId) {
