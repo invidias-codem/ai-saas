@@ -290,6 +290,19 @@ BEGIN
         );
     END IF;
 
+    -- R5.1: On a reconciled (queued) run, reject acknowledgement if the
+    -- trigger_run_id is already set — meaning this generation was previously
+    -- acknowledged before reconciliation cleared the lease. The worker must
+    -- re-claim first (which clears trigger_run_id and increments generation).
+    IF v_status = 'queued' AND v_stored_trigger_id IS NOT NULL THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Run reconciled — must re-claim before acknowledgement',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
+    END IF;
+
     -- Must be queued to acknowledge
     IF v_status != 'queued' THEN
         RETURN jsonb_build_object(
@@ -499,6 +512,7 @@ DECLARE
     v_current_balance INTEGER;
     v_reserved INTEGER;
     v_reservation_owner TEXT;
+    v_stored_trigger_id TEXT;
     v_dispatch_attempts INTEGER;
     v_leased_until TIMESTAMPTZ;
 BEGIN
@@ -598,6 +612,21 @@ BEGIN
             'run_id', p_run_id::text,
             'remaining_spendable', 0
         );
+    END IF;
+
+    -- R5.1: On a reconciled (queued) run, reject failure release if the
+    -- trigger_run_id is already set — meaning this generation was previously
+    -- active before reconciliation cleared the lease.
+    IF v_status = 'queued' THEN
+        SELECT trigger_run_id INTO v_stored_trigger_id FROM public.conversation_runs WHERE id = p_run_id;
+        IF v_stored_trigger_id IS NOT NULL THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Run reconciled — must re-claim before failure release',
+                'run_id', p_run_id::text,
+                'remaining_spendable', 0
+            );
+        END IF;
     END IF;
 
     -- Release credits inline (locked amount, owner-verified)
