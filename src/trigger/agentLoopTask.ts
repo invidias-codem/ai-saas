@@ -49,7 +49,7 @@ export const agentLoopTask = task({
 
     // Attempt generation — monotonically increasing, returned by a successful claim.
     // All worker writes bind to this generation; stale workers have zero effect.
-    let attemptGeneration: number;
+    let attemptGeneration = 0;
 
     // Re-read the durable record to verify we still own this attempt before any write.
     const assertStillOwner = async (): Promise<boolean> => {
@@ -67,9 +67,8 @@ export const agentLoopTask = task({
     };
 
     // C08 + C10: Verify tenant/workspace ownership and check if already terminal.
-    // If already completed (duplicate delivery), return idempotent success —
-    // never override a completed execution with failed.
-    // Scope mismatches throw WITHOUT releasing — the caller is not the owner.
+    // Scope checks come BEFORE any replay return so a mismatched caller can never
+    // receive the owner's result reference (C33, C45).
     if (supabaseAdmin) {
       const { data: runRow, error: runError } = await supabaseAdmin
         .from("conversation_runs")
@@ -81,34 +80,13 @@ export const agentLoopTask = task({
         throw new Error(`Run not found: ${runError?.message ?? 'unknown'}`);
       }
 
-      // C10: Duplicate delivery — already completed, return idempotent success.
-      if (runRow.status === 'completed') {
-        return {
-          status: 'completed',
-          answer: null,
-          trajectory: [],
-          approvalRequest: null,
-          promotionState: null,
-          settled: true,
-          resultRef: runRow.result_ref ?? null,
-        };
-      }
-
-      // C07: Result already set — if settled, return success; otherwise stale.
-      if (runRow.result_ref) {
-        if (runRow.status === 'completed') {
-          return { status: 'completed', answer: null, trajectory: [], approvalRequest: null, promotionState: null, settled: true, resultRef: runRow.result_ref };
-        }
-        throw new Error('Result already settled');
-      }
-
-      // C08: Verify user_id matches — caller is not owner, don't release their credits
+      // Verify user_id matches — caller is not owner, don't release their credits
       if (runRow.user_id !== payload.userId) {
         throw new Error('User mismatch');
       }
 
-      // C08: Verify workspace_id matches
-      if (runRow.workspace_id !== payload.workspaceId) {
+      // Verify workspace_id matches (symmetric null comparison)
+      if (runRow.workspace_id != payload.workspaceId) {
         throw new Error('Workspace mismatch');
       }
 
@@ -118,6 +96,66 @@ export const agentLoopTask = task({
         : runRow.conversation_id === payload.conversationId;
       if (!conversationMatches) {
         throw new Error('Conversation mismatch');
+      }
+
+      // C10: Duplicate delivery — already completed, return idempotent success.
+      // Validate trusted worker identity and nonblank result before returning.
+      if (runRow.status === 'completed') {
+        if (runRow.trigger_run_id !== triggerRunId || !runRow.result_ref?.trim()) {
+          throw new Error('Completed run identity or result mismatch');
+        }
+        return {
+          status: 'completed',
+          answer: null,
+          trajectory: [],
+          approvalRequest: null,
+          promotionState: null,
+          settled: true,
+          resultRef: runRow.result_ref,
+        };
+      }
+
+      // C07: Result already set — if settled, return success.
+      // If result_ref is set but status is still 'running', settlement was
+      // interrupted — recover by retrying settlement without regenerating (C30).
+      if (runRow.result_ref) {
+        if (runRow.status === 'completed') {
+          return { status: 'completed', answer: null, trajectory: [], approvalRequest: null, promotionState: null, settled: true, resultRef: runRow.result_ref };
+        }
+        if (runRow.status === 'running') {
+          // Settlement recovery: proceed directly to settlement with existing reference.
+          const recoveredTriggerId = runRow.result_ref.replace(/^trigger:/, '');
+          const settle = await settleExecution(
+            payload.runId,
+            recoveredTriggerId,
+            payload.runId,
+            { status: 'success' },
+            attemptGeneration,
+          );
+          if (!settle.success) {
+            // Settlement recovery failure is retryable — do not release.
+            return {
+              status: 'running',
+              answer: null,
+              trajectory: [],
+              approvalRequest: null,
+              promotionState: null,
+              settled: false,
+              resultRef: runRow.result_ref,
+              error: `Settlement recovery failed: ${settle.error ?? 'unknown'}`,
+            };
+          }
+          return {
+            status: 'completed',
+            answer: null,
+            trajectory: [],
+            approvalRequest: null,
+            promotionState: null,
+            settled: settle.success,
+            resultRef: runRow.result_ref,
+          };
+        }
+        throw new Error('Result already settled');
       }
     }
 
@@ -129,7 +167,7 @@ export const agentLoopTask = task({
     attemptGeneration = claim.dispatchAttempts ?? 0;
 
     // 2. Acknowledge the Trigger.dev worker run id on this admission
-    const ack = await acknowledgeDispatch(payload.runId, triggerRunId);
+    const ack = await acknowledgeDispatch(payload.runId, triggerRunId, attemptGeneration);
     if (!ack.success) {
       if (await assertStillOwner()) {
         await failExecutionAndRelease(payload.runId, 'Dispatch acknowledgement failed', attemptGeneration);
@@ -142,7 +180,7 @@ export const agentLoopTask = task({
     let renewInterval: NodeJS.Timeout | null = null;
     let leaseHealthy = true;
     const renewLease = async () => {
-      const renewed = await renewDispatchLease(payload.runId, 300);
+      const renewed = await renewDispatchLease(payload.runId, 300, attemptGeneration);
       if (!renewed.success) {
         leaseHealthy = false;
         clearInterval(renewInterval!);
@@ -154,6 +192,8 @@ export const agentLoopTask = task({
     if (!leaseHealthy) {
       clearInterval(renewInterval!);
       renewInterval = null;
+      // Initial renewal failure: leave the run running with its reservation
+      // intact so a retry can attempt settlement recovery. Do not release here.
       throw new Error('Lease renewal failed — worker may be stale');
     }
 
@@ -187,6 +227,12 @@ export const agentLoopTask = task({
         payload.modelName,
         runtime.systemInstruction,
       );
+
+      // Confirm ownership after generation — a replacement worker may have
+      // taken over while we were generating. Zero write effects for stale workers.
+      if (!(await assertStillOwner())) {
+        throw new Error('Lost ownership during generation');
+      }
 
       // C06: If lease renewal failed during execution, abort
       if (!leaseHealthy) {
@@ -245,12 +291,23 @@ export const agentLoopTask = task({
         triggerRunId,
         payload.runId, // idempotency key = run id (namespaced by DB)
         { status: result.status }, // C09: no raw answer in financial metadata
+        attemptGeneration,
       );
 
       if (!settle.success) {
         // Settlement failure is retryable: do NOT release credits (reservation
-        // still active). Throw so the caller can retry on the same run.
-        throw new Error(`Settlement failed: ${settle.error ?? 'unknown'}`);
+        // still active). Return pending so the caller can retry settlement
+        // recovery without regenerating (C30).
+        return {
+          status: result.status,
+          answer: result.answer,
+          trajectory: result.trajectory,
+          approvalRequest: result.approvalRequest ?? null,
+          promotionState: result.promotionState ?? null,
+          settled: false,
+          resultRef: `trigger:${triggerRunId}`,
+          error: `Settlement failed: ${settle.error ?? 'unknown'}`,
+        };
       }
 
       return {

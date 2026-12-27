@@ -115,13 +115,15 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 --    Prevents lease expiry from permitting overlapping provider execution (C06).
 CREATE OR REPLACE FUNCTION public.renew_dispatch_lease(
     p_run_id UUID,
-    p_lease_ttl_seconds INTEGER DEFAULT 300
+    p_lease_ttl_seconds INTEGER DEFAULT 300,
+    p_attempt_generation INTEGER DEFAULT NULL
 )
 RETURNS JSONB AS $$
 DECLARE
     v_status TEXT;
     v_leased_until TIMESTAMPTZ;
     v_new_lease TIMESTAMPTZ;
+    v_dispatch_attempts INTEGER;
 BEGIN
     -- Authorization: service_role ***
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -142,7 +144,7 @@ BEGIN
     END IF;
 
     -- Lock run row
-    SELECT status, leased_until INTO v_status, v_leased_until
+    SELECT status, leased_until, dispatch_attempts INTO v_status, v_leased_until, v_dispatch_attempts
     FROM public.conversation_runs
     WHERE id = p_run_id
     FOR UPDATE;
@@ -153,6 +155,18 @@ BEGIN
             'error', 'Run not found',
             'run_id', p_run_id::text
         );
+    END IF;
+
+    -- R5: Bind renewal to the current attempt generation under the lock.
+    -- Only enforce when a generation is explicitly supplied (worker path).
+    IF p_attempt_generation IS NOT NULL THEN
+        IF COALESCE(v_dispatch_attempts, 0) != p_attempt_generation THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Stale worker: attempt generation changed',
+                'run_id', p_run_id::text
+            );
+        END IF;
     END IF;
 
     -- Only running runs with an active lease can be renewed
@@ -249,7 +263,8 @@ CREATE OR REPLACE FUNCTION public.settle_execution(
     p_run_id UUID,
     p_trigger_run_id TEXT,
     p_idempotency_key TEXT,
-    p_metadata JSONB DEFAULT '{}'::jsonb
+    p_metadata JSONB DEFAULT '{}'::jsonb,
+    p_attempt_generation INTEGER DEFAULT NULL
 )
 RETURNS JSONB AS $$
 DECLARE
@@ -260,8 +275,10 @@ DECLARE
     v_reservation_status TEXT;
     v_current_balance INTEGER;
     v_reserved INTEGER;
+    v_dispatch_attempts INTEGER;
+    v_leased_until TIMESTAMPTZ;
 BEGIN
-    -- Authorization: service_role only
+    -- Authorization: service_role ***
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
         RETURN jsonb_build_object(
             'success', false,
@@ -333,6 +350,30 @@ BEGIN
             'error', 'Run not running',
             'run_id', p_run_id::text,
             'status', v_status
+        );
+    END IF;
+
+    -- R5: Bind settlement to the current attempt generation under the lock.
+    -- Only enforce when a generation is explicitly supplied (worker path).
+    SELECT dispatch_attempts, leased_until INTO v_dispatch_attempts, v_leased_until
+    FROM public.conversation_runs
+    WHERE id = p_run_id;
+
+    IF p_attempt_generation IS NOT NULL THEN
+        IF COALESCE(v_dispatch_attempts, 0) != p_attempt_generation THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Stale worker: attempt generation changed',
+                'run_id', p_run_id::text
+            );
+        END IF;
+    END IF;
+
+    IF v_leased_until IS NOT NULL AND v_leased_until <= NOW() THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Lease expired or absent',
+            'run_id', p_run_id::text
         );
     END IF;
 
@@ -484,8 +525,8 @@ GRANT EXECUTE ON FUNCTION public.claim_dispatch(uuid, integer) TO service_role;
 REVOKE ALL ON FUNCTION public.reconcile_abandoned_dispatches() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.reconcile_abandoned_dispatches() TO service_role;
 
-REVOKE ALL ON FUNCTION public.settle_execution(uuid, text, text, jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.settle_execution(uuid, text, text, jsonb) TO service_role;
+REVOKE ALL ON FUNCTION public.settle_execution(uuid, text, text, jsonb, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.settle_execution(uuid, text, text, jsonb, integer) TO service_role;
 
-REVOKE ALL ON FUNCTION public.renew_dispatch_lease(uuid, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.renew_dispatch_lease(uuid, integer) TO service_role;
+REVOKE ALL ON FUNCTION public.renew_dispatch_lease(uuid, integer, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.renew_dispatch_lease(uuid, integer, integer) TO service_role;
