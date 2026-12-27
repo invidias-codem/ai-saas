@@ -164,6 +164,7 @@
       "card4Body": "Every memory write is signed. Every knowledge graph mutation is traceable. Audit logs prove your AI's reasoning chain for compliance reviews, HIPAA safeguards, and forensic analysis."
     },
     "expert": {
+      "consultationPaused": "Consultations are temporarily unavailable. No prompt will be sent.",
       "badge": "Expert as a Service",
       "headline1": "Rentable intellect.",
       "headline2": "Precision execution.",
