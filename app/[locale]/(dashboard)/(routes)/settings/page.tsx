@@ -108,8 +108,9 @@ export default async function SettingsPage({ params }: RouteParams) {
     email: (githubRow?.metadata as any)?.github_email ?? null,
   };
   const trelloStatus = {
-    connected: trelloRow?.isConnected === true && !!trelloRow?.accessToken,
-    username: trelloRow?.username ?? null,
+    hasStoredCredential: !!trelloRow?.accessToken,
+    connected: false,
+    username: null,
   };
 
   return (

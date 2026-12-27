@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -35,6 +35,10 @@ interface Props {
 function IntegrationsInner({ initialGithub, initialTrello }: Props) {
   const searchParams = useSearchParams();
   const [repoSelectorOpen, setRepoSelectorOpen] = useState(false);
+  const [trelloStored, setTrelloStored] = useState(!!(initialTrello.connected || initialTrello.hasStoredCredential));
+  const [trelloMessage, setTrelloMessage] = useState("");
+  const [trelloBusy, setTrelloBusy] = useState(false);
+  const trelloRequest = useRef(0);
   const [githubChecking, setGithubChecking] = useState(false);
   const [githubError, setGithubError] = useState<string | null>(null);
   const [githubStatus, setGithubStatus] = useState(
@@ -59,8 +63,8 @@ function IntegrationsInner({ initialGithub, initialTrello }: Props) {
       label: "Trello",
       description: "Manage projects and tasks",
       icon: "Trello",
-      connected: initialTrello.connected,
-      username: initialTrello.username,
+      connected: false,
+      username: null,
       color: "text-blue-600",
       bgColor: "bg-blue-600/10",
     },
@@ -102,6 +106,32 @@ function IntegrationsInner({ initialGithub, initialTrello }: Props) {
     void Promise.resolve().then(() => refreshGitHub());
   }, [refreshGitHub]);
 
+  const verifyTrello = useCallback(async (operation: "status" | "connect" | "disconnect", payload?: object) => {
+    const request = ++trelloRequest.current;
+    setTrelloBusy(true);
+    try {
+      const response = await fetch("/api/integrations/trello/" + operation, {
+        method: operation === "status" ? "GET" : "POST", cache: "no-store",
+        ...(payload && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+      });
+      const result = await response.json();
+      if (trelloRequest.current !== request) return;
+      const verified = response.ok && result.status === "connected_verified" && result.connected === true;
+      if (typeof result.hasStoredCredential === "boolean") setTrelloStored(result.hasStoredCredential);
+      setIntegrations(prev => prev.map(item => item.id === "trello"
+        ? { ...item, connected: verified, username: verified ? result.username : null } : item));
+      setTrelloMessage(verified ? "Verified with Trello as " + result.username :
+        result.status === "revocation_pending" ? "Local access stopped. Retry Disconnect to revoke the Trello token." :
+        result.status === "expired_reconnect_required" ? "Trello denied access. Remove the old connection before reconnecting." :
+        result.status === "not_connected" ? "Trello is disconnected." :
+        "Trello could not confirm the change. Refresh Settings and try again.");
+    } catch {
+      if (trelloRequest.current === request) setTrelloMessage("Trello status unavailable. Refresh Settings to retry.");
+    } finally {
+      if (trelloRequest.current === request) setTrelloBusy(false);
+    }
+  }, []);
+
   // OAuth callbacks, via useSearchParams instead of raw window.location.
   useEffect(() => {
     // Success is already verified against GitHub by refreshGitHub.
@@ -122,30 +152,19 @@ function IntegrationsInner({ initialGithub, initialTrello }: Props) {
       window.history.replaceState({}, "", window.location.pathname);
     }
 
-    // Trello: ?trello=connect + token in hash fragment
     if (searchParams.get("trello") === "connect" && window.location.hash) {
-      const tokenMatch = window.location.hash.match(/token=([^&]+)/);
-      if (tokenMatch) {
-        const token = tokenMatch[1];
-        fetch("/api/integrations/trello/connect", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token }),
-        })
-          .then((res) => {
-            if (res.ok) {
-              setIntegrations((prev) =>
-                prev.map((int) => (int.id === "trello" ? { ...int, connected: true } : int))
-              );
-            }
-          })
-          .catch((error) => console.error("Error connecting Trello:", error))
-          .finally(() => {
-            window.history.replaceState({}, "", window.location.pathname);
-          });
+      const token = new URLSearchParams(window.location.hash.slice(1)).get("token");
+      const state = searchParams.get("state");
+      window.history.replaceState({}, "", window.location.pathname);
+      if (token && state) {
+        void Promise.resolve().then(() => verifyTrello("connect", { token, state }));
+      } else {
+        void Promise.resolve().then(() => setTrelloMessage("Trello authorization was incomplete."));
       }
+    } else if (initialTrello.hasStoredCredential || initialTrello.connected) {
+      void Promise.resolve().then(() => verifyTrello("status"));
     }
-  }, [searchParams]);
+  }, [searchParams, initialTrello.hasStoredCredential, initialTrello.connected, verifyTrello]);
 
   const onConnect = (integrationId: string) => {
     if (integrationId === "github") {
@@ -156,6 +175,7 @@ function IntegrationsInner({ initialGithub, initialTrello }: Props) {
   };
 
   const onDisconnect = async (integrationId: string) => {
+    if (integrationId === "trello") return verifyTrello("disconnect");
     if (integrationId === "github") {
       try {
         const response = await fetch("/api/integrations/github/disconnect", { method: "POST" });
@@ -196,6 +216,11 @@ function IntegrationsInner({ initialGithub, initialTrello }: Props) {
                 <div className="min-w-0 flex-1">
                   <p className="font-semibold text-sm">{integration.label}</p>
                   <p className="text-muted-foreground text-xs break-words">{integration.description}</p>
+                  {integration.id === "trello" && (
+                    <p role="status" className="mt-2 text-xs break-words">
+                      {trelloBusy ? "Checking Trello…" : trelloMessage}
+                    </p>
+                  )}
                   {integration.id === "github" && (
                     <p role="status" className="mt-2 text-xs text-muted-foreground break-words">
                       {githubChecking ? "Checking GitHub connection…" :
@@ -216,7 +241,11 @@ function IntegrationsInner({ initialGithub, initialTrello }: Props) {
               </div>
 
               <div className="flex w-full min-w-0 shrink-0 flex-col items-stretch gap-2 sm:w-auto sm:items-end">
-                {integration.connected ? (
+                {integration.id === "trello" && trelloStored && !integration.connected ? (
+                  <Button variant="outline" size="sm" disabled={trelloBusy} onClick={() => onDisconnect("trello")}>
+                    Disconnect
+                  </Button>
+                ) : integration.connected ? (
                   <div className="flex w-full min-w-0 flex-col items-stretch gap-2 sm:w-auto sm:items-end">
                     <div className="flex items-center gap-x-2 bg-green-500/10 text-green-500 px-3 py-1 rounded-full text-xs font-bold">
                       <span className="w-2 h-2 rounded-full bg-green-500" />
@@ -228,7 +257,7 @@ function IntegrationsInner({ initialGithub, initialTrello }: Props) {
                           Manage Repos
                         </Button>
                       )}
-                      <Button variant="ghost" size="sm" className="text-destructive h-9 min-w-0 flex-1 text-xs sm:h-7 sm:flex-none" onClick={() => onDisconnect(integration.id)}>
+                      <Button variant="ghost" size="sm" className="text-destructive h-9 min-w-0 flex-1 text-xs sm:h-7 sm:flex-none" disabled={integration.id === "trello" && trelloBusy} onClick={() => onDisconnect(integration.id)}>
                         Disconnect
                       </Button>
                     </div>
@@ -242,7 +271,7 @@ function IntegrationsInner({ initialGithub, initialTrello }: Props) {
                       </Button>
                     )}
                     <Button size="sm" variant="outline" className="min-w-0 flex-1 sm:flex-none"
-                      disabled={integration.id === "github" && githubChecking}
+                      disabled={integration.id === "github" ? githubChecking : trelloBusy}
                       onClick={() => onConnect(integration.id)}>
                       {integration.id === "github"
                         ? (githubStatus === "not_connected" ? "Connect GitHub" : "Reconnect GitHub")

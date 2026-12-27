@@ -99,6 +99,9 @@ export const envSchema = z.object({
   RAG_SIMILARITY_THRESHOLD: z.string().optional().default('0.6'),
 
   // Zapier Integration
+  TRELLO_API_KEY: z.string().optional(),
+  NEXT_PUBLIC_TRELLO_API_KEY: z.string().optional(),
+  ENCRYPTION_KEY: z.string().optional(),
   ZAPIER_CLIENT_ID: z.string().optional(),
   ZAPIER_CLIENT_SECRET: z.string().optional(),
   ZAPIER_API_KEY: z.string().optional(),
