@@ -95,6 +95,14 @@ test('stale handoff metadata cannot certify a compaction retry', async () => {
   expect(session.checkpoint.nextActionableTask).toBe('New unresolved obligation');
 });
 
+test('disabled network prompts cannot fabricate local context', async () => {
+  const file = join(root, 'no-prompt.json');
+  await expect(execute('bash', ['lib/cli/orchestrator.sh', 'prompt', 'hello'], {
+    cwd: process.cwd(), env: { ...process.env, LATTICE_CONTEXT_FILE: file },
+  })).rejects.toMatchObject({ code: 1 });
+  await expect(fs.lstat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 test('orchestrator flushes only after successful SHS compaction at the existing threshold', async () => {
   const home = join(root, 'home');
   const contextFile = join(root, 'context.json');
@@ -105,7 +113,7 @@ test('orchestrator flushes only after successful SHS compaction at the existing 
   const curl = join(fakeBin, 'curl');
   await fs.writeFile(curl, '#!/usr/bin/env bash\nprintf "data: hello\\n\\n"\n', { mode: 0o755 });
 
-  await execute('bash', ['lib/cli/orchestrator.sh', 'prompt', 'hello'], {
+  await execute('bash', ['lib/cli/orchestrator.sh', 'checkpoint', 'hello'], {
     cwd: process.cwd(),
     env: {
       ...process.env,
@@ -140,7 +148,7 @@ test('checkpoint failure and recursive compaction preserve existing context', as
   const curl = join(fakeBin, 'curl');
   await fs.writeFile(curl, '#!/usr/bin/env bash\nprintf "data: hello\\n\\n"\n', { mode: 0o755 });
 
-  await expect(execute('bash', ['lib/cli/orchestrator.sh', 'prompt', 'hello'], {
+  await expect(execute('bash', ['lib/cli/orchestrator.sh', 'checkpoint', 'hello'], {
     cwd: process.cwd(),
     env: {
       ...process.env,
