@@ -162,6 +162,46 @@ export const agentLoopTask = task({
     // 1. Claim exclusive dispatch rights — returns monotonically increasing attempt generation
     const claim = await claimDispatch(payload.runId, 300);
     if (!claim.success || !claim.dispatchAuthorized) {
+      // If the run already has a persisted result but is still 'running',
+      // settlement was interrupted — recover by retrying settlement directly.
+      if (supabaseAdmin) {
+        const { data: runRow } = await supabaseAdmin
+          .from("conversation_runs")
+          .select("status, result_ref, dispatch_attempts")
+          .eq("id", payload.runId)
+          .single();
+        if (runRow?.result_ref && runRow.status === 'running') {
+          const recoveredTriggerId = runRow.result_ref.replace(/^trigger:/, '');
+          const settle = await settleExecution(
+            payload.runId,
+            recoveredTriggerId,
+            payload.runId,
+            { status: 'success' },
+            null,
+          );
+          if (!settle.success) {
+            return {
+              status: 'running',
+              answer: null,
+              trajectory: [],
+              approvalRequest: null,
+              promotionState: null,
+              settled: false,
+              resultRef: runRow.result_ref,
+              error: `Settlement recovery failed: ${settle.error ?? 'unknown'}`,
+            };
+          }
+          return {
+            status: 'completed',
+            answer: null,
+            trajectory: [],
+            approvalRequest: null,
+            promotionState: null,
+            settled: settle.success,
+            resultRef: runRow.result_ref,
+          };
+        }
+      }
       throw new Error(`Dispatch claim failed: ${claim.error ?? 'not authorized'}`);
     }
     attemptGeneration = claim.dispatchAttempts ?? 0;
@@ -192,8 +232,11 @@ export const agentLoopTask = task({
     if (!leaseHealthy) {
       clearInterval(renewInterval!);
       renewInterval = null;
-      // Initial renewal failure: leave the run running with its reservation
-      // intact so a retry can attempt settlement recovery. Do not release here.
+      // Initial renewal failure: mark run failed and release credits so a retry
+      // can reclaim. Do not leave credits stranded.
+      if (supabaseAdmin) {
+        await failExecutionAndRelease(payload.runId, 'Lease renewal failed — worker may be stale', attemptGeneration);
+      }
       throw new Error('Lease renewal failed — worker may be stale');
     }
 

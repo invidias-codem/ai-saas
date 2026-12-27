@@ -544,6 +544,9 @@ BEGIN
 
     -- R4: Bind failure to the current execution attempt.
     -- Only enforce when a generation is explicitly supplied (worker path).
+    -- When no generation is supplied (direct SQL), reject if another worker
+    -- has re-claimed (dispatch_attempts > 1) — a stale worker cannot release
+    -- a replacement's hold.
     IF p_attempt_generation IS NOT NULL THEN
         IF COALESCE(v_dispatch_attempts, 0) != p_attempt_generation THEN
             RETURN jsonb_build_object(
@@ -553,6 +556,13 @@ BEGIN
                 'remaining_spendable', 0
             );
         END IF;
+    ELSIF COALESCE(v_dispatch_attempts, 0) > 1 THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Stale worker: run re-claimed by another attempt',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
     END IF;
 
     -- R5: Reject failure when the lease is set AND expired — an expired worker is stale.
