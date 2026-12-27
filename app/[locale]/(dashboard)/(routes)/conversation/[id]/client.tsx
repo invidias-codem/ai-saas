@@ -260,7 +260,8 @@ function ConversationPage({
   const style = useNoteStyle(Boolean(weaverHome));
   const [draft, setDraft] = useState<Draft | null>(null);
   const [generating, setGenerating] = useState(false);
-  const { agentMode } = useModel(); // Use Agentic Mode Context
+  const { agentMode: manualMode } = useModel();
+  const agentMode = weaverHome ? undefined : manualMode;
   const [messages, setMessages] = useState<Message[]>(() => 
     initialMessages.map(msg => ({
       ...msg,
@@ -517,7 +518,11 @@ function ConversationPage({
             <SheetTitle className="mb-4">Options</SheetTitle>
             <SheetDescription className="sr-only">Conversation mode, memory, and connections.</SheetDescription>
             <div className="space-y-4">
-              <ModelToggle disabled={loading || streaming} />
+              {weaverHome ? (
+                <p className="text-sm text-muted-foreground">Weaver picks a model automatically for each request.</p>
+              ) : (
+                <ModelToggle disabled={loading || streaming} />
+              )}
               <RuntimeStatusBar
                 agentMode={agentMode}
                 loading={loading}

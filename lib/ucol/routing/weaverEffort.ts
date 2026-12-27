@@ -20,11 +20,12 @@ export function assessWeaverEffort(prompt: string, files = 0, bytes = 0): Weaver
   const steps = (text.match(/\b(then|after that|finally|next,|em seguida|depois|por fim)\b|(?:^|\n)\s*\d+[.)]\s/g) ?? []).length;
   const analysis = /\b(compare|analy[sz]e|evaluate|investigate|research|optimi[sz]e|audit|design|assess|synthesi[sz]e|analise|planeje|investigue|pesquise)\b/.test(text);
   const hard = /\b(prove|derive|debug|diagnose|refactor|implement|root cause|trade[ -]?offs?|multi[ -]?step|architecture review|step[ -]by[ -]step proof|demonstre|diagnostique|causa raiz)\b/.test(text);
-  const constraints = /\b(budget|constraints?|itinerary|deductibles?|coverage|quotes?|costs?|evidence|citations?|sources?|alternatives?|risks?|roteiro|orçamento|cobertura|fontes)\b/.test(text);
+  const constraints = /\b(budget|constraints?|itinerary|deductibles?|coverage|quotes?|costs?|evidence|citations?|sources?|alternatives?|risks?|roteiro|orçamento|cobertura|fontes)\b/.test(text) ||
+    /[$€£¥]\s*\d|\b\d+(?:[.,]\d+)*[ -]?(?:usd|eur|brl|dollars?|days?|nights?|dias?|noites?)\b/.test(text);
   const score = queryComplexity(text);
   if (longForm || (steps >= 2 && (analysis || hard)) || (text.length > 12000 && (analysis || hard))) return 'extended';
   if (hard || steps >= 2 || (analysis && (constraints || steps > 0 || text.length >= 55)) ||
-      (constraints && /\b(plan|recommend|rank|build|create|optimi[sz]e)\b/.test(text)) ||
+      (constraints && /\b(plan|planning|recommend|rank|build|create|organize|optimi[sz]e)\b/.test(text)) ||
       score >= 0.45 || text.length > 3000 || files > 1 || bytes > 2 * 1024 * 1024) return 'complex';
   return 'quick';
 }

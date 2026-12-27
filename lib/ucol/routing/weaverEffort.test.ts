@@ -14,7 +14,7 @@ function route(prompt: string, authorizedMode: 'quality' | 'agentic' | 'fast' = 
   return { plan, decision };
 }
 
-test.each(['hello', 'How are you?', 'What is deep research?', 'Compare 4 and 6', 'Use simple words',
+test.each(['hello', 'How are you?', 'What is deep research?', 'Compare 4 and 6', 'Help me plan a weekend trip', 'How much is $30 in cents?', 'Use simple words',
   'Check my grammar', 'Olá, tudo bem?', 'Help me make a shopping list'])('ordinary turn stays quick in an agent-capable workspace: %s', prompt => {
   const { plan, decision } = route(prompt, 'agentic');
   expect(plan).toEqual({ mode: 'fast', effort: 'quick' });
@@ -25,6 +25,8 @@ test.each(['hello', 'How are you?', 'What is deep research?', 'Compare 4 and 6',
 });
 test.each(['Debug this async race', 'Compare the deductibles and coverage in these quotes',
   'Plan a five-day itinerary on a budget', 'Analise os riscos e compare a cobertura',
+  'Plan a 10 day trip to Tokyo and Kyoto under $3500 including flights, food, train tickets and hotels',
+  'Plan a trip for under $900', 'Plan a 4-night getaway', 'Planeje uma viagem de 5 dias',
   'Prove the result by induction'])('complex text upgrades without tool authority: %s', prompt => {
   const { plan, decision } = route(prompt, 'fast');
   expect(plan).toEqual({ mode: 'quality', effort: 'complex' });
