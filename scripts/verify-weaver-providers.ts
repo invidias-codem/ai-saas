@@ -42,7 +42,7 @@ async function verify() {
   check('Redis', !!(settings.UPSTASH_REDIS_REST_URL && settings.UPSTASH_REDIS_REST_TOKEN), 'presence only');
   check('Adaptive media', settings.WEAVER_ADAPTIVE_GENERATION === 'true' &&
     /^[1-9]\d{0,5}$/.test(settings.WEAVER_GENERATION_CREDITS_PER_USD ?? ''), 'flag and rate');
-  if (!worker) {
+  if (!worker || settings.GOOGLE_API_KEY) {
     const google = settings.GOOGLE_API_KEY;
     check(GEMINI_FALLBACK, !!google && await verifyGeminiAccess(google).then(() => true, () => false));
   }

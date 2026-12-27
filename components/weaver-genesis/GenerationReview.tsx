@@ -250,6 +250,9 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
             : plan.quote.credits + (plan.quote.credits === 1 ? ' credit' : ' credits')}</>
           : !prompt.trim() ? 'Enter a description to see your cost.' : 'Check your settings and description length.'}
       </p>}
+      {pending && (video || format === 'code' || format === 'music' || plan?.target === 'image') && (
+        <p role="status">Creating this can take longer than a chat reply. You only need to submit once.</p>
+      )}
       {error && <p role="alert">{error}</p>}
       <div className="review-actions">
         {draft.prompt.trim() && <button type="button" onClick={chatOnly}>Send original as chat</button>}

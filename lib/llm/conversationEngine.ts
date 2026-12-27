@@ -1,3 +1,4 @@
+import type { WeaverEffort } from '@/lib/ucol/routing/weaverEffort';
 import { styleGuidance, type Style } from '@/lib/ucol/routing/weaverStyle';
 import { z } from "zod";
 import { waitUntil } from "@vercel/functions";
@@ -96,6 +97,7 @@ export type ConversationRequest = z.infer<typeof ConversationRequestSchema>;
 
 
 export type ConversationEngineOptions = {
+  weaverEffort?: WeaverEffort;
   responseStyle?: Style;
   /** Request deadline/disconnect, propagated to inference and response streams. */
   signal?: AbortSignal;
@@ -731,7 +733,9 @@ export async function generateConversationReply(
   let confidenceSignal = preparedContext.routing.confidenceSignal;
   let confidenceOverrideApplied = false;
 
-  if (agentMode === 'fast' && confidenceSignal) {
+  // A weak match to unrelated memory is not a reason to turn a
+  // simple Weaver turn into a slower inference. Respect persona floors.
+  if (agentMode === 'fast' && confidenceSignal && !options.weaverEffort) {
     try {
       if (confidenceSignal.recommendedTier !== 'gemini-flash') {
         const upgradeMode = confidenceSignal.recommendedTier === 'claude-sonnet'
@@ -933,7 +937,11 @@ export async function generateConversationReply(
       },
       messages: history,
       systemInstruction: enhancedSystemInstruction,
-      options: { temperature: 0.9, maxTokens: 2048 },
+      options: {
+        temperature: 0.9,
+        maxTokens: options.weaverEffort === 'extended' ? 12288 : options.weaverEffort === 'complex' ? 6144 : 2048,
+        enableThinking: options.weaverEffort === 'complex' || options.weaverEffort === 'extended',
+      },
       googleKey: nativeProviderKeys.google,
       signal: options.signal,
       requestId: options.requestId,

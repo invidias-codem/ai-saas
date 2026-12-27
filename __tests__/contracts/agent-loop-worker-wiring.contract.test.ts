@@ -24,6 +24,9 @@ jest.mock('@/lib/env', () => ({ env: { TRIGGER_SECRET_KEY: 'fixture' } }));
 jest.mock('@/lib/conversations/weaver', () => ({
   findOwnedWeaverThread: jest.fn(async () => ({ workspace: { id: 'ws1' } })),
 }));
+jest.mock('@/lib/ucol/runtimeContextResolver', () => ({
+  resolveRuntimeContext: jest.fn(async () => ({ mode: 'agentic', workspaceId: 'ws1' })),
+}));
 jest.mock('@/lib/security/creationPlan', () => ({ requireCreationPlan: jest.fn() }));
 jest.mock('@/lib/subscription/credits', () => ({ calculateInteractionCost: () => 5, getUserCredits: async () => 10 }));
 jest.mock('@/lib/credits', () => ({
@@ -60,7 +63,7 @@ it('binds one run, one manifest and one completed answer to a workspace request'
   expect(await worker(job)).toEqual({ ...scope, text: 'ok' });
   expect(buildAgenticRuntime).toHaveBeenCalledWith(scope);
   expect(mockNim).toHaveBeenCalledWith('plan it', { sessionId: 'ctx' }, 'registry', NIM_MODEL_CODE,
-    expect.stringMatching(/^worker instructions.*Response preference/s));
+    expect.stringMatching(/^worker instructions[\s\S]*Response preference/));
   await expect(worker(job)).rejects.toThrow('already started');
   expect(mockNim).toHaveBeenCalledTimes(1);
   expect(mockSave).toHaveBeenCalledTimes(1);
@@ -135,4 +138,44 @@ it('reuses the durable build store and limits the completed archive to its submi
   (getBuild as jest.Mock).mockResolvedValueOnce({ ...complete, workspace_id: 'other' }).mockResolvedValueOnce(complete);
   expect((await readWeaverJob(scope)).status).toBe(503);
   expect(await readBuild(await readWeaverJob(scope))).toEqual(new Map([['index.ts', 'export {}']]));
+});
+
+jest.mock('@/src/trigger/_analysis', () => ({ analyzeTurn: jest.fn() }));
+
+it('long analysis is a distinct scoped job with no agent tools or extra worker entry', async () => {
+  const { weaverAnalysisTask } = await import('@/src/trigger/agentLoopTask');
+  const { analyzeTurn } = await import('@/src/trigger/_analysis');
+  const input = { ...job, kind: 'weaver-analysis' } as const;
+  const analyze = (weaverAnalysisTask as unknown as { run: typeof worker }).run;
+  (analyzeTurn as jest.Mock).mockResolvedValue({ model: NIM_MODEL_CODE, answer: 'analysis' });
+  expect(await enqueueWeaverJob(input)).toBe(scope.requestId);
+  await expect(worker(job)).rejects.toThrow('Missing admission');
+  expect(await analyze(input)).toEqual({ ...scope, text: 'analysis' });
+  await expect(analyze(input)).rejects.toThrow('already started');
+  expect(buildAgenticRuntime).not.toHaveBeenCalled();
+  expect(mockNim).not.toHaveBeenCalled();
+  expect(mockSave).toHaveBeenCalledTimes(1);
+  expect(spendCreditsAtomic).toHaveBeenCalledTimes(1);
+});
+
+it('never persists or debits an interrupted background analysis', async () => {
+  const { weaverAnalysisTask } = await import('@/src/trigger/agentLoopTask');
+  const { analyzeTurn } = await import('@/src/trigger/_analysis');
+  const input = { ...job, kind: 'weaver-analysis' } as const;
+  const analyze = (weaverAnalysisTask as unknown as { run: typeof worker }).run;
+  (analyzeTurn as jest.Mock).mockRejectedValueOnce(new Error('interrupted'));
+  await enqueueWeaverJob(input);
+  await expect(analyze(input)).rejects.toThrow('interrupted');
+  expect(mockSave).not.toHaveBeenCalled();
+  expect(spendCreditsAtomic).not.toHaveBeenCalled();
+});
+
+it('rechecks revoked tool access on the worker before any model or tool call', async () => {
+  const { resolveRuntimeContext } = await import('@/lib/ucol/runtimeContextResolver');
+  await enqueueWeaverJob(job);
+  (resolveRuntimeContext as jest.Mock).mockResolvedValueOnce({ mode: 'quality', workspaceId: 'ws1' });
+  await expect(worker(job)).rejects.toThrow('permission changed');
+  expect(buildAgenticRuntime).not.toHaveBeenCalled();
+  expect(mockNim).not.toHaveBeenCalled();
+  expect(spendCreditsAtomic).not.toHaveBeenCalled();
 });

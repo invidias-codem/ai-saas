@@ -97,3 +97,26 @@ test.each(['length', undefined, 'content_filter'])('agent never settles an incom
   }));
   await expect(new NvidiaNimProvider('fixture').chatWithTools([])).rejects.toThrow(/incomplete/);
 });
+
+test('NIM 429 honors model-specific Retry-After and the quick fallback does not enable thinking', async () => {
+  const { recordCircuitFailure } = await import('./circuitBreaker');
+  const http = jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('', { status: 429,
+    headers: { 'Retry-After': '12' } })).mockResolvedValueOnce(upstream('reply'));
+  const reply = await executeWithFallback({ primary: primary(NIM_MODEL_LIGHTNING), messages });
+  expect(await new Response(reply.stream).text()).toContain('reply');
+  expect(recordCircuitFailure).toHaveBeenCalledWith('primary:' + NIM_MODEL_LIGHTNING, 12000);
+  expect(http).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(String(http.mock.calls[1][1]?.body))).toMatchObject({
+    model: NIM_MODEL_NEMOTRON_ULTRA, chat_template_kwargs: { enable_thinking: false },
+  });
+});
+
+test('complex turns request internal reasoning but do not expose thinking to users', async () => {
+  const response = new Response('data: {"choices":[{"delta":{"reasoning_content":"private"}}]}\n\n'
+    + 'data: {"choices":[{"delta":{"content":"reply"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  const http = jest.spyOn(global, 'fetch').mockResolvedValueOnce(response);
+  const result = await executeWithFallback({ primary: primary(NIM_MODEL_NEMOTRON_ULTRA), messages,
+    options: { enableThinking: true } });
+  expect(await new Response(result.stream).text()).toBe('reply');
+  expect(JSON.parse(String(http.mock.calls[0][1]?.body)).chat_template_kwargs.enable_thinking).toBe(true);
+});

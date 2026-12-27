@@ -385,6 +385,7 @@ function ConversationPage({
   // --- Core streaming pipeline (T6): input + submit + stream parsing ---
   const {
     responseStyle,
+    progressNote,
     offlineTurns,
     clearOffline,
     userInput,
@@ -897,7 +898,9 @@ function ConversationPage({
             </section>
           )}
 
-          {loading && !streamingContent && <TypingIndicator agentMode={agentMode} />}
+          {loading && !streamingContent && (progressNote
+            ? <p role="status" aria-live="polite" className="mb-4 px-2 text-sm text-muted-foreground">{progressNote}</p>
+            : <TypingIndicator agentMode={agentMode} />)}
 
           {/* Error Message */}
           {error && (

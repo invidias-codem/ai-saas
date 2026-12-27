@@ -42,6 +42,14 @@ interface FallbackHop {
   isAvailable: boolean;
 }
 
+// Respect Retry-After without blocking the current request. Only the throttled
+// NVIDIA model cools down. The next viable route can answer immediately.
+export function throttleDelay(value?: string | null): number {
+  const raw = value?.trim() ?? '';
+  const ms = /^\d+$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 300000) : 10000;
+}
+
 export function isRetryableStatus(err: unknown): boolean {
   const e = err as { status?: number; message?: string };
   const s = e?.status;
@@ -234,7 +242,7 @@ export interface FallbackParams {
   primary: { providerId: string; modelId: string; provider: LLMProvider };
   messages: ChatMessage[];
   systemInstruction?: string;
-  options?: { temperature?: number; maxTokens?: number };
+  options?: { temperature?: number; maxTokens?: number; enableThinking?: boolean };
   googleKey?: string;
   signal?: AbortSignal;
   requestId?: string;
@@ -322,6 +330,7 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
         model: hop.modelId,
         temperature: options?.temperature,
         maxTokens: options?.maxTokens,
+        ...(hop.providerId === 'nvidia-nim' && options?.enableThinking ? { enableThinking: true } : {}),
         signal: attempt.signal,
       });
       // Providers without signal support may return after the caller has gone.
@@ -437,7 +446,9 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
       const credentialFailure = err?.status === 401 || err?.status === 403;
       const retryable = isRetryableStatus(err) || err?.message === 'first_token_timeout';
       if (!retryable && !credentialFailure) throw new Error('Provider rejected the request');
-      await withAbort(recordCircuitFailure(hop.key), signal);
+      const throttled = err?.status === 429 && hop.providerId === 'nvidia-nim';
+      await withAbort(throttled ? recordCircuitFailure(hop.key, throttleDelay(err.retryAfter))
+        : recordCircuitFailure(hop.key), signal);
       replacementError = err instanceof Error ? err : new Error(String(err));
       const errMsg = `[${hop.providerId}] ${Number(err?.status) || 'unavailable'}`;
       perHopErrors.push(errMsg);

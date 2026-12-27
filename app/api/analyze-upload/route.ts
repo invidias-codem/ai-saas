@@ -1,3 +1,4 @@
+import { routeWeaverTurn } from '@/lib/ucol/routing/weaverEffort';
 import { AttachmentReadError } from '@/lib/llm/prepareAttachments';
 import { AuthorizedConversation } from '@/lib/ucol/routing/authorizedConversation';
 import { NextResponse } from 'next/server';
@@ -170,6 +171,12 @@ export async function POST(req: Request) {
     });
     if (scope && resolved.error) return NextResponse.json({ error: 'Context unavailable' }, { status: resolved.error.status });
 
+    const weaverRoute = scope ? routeWeaverTurn({
+      prompt: validationResult.data.messages.at(-1)?.text ?? '',
+      authorizedMode: resolved.mode, profile: resolved.profile,
+      files: multiImages?.length ?? 1, bytes: file?.sizeBytes,
+    }) : undefined;
+    if (weaverRoute) validationResult.data.mode = weaverRoute.mode;
     const routingDecision = buildInitialRoutingDecision({
       request: {
         requestId: crypto.randomUUID(),
@@ -196,8 +203,9 @@ export async function POST(req: Request) {
         createdAt: new Date().toISOString(),
       },
       context: resolved.ucolContext,
-      agentMode: normalized.mode,
+      agentMode: weaverRoute?.mode ?? normalized.mode,
       signals: {
+        weaverRoute,
         hasAttachments: Boolean(validationResult.data.fileData || validationResult.data.fileDataList?.length),
         messageHistoryCount: Array.isArray(validationResult.data.messages) ? validationResult.data.messages.length : 0,
         profile: resolved.profile,
@@ -231,7 +239,8 @@ export async function POST(req: Request) {
         conversationId: scope?.conversationId ?? null,
       },
       {
-        mode: normalized.mode,
+        mode: weaverRoute?.mode ?? normalized.mode,
+        weaverEffort: weaverRoute?.effort,
         signal: req.signal,
         memoryPlan: routingDecision.memoryPlan,
         personaSession,

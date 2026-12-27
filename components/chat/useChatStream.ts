@@ -2,6 +2,7 @@
 
 import { resolveStyle, type Style } from "@/lib/ucol/routing/weaverStyle";
 import { awaitWeaverResult, conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
+import { assessWeaverEffort } from '@/lib/ucol/routing/weaverEffort';
 import { answerOffline, type OfflineTurn } from '@/lib/native/offlineWeaver';
 import { useEffect, useRef, useState } from "react";
 import { Source } from "@/components/chat/SourceDisplay";
@@ -111,6 +112,7 @@ export function useChatStream({
   const [loading, setLoading] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState("");
+  const [progressNote, setProgressNote] = useState("");
 
   // Local turns stay outside messages, including cloud history, session sync,
   // generation context, reactions, rendering of links and approval envelopes.
@@ -182,6 +184,15 @@ export function useChatStream({
     setStreaming(true);
     setStreamingContent("");
 
+    // This local estimate is only for feedback during the initial request.
+    // The server independently resolves permissions, route and credit cost.
+    const effort = weaver ? assessWeaverEffort(trimmedInput, selectedFiles.length + uploadedDocs.length,
+      selectedFiles.reduce((sum, entry) => sum + entry.file.size, 0)) : 'quick';
+    setProgressNote(effort === 'quick' ? "" : "This takes a few steps. I’ll need a little longer than usual.");
+    const delay = weaver && effort === 'quick' ? setTimeout(() => {
+      setProgressNote("This is taking a little longer than usual. I’m still working on it.");
+    }, 7000) : undefined;
+
     const endpoint = weaver
       ? conversationEndpoint
       : (hasFiles ? "/api/analyze-upload" : "/api/chat");
@@ -217,11 +228,14 @@ export function useChatStream({
       });
 
       if (weaver && response.status === 202) {
-        setStreamingContent("Working in the background…");
+        clearTimeout(delay);
+        setProgressNote("This task needs more time. I’m working on it in the background.");
         response = await awaitWeaverResult(response, conversationId, controller.signal);
         setStreamingContent("");
       }
 
+      clearTimeout(delay);
+      setProgressNote("");
       // Clear uploaded docs after successful send
       // Note: We keep uploadedDocs in state for RAG retrieval on follow-up turns
       // The conversation engine uses documentIds to retrieve relevant chunks
@@ -385,6 +399,8 @@ export function useChatStream({
       setError(error.message || "Sorry, something went wrong.");
       setStreaming(false);
     } finally {
+      clearTimeout(delay);
+      setProgressNote("");
       sending.current = false;
       setLoading(false);
       setStreaming(false);
@@ -401,6 +417,7 @@ export function useChatStream({
 
   return {
     responseStyle,
+    progressNote,
     offlineTurns,
     clearOffline: () => setOfflineTurns([]),
     userInput,

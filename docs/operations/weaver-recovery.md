@@ -2,6 +2,16 @@
 
 This change requires both a web release and a matching Trigger.dev worker release. Keep the production media flag unchanged until staging passes. A working catalog lookup does not prove that an account can generate.
 
+## Automatic model selection
+
+Weaver makes a local UCOL decision before calculating the cost of a chat turn. Everyday text uses Lightning with internal reasoning disabled. The same standard text tariff applies when complexity calls for Ultra. The user does not choose a GPU or reprice a retry. The existing plan, tool authorization and confirmed media quote still apply.
+
+The first release uses the existing World Model complexity score together with signals such as multi-step analysis, comparison constraints, debugging, large inputs and multiple images. Explicit full research reports and longer multi-step text jobs use the tool-free `weaver-analysis` task. Only a matching tool request in a permitted profile can start an agent loop. The worker rechecks owner, access, profile and memory scope. Attachments stay on the authorized analysis path. Persona minimums and visual input requirements can override the ordinary text model.
+
+The client estimates complexity for an immediate progress notice. It displays a delay notice after seven seconds on other slow turns. A queue acknowledgment switches to background status. Progress text stays out of the transcript. A 429 on a conversation model sets a cooldown for that model using Retry-After, bounded at five minutes with a ten-second default. Provider-wide quotas still apply.
+
+For staging, compare time to first visible text and total duration for greetings, constraint-heavy comparisons, research reports and visual questions. Track p50 and p95 separately by actual provider, plus 429s, fallbacks, incomplete streams and credit receipts. Do not collect the prompts for this measurement.
+
 ## Request paths
 
 | User action | Execution | What counts as success |
@@ -12,6 +22,7 @@ This change requires both a web release and a matching Trigger.dev worker releas
 | Gemini fallback | Gemini 3.8 Flash after a metadata access check with the selected key | Nonempty visible text with STOP. No failover after visible output |
 | Text documents, Office, text PDFs | Extract bounded text before ordinary inference | Reject empty, oversized or unreadable files |
 | Scanned PDF, native HEIC/HEIF and supported audio or video | Checked Gemini path | No silent conversion to a text-only request |
+| Extended analysis | Trigger task `weaver-analysis` with Ultra and ordinary conversation fallback | Verified text persisted once, without agent tools |
 | Agent work | Trigger task `agent-loop` with the authorized tool registry and Ultra | Persisted final answer. A proposal awaiting approval is not a completion |
 | Code | Fast stays interactive. Full uses `code-builder-orchestrator` | Owned build, terminal success and valid archive files |
 | Adaptive images | Trigger task `weaver-image` using FLUX Schnell or Ideogram v3 Turbo | Reviewed price rechecked on the worker and valid delivery URLs |
@@ -27,7 +38,7 @@ Use the provider dashboards for secrets. Keep environments separate. Match Verce
 | Setting | Vercel | Trigger.dev |
 | --- | --- | --- |
 | `NVIDIA_API_KEY` | Chat and vision | Agents and full builds |
-| `GOOGLE_API_KEY` | Gemini fallback. Also required by the existing Mode A bootstrap | Not needed by the new job handlers |
+| `GOOGLE_API_KEY` | Gemini fallback. Also required by the existing Mode A bootstrap | Optional fallback for background analysis |
 | `REPLICATE_API_TOKEN` | Base credential | Images and default video account |
 | `REPLICATE_API_TOKEN_VIDEO` | Optional video override | Match the submitting video account |
 | `REPLICATE_API_TOKEN_MUSIC` | Optional music override | Unused by these workers |

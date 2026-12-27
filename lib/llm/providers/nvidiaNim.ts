@@ -25,7 +25,7 @@ function formatMessage(msg: ChatMessage, modelId: string) {
 }
 
 export interface NvidiaNimCallOptions extends CompletionOptions {
-  /** Emit reasoning_content / thinking trace into the stream (default: false). */
+  /** Legacy request for internal reasoning. Private deltas are discarded. */
   includeReasoning?: boolean;
   /** Reasoning effort passthrough for models that support it. */
   reasoningEffort?: 'low' | 'medium' | 'high' | 'max';
@@ -170,7 +170,12 @@ export class NvidiaNimProvider implements LLMProvider {
     }
 
     // Nemotron uses enable_thinking in chat_template_kwargs.
-    body.chat_template_kwargs = { enable_thinking: options.includeReasoning === true };
+    // In quick mode the fallback must stay fast too. A different
+    // provider never receives NIM-specific settings.
+    body.chat_template_kwargs = {
+      enable_thinking: options.includeReasoning === true || (options.enableThinking === true &&
+        (modelId === NIM_MODEL_NEMOTRON_ULTRA || modelId === NIM_MODEL_SUPER_VL)),
+    };
     if (options.reasoningEffort) {
       body.reasoning_effort = options.reasoningEffort;
     }
@@ -244,7 +249,7 @@ export class NvidiaNimProvider implements LLMProvider {
       const trimmed = errText.slice(0, 500);
       const isDegraded = response.status === 400 && trimmed.includes('DEGRADED');
       const error = new Error(`NVIDIA NIM error (${response.status})${isDegraded ? ' [DEGRADED]' : ''}`);
-      Object.assign(error, { status: response.status });
+      Object.assign(error, { status: response.status, retryAfter: response.headers.get('retry-after') });
       throw error;
     }
 

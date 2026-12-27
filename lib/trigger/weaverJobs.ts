@@ -16,6 +16,7 @@ export const agentJob = scopeSchema.extend({
   kind: z.literal('agent-loop'), userQuery: z.string().trim().min(1).max(50000),
   style: z.enum(styles),
 }).strict();
+export const analysisJob = agentJob.extend({ kind: z.literal('weaver-analysis') });
 export const imageJob = scopeSchema.extend({
   kind: z.literal('weaver-image'), data: adaptiveRequest,
 }).strict().refine(job => job.data.conversationId === job.conversationId &&
@@ -25,7 +26,7 @@ export const codeJob = scopeSchema.extend({
   mode: z.literal('full'), buildId: z.string().uuid(),
 }).strict();
 export type JobScope = z.infer<typeof scopeSchema>;
-type Job = z.infer<typeof agentJob> | z.infer<typeof imageJob> | z.infer<typeof codeJob>;
+type Job = z.infer<typeof agentJob> | z.infer<typeof analysisJob> | z.infer<typeof imageJob> | z.infer<typeof codeJob>;
 const ttl = 86400;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const keyFor = (j: JobScope) => 'weaver:job:' + digest([j.userId, j.workspaceId, j.conversationId, j.requestId]);
@@ -47,6 +48,7 @@ export async function enqueueFullBuild(scope: JobScope, prompt: string) {
 export async function enqueueWeaverJob(input: Job) {
   if (!env.TRIGGER_SECRET_KEY) return null;
   const job = input.kind === 'agent-loop' ? agentJob.parse(input)
+    : input.kind === 'weaver-analysis' ? analysisJob.parse(input)
     : input.kind === 'weaver-image' ? imageJob.parse(input) : codeJob.parse(input);
   const redis = Redis.fromEnv();
   const key = keyFor(job);

@@ -13,6 +13,7 @@
  * See: research/world-model/ML_ARCHITECTURE.md
  */
 
+import { queryComplexity } from '@/lib/ucol/routing/queryComplexity'
 import { DecisionTreeEngine } from './DecisionTreeEngine'
 import { ModelStore } from './ModelStore'
 import type { DecisionTree, RoutingFeatures, FeatureVector } from './types'
@@ -64,7 +65,6 @@ const DOMAIN_PATTERNS: Record<string, RegExp> = {
 const RECENCY_PATTERNS = /\b(today|yesterday|now|current|recent|latest|just|this week|this month|2024|2025|2026|live|real-time)\b/i
 const REASONING_PATTERNS = /\b(why|because|therefore|logic|prove|deduce|infer|conclude|should|would|if.*then|analyze|evaluate|compare)\b/i
 const CODE_PATTERNS = /\b(code|function|bug|debug|implement|refactor|test|algorithm|class|interface|type|async|await|import|export)\b/i
-const TECHNICAL_TERMS = /\b(api|sdk|oauth|jwt|vector|embedding|neural|gradient|transformer|llm|nlp|http|rest|graphql|supabase|postgres)\b/gi
 
 /**
  * Classify query domain from text.
@@ -89,25 +89,6 @@ function encodeDomain(domain: string): number {
     product:        0.6,
   }
   return map[domain] ?? 0.4
-}
-
-/**
- * Compute query complexity score [0, 1].
- * Based on token count, sentence nesting, and technical term density.
- */
-function queryComplexity(query: string): number {
-  const tokens = query.split(/\s+/).length
-  const tokenScore = Math.min(1, tokens / 100)
-
-  // Nested clause count (heuristic: count conjunctions + subordinators)
-  const clauseMarkers = (query.match(/\b(that|which|where|when|because|if|although|however|therefore|while|whereas)\b/gi) ?? []).length
-  const clauseScore = Math.min(1, clauseMarkers / 5)
-
-  // Technical term density
-  const techTerms = (query.match(TECHNICAL_TERMS) ?? []).length
-  const techScore = Math.min(1, techTerms / 5)
-
-  return (tokenScore * 0.4 + clauseScore * 0.3 + techScore * 0.3)
 }
 
 /**
