@@ -188,7 +188,7 @@ describe('WEK-01C — Durable execution fault injection', () => {
         expect(claim2.success).toBe(true);
 
         // Acknowledge and settle normally
-        const ack = await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_e2e_lost_ack']);
+        const ack = await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_e2e_lost_ack', claim2.dispatch_attempts]);
         expect(ack.success).toBe(true);
 
         await client.query(
@@ -196,7 +196,7 @@ describe('WEK-01C — Durable execution fault injection', () => {
           ['trigger:tr_run_e2e_lost_ack', runId]
         );
 
-        const settle = await callRpc(client, 'settle_execution', [runId, 'tr_run_e2e_lost_ack', runId, '{}']);
+        const settle = await callRpc(client, 'settle_execution', [runId, 'tr_run_e2e_lost_ack', runId, '{}', claim2.dispatch_attempts]);
         expect(settle.success).toBe(true);
 
         const { balance, reserved } = await getBalance(client, userId);
@@ -238,11 +238,11 @@ describe('WEK-01C — Durable execution fault injection', () => {
         expect(claim2.success).toBe(true);
 
         // Re-acknowledge (worker is back) — sets status back to running
-        const ack2 = await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_e2e_interrupted']);
+        const ack2 = await callRpc(client, 'acknowledge_dispatch', [runId, 'tr_run_e2e_interrupted', claim2.dispatch_attempts]);
         expect(ack2.success).toBe(true);
 
         // No result_ref → settlement should fail closed
-        const settle = await callRpc(client, 'settle_execution', [runId, 'tr_run_e2e_interrupted', runId, '{}']);
+        const settle = await callRpc(client, 'settle_execution', [runId, 'tr_run_e2e_interrupted', runId, '{}', claim2.dispatch_attempts]);
         expect(settle.success).toBe(false);
         expect(settle.error).toBe('No persisted completion result');
 

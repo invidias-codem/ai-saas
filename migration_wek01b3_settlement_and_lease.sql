@@ -113,10 +113,11 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 -- 2b. renew_dispatch_lease — extend lease on a running run (worker heartbeats)
 --    Only 'running' runs with an active lease can be renewed.
 --    Prevents lease expiry from permitting overlapping provider execution (C06).
+--    No parameter defaults: the 2-arg compatibility wrapper below supplies them.
 CREATE OR REPLACE FUNCTION public.renew_dispatch_lease(
     p_run_id UUID,
-    p_lease_ttl_seconds INTEGER DEFAULT 300,
-    p_attempt_generation INTEGER DEFAULT NULL
+    p_lease_ttl_seconds INTEGER,
+    p_attempt_generation INTEGER
 )
 RETURNS JSONB AS $$
 DECLARE
@@ -363,6 +364,8 @@ BEGIN
 
     -- R5: Bind settlement to the current attempt generation under the lock.
     -- Only enforce when a generation is explicitly supplied (worker path).
+    -- Direct SQL calls without a generation are allowed only if no other worker
+    -- has re-claimed (dispatch_attempts <= 1).
     SELECT dispatch_attempts, leased_until INTO v_dispatch_attempts, v_leased_until
     FROM public.conversation_runs
     WHERE id = p_run_id;
@@ -375,6 +378,12 @@ BEGIN
                 'run_id', p_run_id::text
             );
         END IF;
+    ELSIF COALESCE(v_dispatch_attempts, 0) > 1 THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Attempt generation required after reclaim',
+            'run_id', p_run_id::text
+        );
     END IF;
 
     IF v_leased_until IS NOT NULL AND v_leased_until <= NOW() THEN

@@ -196,6 +196,7 @@ DECLARE
     v_reserved INTEGER;
     v_stored_trigger_id TEXT;
     v_dispatch_attempts INTEGER;
+    v_leased_until TIMESTAMPTZ;
 BEGIN
     -- Authorization: service_role ***
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -225,7 +226,8 @@ BEGIN
 
     -- R5: Bind acknowledgement to the current attempt generation.
     -- Only enforce when a generation is explicitly supplied (worker path).
-    -- Direct SQL calls without a generation are allowed (backward compat).
+    -- Direct SQL calls without a generation are allowed only if no other worker
+    -- has re-claimed (dispatch_attempts <= 1).
     IF p_attempt_generation IS NOT NULL THEN
         IF COALESCE(v_dispatch_attempts, 0) != p_attempt_generation THEN
             RETURN jsonb_build_object(
@@ -235,6 +237,26 @@ BEGIN
                 'remaining_spendable', 0
             );
         END IF;
+    ELSIF COALESCE(v_dispatch_attempts, 0) > 1 THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Attempt generation required after reclaim',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
+    END IF;
+
+    -- R5: Reject acknowledgement when the lease is set AND expired — an expired
+    -- worker is stale and cannot re-acknowledge. A NULL lease (no claim yet) is
+    -- allowed for direct SQL calls.
+    SELECT leased_until INTO v_leased_until FROM public.conversation_runs WHERE id = p_run_id;
+    IF v_leased_until IS NOT NULL AND v_leased_until <= NOW() THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Lease expired or absent',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
     END IF;
 
     -- D01: reject terminal states — no resurrection
