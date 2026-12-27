@@ -2,7 +2,8 @@ import { Metadata } from "next";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { BlogCard } from "@/components/blog/blog-card";
-import { NewsletterCTA } from "@/components/blog/newsletter-cta";
+import { BlogFollow } from "@/components/blog/blog-follow";
+import { getSiteUrl } from "@/lib/site-url";
 import { getAllPosts, getFeaturedPosts } from "@/lib/blog/mdx";
 import { BLOG_CATEGORIES, BlogCategory } from "@/lib/blog/types";
 import { cn } from "@/lib/utils";
@@ -19,48 +20,23 @@ const SERIES_LINKS = Object.entries(SERIES_DISPLAY).map(([slug, name]) => ({
   name,
 }));
 
+const title = "Personal AI, Weaver and Lattice OS | Lattice Systems Blog";
+const description = "Practical guides to AI memory and privacy, research explained in plain language, and updates on Weaver and the devices we’re exploring at Lattice Systems.";
+const blogUrl = `${getSiteUrl()}/en/blog`;
+
 export const metadata: Metadata = {
-  title: "Blog | Lattice OS — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-  description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
-  keywords: [
-    "deterministic AI",
-    "UCOL",
-    "multi-model routing",
-    "sovereign AI",
-    "telemetry",
-    "data refinery",
-    "persona architecture",
-    "Chameleon Consultant",
-    "Weaver Code",
-    "memory-native AI",
-    "agentic workflows",
-    "LLM orchestration",
-    "context firewall",
-    "post-generation critic",
-    "Delta Engine",
-    "World Model",
-    "Lattice OS"
-  ],
+  title,
+  description,
+  keywords: ["personal intelligence", "AI memory", "Weaver", "Lattice OS", "Lattice Systems"],
+  alternates: {
+    canonical: blogUrl,
+    types: { "application/rss+xml": `${blogUrl}/feed` },
+  },
   openGraph: {
-    title: "Lattice OS Blog — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
-    type: "website",
-    images: [
-      {
-        url: '/og-image.jpg',
-        width: 1200,
-        height: 630,
-        type: 'image/jpeg',
-        alt: 'Lattice OS Blog',
-      },
-    ],
+    title, description, type: "website", url: blogUrl, siteName: "Lattice OS",
+    images: [{ url: "/og-image.jpg", width: 1200, height: 630, alt: "Lattice OS Blog" }],
   },
-  twitter: {
-    card: "summary_large_image",
-    title: "Lattice OS Blog — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
-    images: ['/og-image.jpg'],
-  },
+  twitter: { card: "summary_large_image", title, description, images: ["/og-image.jpg"] },
 };
 
 // Revalidate blog index every 60 seconds for ISR
@@ -96,13 +72,33 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
 
   const categories = Object.values(BLOG_CATEGORIES);
 
+  const blog = {
+    "@context": "https://schema.org",
+    "@type": "Blog",
+    name: "The Lattice OS Blog",
+    url: blogUrl,
+    description,
+    inLanguage: "en",
+    publisher: { "@type": "Organization", name: "Lattice Systems" },
+    blogPost: filteredPosts.map((post) => ({
+      "@type": "BlogPosting",
+      headline: post.title,
+      url: `${blogUrl}/${post.slug}`,
+      datePublished: post.publishedAt,
+    })),
+  };
+
   return (
     <main className="min-w-0">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(blog).replace(/</g, "\\u003c") }}
+      />
       {/* Hero Section */}
       <section className="pt-10 sm:pt-14 pb-10 px-4 text-center space-y-6 max-w-4xl mx-auto">
         <div className="inline-flex items-center rounded-full border border-border bg-accent px-4 py-2 text-sm text-accent-foreground">
           <Sparkles className="w-4 h-4 mr-2" />
-          Memory-Native AI, Routing & Workflow Insights
+          Personal intelligence · Lattice Systems
         </div>
 
         <h1 className="text-4xl sm:text-5xl md:text-6xl font-extrabold text-foreground tracking-tight leading-[1.1]">
@@ -110,8 +106,7 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
         </h1>
 
         <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
-          Explore memory-native AI, hybrid inference, model routing, and practical workflow design.
-          Learn from the team building Lattice OS.
+          How should an AI assistant remember a correction, protect your privacy or pick up a task on another device? Follow the team building Weaver as we explore these questions.
         </p>
       </section>
 
@@ -209,9 +204,9 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
         )}
       </section>
 
-      {/* Newsletter CTA */}
+      {/* Follow the blog */}
       <section className="px-4 pb-16 max-w-3xl mx-auto">
-        <NewsletterCTA />
+        <BlogFollow />
       </section>
     </main>
   );

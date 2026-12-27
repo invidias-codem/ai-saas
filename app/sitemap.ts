@@ -1,13 +1,13 @@
-import { MetadataRoute } from 'next';
+import type { MetadataRoute } from 'next';
 import { getSiteUrl } from '@/lib/site-url';
-import { getAllPostSlugs } from '@/lib/blog/mdx';
+import { getAllPosts, getAllSeries } from '@/lib/blog/mdx';
+import { locales } from '@/i18n';
 
 export default function sitemap(): MetadataRoute.Sitemap {
     const baseUrl = getSiteUrl();
-    const locales = ['en', 'th', 'vi', 'es', 'fr', 'de'];
-    const routes = ['', '/dashboard', '/blog', '/pricing', '/support', '/checkout'];
-    const blogSlugs = getAllPostSlugs();
-
+    const routes = ['', '/dashboard', '/pricing', '/support', '/checkout'];
+    const posts = getAllPosts();
+    const series = getAllSeries();
     const sitemap: MetadataRoute.Sitemap = [];
 
     for (const locale of locales) {
@@ -18,37 +18,24 @@ export default function sitemap(): MetadataRoute.Sitemap {
                 changeFrequency: 'daily',
                 priority: route === '' ? 1 : 0.8,
                 alternates: {
-                    languages: {
-                        en: `${baseUrl}/en${route}`,
-                        th: `${baseUrl}/th${route}`,
-                        vi: `${baseUrl}/vi${route}`,
-                        es: `${baseUrl}/es${route}`,
-                        fr: `${baseUrl}/fr${route}`,
-                        de: `${baseUrl}/de${route}`,
-                    }
-                }
-            });
-        }
-
-        for (const slug of blogSlugs) {
-            sitemap.push({
-                url: `${baseUrl}/${locale}/blog/${slug}`,
-                lastModified: new Date(),
-                changeFrequency: 'weekly',
-                priority: 0.6,
-                alternates: {
-                    languages: {
-                        en: `${baseUrl}/en/blog/${slug}`,
-                        th: `${baseUrl}/th/blog/${slug}`,
-                        vi: `${baseUrl}/vi/blog/${slug}`,
-                        es: `${baseUrl}/es/blog/${slug}`,
-                        fr: `${baseUrl}/fr/blog/${slug}`,
-                        de: `${baseUrl}/de/blog/${slug}`,
-                    }
-                }
+                    languages: Object.fromEntries(locales.map((l) => [l, `${baseUrl}/${l}${route}`])),
+                },
             });
         }
     }
 
+    // All current articles use the same English canonical URLs.
+    const blog = `${baseUrl}/en/blog`;
+    sitemap.push({ url: blog, changeFrequency: 'weekly', priority: 0.8 });
+    for (const slug of series) {
+        sitemap.push({ url: `${blog}/series/${slug}` });
+    }
+    for (const post of posts) {
+        sitemap.push({
+            url: `${blog}/${post.slug}`,
+            lastModified: post.updatedAt || post.publishedAt,
+            priority: 0.6,
+        });
+    }
     return sitemap;
 }
