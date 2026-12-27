@@ -1,7 +1,7 @@
 import type { AgentMode, LLMProvider } from '@/lib/llm/types';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
 import { NvidiaNimProvider } from '@/lib/llm/providers/nvidiaNim';
-import { GEMINI_FALLBACK, geminiFallbackFor, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_SUPER_VL, alternateNemotron } from '@/lib/llm/weaverModels';
+import { GEMINI_FALLBACK, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_SUPER_VL, alternateNemotron } from '@/lib/llm/weaverModels';
 import { googleInferenceKey } from '@/lib/env';
 import type { UcolProviderPlan } from './types';
 import type { ProviderApiKeys } from '@/lib/userProviderKeys';
@@ -35,7 +35,7 @@ export type ProviderResolution = {
   personaOverride?: boolean;
 };
 
-// Apply the persona floor without ever dropping an input modality.
+/** Apply the persona floor without ever dropping an input modality. */
 export function resolveProviderForMode(input: ProviderResolutionInput): ProviderResolution {
   const { mode, hasAttachments = false, providerKeys = {}, personaSession } = input;
 
@@ -99,7 +99,7 @@ function resolveBaseProvider(
       preferredModelRefs: [modelId],
       fallbackModelRefs: [
         ...(alternate ? [alternate] : []),
-        ...(!requiresGemini && googleKey ? [geminiFallbackFor(modelId)] : []),
+        ...(!requiresGemini && googleKey ? [GEMINI_FALLBACK] : []),
       ],
       embeddingLanePreference: ['primary_768', 'secondary_3072'],
     },

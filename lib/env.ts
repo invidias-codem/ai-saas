@@ -32,8 +32,7 @@ export function nvidiaNimConfig(): { apiKey: string; baseUrl: string } | null {
   };
 }
 
-/** Resolve at request time so rotation and user-scoped credentials stay separate. */
-export function googleInferenceKey(override?: string): string | undefined {
-  const key = z.string().trim().min(1).safeParse(override ?? process.env.GOOGLE_API_KEY);
-  return key.success ? key.data : undefined;
+/** Resolve the Google inference key from provider keys, if configured. */
+export function googleInferenceKey(googleKey?: string | null): string | undefined {
+  return googleKey || env.GOOGLE_API_KEY || undefined;
 }
