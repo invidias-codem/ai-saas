@@ -1,151 +1,58 @@
-"use client";
+// Public, authored examples. No user data, provider calls or plan enforcement.
+export type Venue = 'courtyard' | 'rooftop';
 
-import {
-    MessageSquare,
-    Brain,
-    Code2,
-    Sparkles,
-    Image as ImageIcon,
-    Radio,
-    Lock,
-    type LucideIcon,
-} from "lucide-react";
-
-export type FeatureTier = "free" | "premium";
-
-export interface ExploreFeature {
-    slug: string;
-    name: string;
-    tagline: string;
-    description: string;
-    icon: LucideIcon;
-    tier: FeatureTier;
-    /** Short sample payload rendered read-only in the demo view. */
-    demoKind: "conversation" | "memory" | "code" | "expert" | "media" | "telemetry";
+export function readVenue(value: string | string[] | null | undefined): Venue {
+  return value === 'rooftop' ? 'rooftop' : 'courtyard';
 }
 
-export const EXPLORE_FEATURES: ExploreFeature[] = [
-    {
-        slug: "conversation",
-        name: "Weaver Conversation",
-        tagline: "Memory-native multi-model chat",
-        description:
-            "Talk to Weaver across Gemini, Claude, and DeepSeek. Every session compounds into structured memory the next one can use.",
-        icon: MessageSquare,
-        tier: "free",
-        demoKind: "conversation",
-    },
-    {
-        slug: "memory",
-        name: "Memory Center",
-        tagline: "The shared intelligence substrate",
-        description:
-            "Inspect the knowledge graph, fact extractions, and task state that persist across sessions and power routing.",
-        icon: Brain,
-        tier: "free",
-        demoKind: "memory",
-    },
-    {
-        slug: "code",
-        name: "Code Builder",
-        tagline: "UCOL agentic debate loop",
-        description:
-            "Gemini plans, Claude codes, Gemini reviews. A deterministic multi-agent loop that ships production-ready components.",
-        icon: Code2,
-        tier: "free",
-        demoKind: "code",
-    },
-    {
-        slug: "expert",
-        name: "Chameleon Consultant",
-        tagline: "Rentable, domain-specialized intelligence",
-        description:
-            "Weaver packaged as a tailored consultant for a vertical — deep, specific expertise on demand.",
-        icon: Sparkles,
-        tier: "premium",
-        demoKind: "expert",
-    },
-    {
-        slug: "media",
-        name: "Media Studio",
-        tagline: "High-compute generation extensions",
-        description:
-            "Image, music, and video generation wired into your workspace context. Specialized, compute-heavy extensions.",
-        icon: ImageIcon,
-        tier: "premium",
-        demoKind: "media",
-    },
-    {
-        slug: "telemetry",
-        name: "Sovereign Telemetry",
-        tagline: "Observable intelligence",
-        description:
-            "Trace every routing decision, fact extraction, and agent dispatch. Audit-grade visibility into the substrate.",
-        icon: Radio,
-        tier: "premium",
-        demoKind: "telemetry",
-    },
-];
+export const EXPLORE_FEATURES = [
+  {
+    slug: 'conversation', name: 'Conversation', title: 'Write the invitation',
+    description: 'Start with the essentials. Try a shorter draft and see which details survive the edit.',
+    destination: '/en/conversation', tier: 'standard',
+  },
+  {
+    slug: 'memory', name: 'Memory Center', title: 'Trace a detail',
+    description: 'Pick a detail to see where it came from. Change the venue and check what stays the same.',
+    destination: '/en/memory-center', tier: 'standard',
+  },
+  {
+    slug: 'media', name: 'Media Studio', title: 'Design a poster',
+    description: 'Carry the invitation into a poster, then see how the same idea could become a music or video brief.',
+    destination: '/en/dashboard', tier: 'premium',
+  },
+  {
+    slug: 'code', name: 'Code Builder', title: 'Build a sky journal',
+    description: 'Try a tiny app for recording what you saw. Mark your sightings, then open the code behind the counter.',
+    destination: '/en/code', tier: 'standard',
+  },
+  {
+    slug: 'telemetry', name: 'Sovereign Telemetry', title: 'Follow the request',
+    description: 'Open each step of a sample activity log. See the context a draft uses and where the work stops.',
+    destination: '/en/telemetry', tier: 'premium',
+  },
+] as const;
+
+export type ExploreFeature = (typeof EXPLORE_FEATURES)[number];
+export type FeatureSlug = ExploreFeature['slug'];
 
 export function getFeature(slug: string): ExploreFeature | undefined {
-    return EXPLORE_FEATURES.find((f) => f.slug === slug);
+  return EXPLORE_FEATURES.find(item => item.slug === slug);
 }
 
-/* ------------------------------------------------------------------ */
-/* Sample / mock payloads — NO user data, NO network calls.            */
-/* These exist only so the tour can render a realistic read-only view. */
-/* ------------------------------------------------------------------ */
+export function tourUrl(venue: Venue, slug?: FeatureSlug) {
+  const path = slug ? '/en/explore/' + slug : '/en/explore';
+  return venue === 'rooftop' ? path + '?venue=rooftop' : path;
+}
 
-export const SAMPLE_CONVERSATION = [
-    { role: "user", text: "Summarize our Q3 memory-bank growth and flag any contradiction with the world model." },
-    {
-        role: "weaver",
-        text: "Q3 added 1,842 structured facts (+38% QoQ). One soft contradiction: the world model tags 'Project Helix' as archived, but three October sessions reference it as active. I've queued that edge for human review rather than auto-resolving it.",
-    },
-    { role: "user", text: "Good. Draft the reconciliation note." },
-    {
-        role: "weaver",
-        text: "Drafted: 'Project Helix status divergence (archived vs. active) — recommend a single source-of-truth owner. Pending your confirmation before the graph is updated.'",
-    },
-];
-
-export const SAMPLE_MEMORY_NODES = [
-    { id: "n1", label: "Project Helix", type: "project", x: 20, y: 30 },
-    { id: "n2", label: "UCOL routing", type: "capability", x: 55, y: 18 },
-    { id: "n3", label: "Q3 facts +38%", type: "metric", x: 70, y: 55 },
-    { id: "n4", label: "World model v3", type: "system", x: 35, y: 70 },
-    { id: "n5", label: "Chameleon Consultant", type: "product", x: 80, y: 80 },
-];
-
-export const SAMPLE_MEMORY_EDGES = [
-    { from: "n1", to: "n2" },
-    { from: "n2", to: "n3" },
-    { from: "n4", to: "n1" },
-    { from: "n2", to: "n5" },
-    { from: "n4", to: "n3" },
-];
-
-export const SAMPLE_CODE_LOOP = [
-    { stage: "Plan", agent: "Gemini", text: "Decompose: scaffold API route, add Zod schema, write handler, add tests." },
-    { stage: "Code", agent: "Claude", text: "Implemented route.ts with Zod-validated body and idempotent insert." },
-    { stage: "Review", agent: "Gemini", text: "One issue: missing rate-limit header. Approved with that note." },
-];
-
-export const SAMPLE_EXPERT = {
-    vertical: "Healthcare Ops",
-    blurb:
-        "A Chameleon Consultant tuned on your SOPs, payer rules, and audit history. Answers as a domain specialist, not a general model.",
-    capabilities: ["SOP adherence checks", "Payer-rule mapping", "Audit-ready summaries"],
-};
-
-export const SAMPLE_MEDIA = [
-    { kind: "Image", prompt: "Isometric lattice node graph, cyan-to-magenta gradient, 4k" },
-    { kind: "Music", prompt: "Ambient focus loop, 120bpm, subtle arpeggios" },
-    { kind: "Video", prompt: "Animated knowledge graph forming, 8s" },
-];
-
-export const SAMPLE_TELEMETRY = [
-    { metric: "UCOL routed queries", value: "100%", detail: "0 P95 latency increase" },
-    { metric: "Facts extracted (30d)", value: "12,408", detail: "append-only, temporal" },
-    { metric: "Agent dispatches", value: "3,921", detail: "Gemini / Claude / DeepSeek" },
-];
+export function eventDetails(venue: Venue) {
+  const place = venue === 'rooftop' ? 'on the rooftop' : 'in the courtyard';
+  return {
+    title: venue === 'rooftop' ? 'Rooftop' : 'Courtyard',
+    place,
+    time: 'Friday at 9 PM',
+    gear: 'A blanket and a warm drink',
+    short: `Stargazing ${place} this Friday at 9 PM. Bring a blanket!`,
+    invitation: `Lights out, eyes up! Join us ${place} this Friday at 9 PM. Bring a blanket and a warm drink. We’ll bring the star maps. No telescope needed.`,
+  };
+}

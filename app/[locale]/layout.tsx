@@ -15,8 +15,8 @@ export const viewport: Viewport = {
 const metadataMessages: Record<string, { title: string; description: string; keywords: string }> = {
     en: {
       title: "Lattice OS — Deterministic Multi-Model AI Infrastructure",
-      description: "Build deterministic multi-model AI workflows with UCOL routing, sovereign telemetry, and memory-native infrastructure. Chameleon Consultant, Weaver Code, and enterprise-grade orchestration.",
-      keywords: "deterministic AI, multi-model routing, UCOL, sovereign AI, data refinery, persona architecture, Chameleon Consultant, Weaver Code, Lattice OS, memory-native AI, agentic workflows, LLM orchestration, Vercel edge AI, Supabase AI, telemetry, context firewall, post-generation critic, Delta Engine, World Model"
+      description: "Explore Weaver and the Lattice OS platform for conversations, research, code and creative work.",
+      keywords: "deterministic AI, multi-model routing, UCOL, sovereign AI, data refinery, model research, Weaver Models, Weaver Code, Lattice OS, memory-native AI, agentic workflows, LLM orchestration, Vercel edge AI, Supabase AI, telemetry, context firewall, post-generation critic, Delta Engine, World Model"
     }
   };
 

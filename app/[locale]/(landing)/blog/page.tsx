@@ -1,3 +1,4 @@
+import { PageIntro } from "@/components/marketing/weaver/PublicFrame";
 import { Metadata } from "next";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -95,6 +96,7 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
         dangerouslySetInnerHTML={{ __html: JSON.stringify(blog).replace(/</g, "\\u003c") }}
       />
       {/* Hero Section */}
+      <PageIntro>
       <section className="pt-10 sm:pt-14 pb-10 px-4 text-center space-y-6 max-w-4xl mx-auto">
         <div className="inline-flex items-center rounded-full border border-border bg-accent px-4 py-2 text-sm text-accent-foreground">
           <Sparkles className="w-4 h-4 mr-2" />
@@ -109,9 +111,10 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
           How should an AI assistant remember a correction, protect your privacy or pick up a task on another device? Follow the team building Weaver as we explore these questions.
         </p>
       </section>
+      </PageIntro>
 
       {/* Category Filters */}
-      <section className="px-4 pb-8 max-w-7xl mx-auto">
+      <section id="posts" className="px-4 pb-8 max-w-7xl mx-auto">
         <div className="flex flex-wrap items-center justify-center gap-3">
           <Link
             href="/blog"
