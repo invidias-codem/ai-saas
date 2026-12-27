@@ -1,0 +1,67 @@
+name: Clean Firebase Hosting previews
+
+on:
+  # The first merge onto main also reclaims pre-existing closed PR channels.
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/firebase-preview-cleanup.yml'
+      - 'scripts/hosting/cleanup.mjs'
+  pull_request_target:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Delete verified closed-PR channels (unchecked is report only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  cleanup:
+    if: >-
+      github.repository == 'invidias-codem/ai-saas' &&
+      ((github.event_name == 'pull_request_target' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.number > 0) ||
+       (github.event_name != 'pull_request_target' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: firebase-preview-${{ github.event.pull_request.number || 'inventory' }}
+      cancel-in-progress: false
+    steps:
+      # Run only trusted main code. Never check out PR files in this workflow.
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: scripts/hosting
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: node --test scripts/hosting/cleanup.test.mjs
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77
+        with:
+          project_id: genie-ai-1ca85
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_GENIE_AI_1CA85 }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+      - name: Check channel ownership against GitHub
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOSED_PR: ${{ github.event.pull_request.number || '' }}
+          APPLY: ${{ github.event_name != 'workflow_dispatch' || inputs.apply }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request_target && ! "$CLOSED_PR" =~ ^[1-9][0-9]*$ ]]; then exit 1; fi
+          mode=--dry-run
+          if [[ "$APPLY" == true ]]; then mode=--apply; fi
+          HOSTING_TOKEN=$(gcloud auth application-default print-access-token --scopes=https://www.googleapis.com/auth/firebase.hosting)
+          echo "::add-mask::$HOSTING_TOKEN"
+          export HOSTING_TOKEN
+          node scripts/hosting/cleanup.mjs "$mode"
