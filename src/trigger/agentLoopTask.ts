@@ -8,11 +8,12 @@ import { z } from "zod";
  * multi-step ReAct loop runs OUTSIDE the Next.js serverless timeout in
  * Trigger.dev's cloud runtime.
  *
- * The worker owns exclusive dispatch execution: it claims the dispatch lease,
- * acknowledges its Trigger.dev run id, runs the loop, persists the verified
- * result reference, then settles credits — all fail-closed. On any failure it
- * atomically marks the run failed AND releases reservation credits so nothing
- * is stranded.
+ * The worker owns exclusive dispatch execution: it claims the dispatch lease
+ * (receiving a monotonically increasing attempt generation), acknowledges its
+ * Trigger.dev run id, runs the loop, persists the verified answer before
+ * settlement, then settles credits — all fail-closed. On any failure it
+ * atomically marks the run failed AND releases reservation credits — but only
+ * if it still owns the current attempt. Stale workers have zero write effects.
  */
 
 export const agentLoopPayloadSchema = z.object({
@@ -46,9 +47,29 @@ export const agentLoopTask = task({
       throw new Error('No trigger run id available');
     }
 
+    // Attempt generation — monotonically increasing, returned by a successful claim.
+    // All worker writes bind to this generation; stale workers have zero effect.
+    let attemptGeneration: number;
+
+    // Re-read the durable record to verify we still own this attempt before any write.
+    const assertStillOwner = async (): Promise<boolean> => {
+      if (!supabaseAdmin) return true;
+      const { data: row } = await supabaseAdmin
+        .from("conversation_runs")
+        .select("id, dispatch_attempts, leased_until, status")
+        .eq("id", payload.runId)
+        .single();
+      if (!row) return false;
+      return row.dispatch_attempts === attemptGeneration
+        && row.status === 'running'
+        && row.leased_until != null
+        && new Date(row.leased_until) > new Date();
+    };
+
     // C08 + C10: Verify tenant/workspace ownership and check if already terminal.
     // If already completed (duplicate delivery), return idempotent success —
     // never override a completed execution with failed.
+    // Scope mismatches throw WITHOUT releasing — the caller is not the owner.
     if (supabaseAdmin) {
       const { data: runRow, error: runError } = await supabaseAdmin
         .from("conversation_runs")
@@ -69,48 +90,54 @@ export const agentLoopTask = task({
           approvalRequest: null,
           promotionState: null,
           settled: true,
+          resultRef: runRow.result_ref ?? null,
         };
       }
 
-      // Verify result_ref not already set by a different worker (C07)
+      // C07: Result already set — if settled, return success; otherwise stale.
       if (runRow.result_ref) {
-        await failExecutionAndRelease(payload.runId, 'Result already settled');
+        if (runRow.status === 'completed') {
+          return { status: 'completed', answer: null, trajectory: [], approvalRequest: null, promotionState: null, settled: true, resultRef: runRow.result_ref };
+        }
         throw new Error('Result already settled');
       }
 
-      // Verify user_id matches (C08: tenant isolation)
+      // C08: Verify user_id matches — caller is not owner, don't release their credits
       if (runRow.user_id !== payload.userId) {
-        await failExecutionAndRelease(payload.runId, 'User mismatch');
         throw new Error('User mismatch');
       }
 
-      // Verify workspace_id matches (C08: tenant isolation)
+      // C08: Verify workspace_id matches
       if (runRow.workspace_id !== payload.workspaceId) {
-        await failExecutionAndRelease(payload.runId, 'Workspace mismatch');
         throw new Error('Workspace mismatch');
       }
 
-      // Verify conversation ownership if conversation_id is set
-      if (runRow.conversation_id && payload.conversationId && runRow.conversation_id !== payload.conversationId) {
-        await failExecutionAndRelease(payload.runId, 'Conversation mismatch');
+      // Validate conversation ownership when either side has a value
+      const conversationMatches = runRow.conversation_id == null
+        ? payload.conversationId == null
+        : runRow.conversation_id === payload.conversationId;
+      if (!conversationMatches) {
         throw new Error('Conversation mismatch');
       }
     }
 
-    // 1. Claim exclusive dispatch rights on this run with a bounded lease
+    // 1. Claim exclusive dispatch rights — returns monotonically increasing attempt generation
     const claim = await claimDispatch(payload.runId, 300);
     if (!claim.success || !claim.dispatchAuthorized) {
       throw new Error(`Dispatch claim failed: ${claim.error ?? 'not authorized'}`);
     }
+    attemptGeneration = claim.dispatchAttempts ?? 0;
 
     // 2. Acknowledge the Trigger.dev worker run id on this admission
     const ack = await acknowledgeDispatch(payload.runId, triggerRunId);
     if (!ack.success) {
-      await failExecutionAndRelease(payload.runId, 'Dispatch acknowledgement failed');
+      if (await assertStillOwner()) {
+        await failExecutionAndRelease(payload.runId, 'Dispatch acknowledgement failed', attemptGeneration);
+      }
       throw new Error(`Dispatch acknowledgement failed: ${ack.error ?? 'unknown'}`);
     }
 
-    // C06: Lease renewal — heartbeat every 30s during generation (lease = 300s)
+    // C06: Lease renewal — await initial renewal before any provider work.
     // If renewal fails, abort — lease expiry means worker is gone.
     let renewInterval: NodeJS.Timeout | null = null;
     let leaseHealthy = true;
@@ -123,9 +150,19 @@ export const agentLoopTask = task({
       }
     };
     renewInterval = setInterval(renewLease, 30_000);
-    renewLease(); // initial renewal
+    await renewLease(); // await initial renewal
+    if (!leaseHealthy) {
+      clearInterval(renewInterval!);
+      renewInterval = null;
+      throw new Error('Lease renewal failed — worker may be stale');
+    }
 
     try {
+      // Confirm ownership before starting provider work
+      if (!(await assertStillOwner())) {
+        throw new Error('Lost ownership before provider work');
+      }
+
       // Rebuild the authorized runtime
       const { runReActLoop } = await import("@/lib/agents/core/reactLoop");
       const { buildAgenticRuntime } = await import("./_registry");
@@ -153,36 +190,56 @@ export const agentLoopTask = task({
 
       // C06: If lease renewal failed during execution, abort
       if (!leaseHealthy) {
-        await failExecutionAndRelease(payload.runId, 'Lease renewal failed');
+        if (await assertStillOwner()) {
+          await failExecutionAndRelease(payload.runId, 'Lease renewal failed', attemptGeneration);
+        }
         throw new Error('Lease renewal failed — worker may be stale');
       }
 
       // C04: Only completed (non-error) results may be charged.
       if (result.status !== 'success' || !result.answer || !result.answer.trim()) {
-        await failExecutionAndRelease(payload.runId, `No billable result: status=${result.status}`);
+        if (await assertStillOwner()) {
+          await failExecutionAndRelease(payload.runId, `No billable result: status=${result.status}`, attemptGeneration);
+        }
         throw new Error(`No billable result: status=${result.status}`);
       }
 
-      // 3b. Persist result_ref atomically, verify WE wrote it (C07)
-      let weWroteIt = false;
+      // Persist answer reference before settlement for free reprint / replay recovery.
+      // Bind to current attempt generation + unexpired lease: stale workers get zero rows.
+      // Idempotent: if result_ref already equals our value (retry after settlement
+      // failure), treat as already persisted.
+      let answerPersisted = false;
       if (supabaseAdmin) {
         const { data: updatedRow, error: updateError } = await supabaseAdmin
           .from("conversation_runs")
           .update({ result_ref: `trigger:${triggerRunId}` })
           .eq("id", payload.runId)
+          .eq("dispatch_attempts", attemptGeneration) // bind to current attempt
+          .gt("leased_until", new Date().toISOString()) // unexpired lease
           .is("result_ref", null) // only write if not already settled (C07)
           .select("result_ref")
           .single();
 
-        weWroteIt = !updateError && updatedRow?.result_ref === `trigger:${triggerRunId}`;
+        if (!updateError) {
+          answerPersisted = true; // We wrote it
+        } else {
+          // Check if result_ref already set to our value (retry after settlement failure)
+          const { data: currentRow } = await supabaseAdmin
+            .from("conversation_runs")
+            .select("result_ref")
+            .eq("id", payload.runId)
+            .single();
+          answerPersisted = currentRow?.result_ref === `trigger:${triggerRunId}`;
+        }
       }
-      if (!weWroteIt) {
-        await failExecutionAndRelease(payload.runId, 'Result persistence failed or stale worker');
+      if (!answerPersisted) {
+        if (await assertStillOwner()) {
+          await failExecutionAndRelease(payload.runId, 'Result persistence failed or stale worker', attemptGeneration);
+        }
         throw new Error('Result persistence failed or stale worker');
       }
 
       // 4. Settle credits — debit the reservation, mark run completed
-      // C11: settlement success marks run completed; never mark failed after settlement.
       const settle = await settleExecution(
         payload.runId,
         triggerRunId,
@@ -191,7 +248,8 @@ export const agentLoopTask = task({
       );
 
       if (!settle.success) {
-        await failExecutionAndRelease(payload.runId, `Settlement failed: ${settle.error ?? 'unknown'}`);
+        // Settlement failure is retryable: do NOT release credits (reservation
+        // still active). Throw so the caller can retry on the same run.
         throw new Error(`Settlement failed: ${settle.error ?? 'unknown'}`);
       }
 
@@ -202,7 +260,19 @@ export const agentLoopTask = task({
         approvalRequest: result.approvalRequest ?? null,
         promotionState: result.promotionState ?? null,
         settled: settle.success,
+        resultRef: `trigger:${triggerRunId}`,
       };
+    } catch (err) {
+      // C06: Stop heartbeat on any failure
+      if (renewInterval) {
+        clearInterval(renewInterval);
+        renewInterval = null;
+      }
+      // Only release if we still own the attempt — stale workers have zero write effects
+      if (await assertStillOwner()) {
+        await failExecutionAndRelease(payload.runId, `Execution failed: ${err instanceof Error ? err.message : String(err)}`, attemptGeneration);
+      }
+      throw err;
     } finally {
       // C06: Stop lease renewal heartbeat
       if (renewInterval) {

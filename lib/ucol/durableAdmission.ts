@@ -389,7 +389,8 @@ export interface FailExecutionResult {
  */
 export async function failExecutionAndRelease(
     runId: string,
-    reason: string = 'Execution failed'
+    reason: string = 'Execution failed',
+    attemptGeneration: number | null = null
 ): Promise<FailExecutionResult> {
     if (!supabaseAdmin) {
         return {
@@ -403,6 +404,7 @@ export async function failExecutionAndRelease(
     const { data, error } = await supabaseAdmin.rpc('fail_execution_and_release', {
         p_run_id: runId,
         p_reason: reason,
+        p_attempt_generation: attemptGeneration,
     });
 
     if (error) {
