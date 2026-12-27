@@ -8,6 +8,7 @@ import { BlogCategory, BLOG_CATEGORIES } from './types';
 export function formatDate(dateString: string): string {
   const date = new Date(dateString);
   return date.toLocaleDateString('en-US', {
+    timeZone: 'UTC',
     year: 'numeric',
     month: 'long',
     day: 'numeric',
