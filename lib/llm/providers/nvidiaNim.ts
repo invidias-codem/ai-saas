@@ -5,22 +5,24 @@ import { nvidiaNimConfig } from "@/lib/env";
 import { withAbort } from "@/lib/runtime/abort";
 import { encodeProviderErrorEvent } from "@/lib/media/envelope";
 
-/**
- * NVIDIA NIM Provider — OpenAI-compatible inference.
- *
- * One shared HTTP/SSE client backs both chat and code roles:
- *   - Chat / deep-thought → deepseek-ai/deepseek-v4-pro-0813
- *   - Code / agentic     → nvidia/nemotron-3-ultra-550b-a55b
- *
- * Model selection is driven by `options.model` (see the model constants below).
- * The endpoint is fixed to https://integrate.api.nvidia.com/v1 (overridable
- * via NVIDIA_NIM_BASE_URL) and authenticated with NVIDIA_API_KEY.
- */
-// Keep the legacy quality-mode export for existing call sites.
-export const NIM_MODEL_NEMOTRON_ULTRA = "nvidia/nemotron-3-ultra-550b-a55b";
+import { NIM_MODEL_CODE, NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_SUPER_VL, NIM_MODEL_OMNI, supportsNimImage } from '../weaverModels';
+export { NIM_MODEL_CODE, NIM_MODEL_NEMOTRON_ULTRA } from '../weaverModels';
+// Retain the old import for external code clients only.
 export const NIM_MODEL_DEEPSEEK_V4_PRO = NIM_MODEL_NEMOTRON_ULTRA;
-// One shared code/agentic default; do not route to end-of-life Kimi K3.
-export const NIM_MODEL_CODE = NIM_MODEL_NEMOTRON_ULTRA;
+
+function formatMessage(msg: ChatMessage, modelId: string) {
+  const role = msg.role === 'model' || msg.role === 'bot' ? 'assistant' : msg.role;
+  if (!msg.attachments?.length) return { role, content: msg.text };
+  if (role !== 'user' || (modelId !== NIM_MODEL_SUPER_VL && modelId !== NIM_MODEL_OMNI)) {
+    throw new Error('This model cannot process the attached media');
+  }
+  const parts = msg.attachments.map(({ base64Data, mimeType }) => {
+    // The conversation boundary resolves and bounds owned objects before this point.
+    if (!base64Data || !supportsNimImage(mimeType)) throw new Error('Unsupported image payload');
+    return { type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64Data}` } };
+  });
+  return { role, content: [{ type: 'text', text: msg.text }, ...parts] };
+}
 
 export interface NvidiaNimCallOptions extends CompletionOptions {
   /** Emit reasoning_content / thinking trace into the stream (default: false). */
@@ -49,7 +51,7 @@ export class NvidiaNimProvider implements LLMProvider {
 
   private assertConfigured(): void {
     if (!this.apiKey) {
-      throw new Error("[NvidiaNimProvider] NVIDIA_API_KEY is not set. Set it in your environment before starting.");
+      throw Object.assign(new Error('NVIDIA is not configured'), { status: 503 });
     }
   }
 
@@ -124,7 +126,7 @@ export class NvidiaNimProvider implements LLMProvider {
       const errText = await response.text().catch(() => '');
       const trimmed = errText.slice(0, 500);
       const isDegraded = response.status === 400 && trimmed.includes('DEGRADED');
-      throw new Error(`NVIDIA NIM tool-call error (${response.status})${isDegraded ? ' [DEGRADED]' : ''}: ${trimmed}`);
+      throw new Error(`NVIDIA NIM tool-call error (${response.status})${isDegraded ? ' [DEGRADED]' : ''}`);
     }
 
     const json = await response.json().catch(() => null);
@@ -148,12 +150,8 @@ export class NvidiaNimProvider implements LLMProvider {
   ): Promise<StreamResult> {
     this.assertConfigured();
 
-    const modelId = options.model || NIM_MODEL_DEEPSEEK_V4_PRO;
-
-    const formattedMessages = messages.map((msg) => ({
-      role: msg.role === 'model' ? 'assistant' : msg.role,
-      content: msg.text,
-    }));
+    const modelId = options.model || NIM_MODEL_NEMOTRON_ULTRA;
+    const formattedMessages = messages.map(msg => formatMessage(msg, modelId));
 
     if (systemInstruction) {
       formattedMessages.unshift({ role: 'system', content: systemInstruction });
@@ -227,9 +225,8 @@ export class NvidiaNimProvider implements LLMProvider {
         isTimeout,
         error: err?.message || String(err),
       });
-      throw new Error(
-        `NVIDIA NIM request failed${isTimeout ? `: This operation was aborted (connect=${CONNECT_TIMEOUT_MS}ms, total=${totalBudgetMs}ms, elapsed=${elapsed}ms)` : `: ${err?.message ?? String(err)}`}`
-      );
+      options.signal?.throwIfAborted();
+      throw Object.assign(new Error('NVIDIA NIM request failed'), { status: 503 });
     }
 
     const upstreamLatencyMs = Date.now() - started;
@@ -249,7 +246,7 @@ export class NvidiaNimProvider implements LLMProvider {
       }
       const trimmed = errText.slice(0, 500);
       const isDegraded = response.status === 400 && trimmed.includes('DEGRADED');
-      const error = new Error(`NVIDIA NIM error (${response.status})${isDegraded ? ' [DEGRADED]' : ''}: ${trimmed}`);
+      const error = new Error(`NVIDIA NIM error (${response.status})${isDegraded ? ' [DEGRADED]' : ''}`);
       Object.assign(error, { status: response.status });
       throw error;
     }
@@ -267,13 +264,18 @@ export class NvidiaNimProvider implements LLMProvider {
     let firstChunk = true;
     let terminal = false;
     const completion: StreamCompletionState = { status: 'pending' };
+    let doneReceived = false;
     const toolCalls: NimToolCall[] = [];
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     const clearIdle = () => clearTimeout(idleTimer);
     const finish = (reason?: unknown) => {
       if (terminal) return;
       terminal = true;
-      if (completion.status === 'pending') completion.status = reason === undefined ? 'completed' : 'interrupted';
+      if (completion.status === 'pending') {
+        // Only [DONE] with actual output produced establishes verified completion.
+        // An empty stream ending with [DONE] is interrupted — no billable output.
+        completion.status = doneReceived && reason === undefined && !firstChunk ? 'completed' : 'interrupted';
+      }
       clearIdle();
       clearTimeout(budgetTimer);
       logger.info('[NvidiaNimProvider] stream finished', {
@@ -289,27 +291,33 @@ export class NvidiaNimProvider implements LLMProvider {
       if (!line.startsWith('data:')) return 0;
       const payload = line.slice(5).trim();
       if (payload === '[DONE]') {
+        doneReceived = true;
         finish();
         controller.close();
         return 0;
       }
       let json;
-      try { json = JSON.parse(payload); } catch { return 0; }
-      if (json.error) throw new Error(`NIM stream error: ${JSON.stringify(json.error).slice(0, 300)}`);
+      try { json = JSON.parse(payload); } catch { completion.status = 'interrupted'; return 0; }
+      if (json.error) throw new Error('NIM stream error');
       const delta = json.choices?.[0]?.delta ?? {};
-      if (firstChunk && (delta.content || delta.reasoning_content || delta.thinking)) {
+      // NVIDIA places finish_reason at the choice level alongside delta,
+      // not inside delta. Token-limit truncation is interrupted, never
+      // verified completion — even if [DONE] follows.
+      const reason = json.choices?.[0]?.finish_reason;
+      if (reason != null && reason !== 'stop') {
+        completion.status = 'interrupted';
+      }
+      if (firstChunk && typeof delta.content === 'string' && delta.content.trim()) {
         firstChunk = false;
         logger.info(`[NvidiaNimProvider] TTFT ${Date.now() - started}ms`, {
           model: modelId, ttft: Date.now() - started, upstreamLatencyMs,
         });
       }
       let emitted = 0;
-      for (const text of [
-        delta.reasoning_content ? `<thinking>${delta.reasoning_content}</thinking>` : '',
-        delta.thinking ? `<thinking>${delta.thinking}</thinking>` : '',
-        delta.content,
-      ]) {
-        if (text) { controller.enqueue(encoder.encode(text)); emitted++; }
+      // Private reasoning and empty deltas cannot commit a fallback hop.
+      if (typeof delta.content === 'string' && delta.content && !firstChunk) {
+        controller.enqueue(encoder.encode(delta.content));
+        emitted++;
       }
       if (delta.tool_calls) {
         const folded = foldToolCallDeltas(toolCalls, delta.tool_calls);
@@ -343,7 +351,7 @@ export class NvidiaNimProvider implements LLMProvider {
         } catch (err: unknown) {
           if (terminal) return;
           finish(err);
-          const reason = err instanceof Error ? err.message : String(err);
+          const reason = streamSignal.aborted ? 'stream_aborted' : 'stream_interrupted';
           logger.error(`[NvidiaNimProvider] stream ended early: ${reason}`);
           controller.enqueue(encoder.encode(encodeProviderErrorEvent({ provider: 'nvidia-nim', model: modelId, reason })));
           controller.close();

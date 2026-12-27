@@ -1,19 +1,7 @@
-// lib/llm/routing/fallbackRouter.ts
-// Model-agnostic streaming fallback router with circuit breaker + canonical-state
-// translation + model-switch sentinel emission.
-//
-// Replaces the Gemini-hardcoded `catch` in conversationEngine with a config-driven
-// failover chain: primary (resolved provider) → MiniMax-M1 (1M-token, text-only)
-// → Gemini (universal multimodal fallback). Each hop streams, so the client's
-// `getReader()` accumulation keeps working across the switch, and the switch is
-// announced to the client via a `__MODEL_SWITCH_EVENT__` sentinel chunk emitted
-// BEFORE the fallback stream's first token.
-//
-// Reference: multi-provider-ai-routing skill (fallback chain construction,
-// dedup primary, streaming direct, NIM DEGRADED detection).
-
+// Commit a provider only after its first visible output. Never replay a partial answer.
+import { googleInferenceKey } from '@/lib/env';
+import { alternateNemotron, GEMINI_FALLBACK } from '../weaverModels';
 import type { ChatMessage, LLMProvider, StreamResult } from '@/lib/llm/types';
-import { MiniMaxM1Provider } from '@/lib/llm/providers/minimaxM1';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
 import { encodeModelSwitchEvent, encodeProviderErrorEvent, PROVIDER_ERROR_EVENT_PREFIX } from '@/lib/media/envelope';
 import {
@@ -48,8 +36,6 @@ interface FallbackHop {
   providerId: string; // stable provider id (telemetry)
   modelId: string;
   provider: () => LLMProvider;
-  /** True when this hop needs canonical-state translation (different wire format). */
-  translate: boolean;
   /** Env/DB key that gates this hop's availability (for the startup audit). */
   gatedByKey?: string;
   /** Whether the hop is actually active given current config (for the audit). */
@@ -61,7 +47,7 @@ export function isRetryableStatus(err: unknown): boolean {
   const s = e?.status;
   return Boolean(
     (s && s >= 500) || // 5xx
-      s === 429 || // rate limit
+      s === 429 || s === 408 || s === 404 || s === 410 || // throttled, unavailable or retired model
       (s === 400 && String(e?.message || '').includes('DEGRADED')) || // NIM DEGRADED
       String(e?.message || '').includes('429') ||
       String(e?.message || '').includes('aborted') ||
@@ -72,54 +58,25 @@ export function isRetryableStatus(err: unknown): boolean {
 /** Build the ordered failover chain for a resolved primary provider. */
 export function buildFallbackChain(
   primary: { providerId: string; modelId: string; provider: LLMProvider },
-  opts: { enableMiniMax?: boolean } = {}
+  opts: { googleKey?: string } = {}
 ): FallbackHop[] {
-  const chain: FallbackHop[] = [
-    {
-      key: `primary:${primary.modelId}`,
-      providerId: primary.providerId,
-      modelId: primary.modelId,
-      provider: () => primary.provider,
-      translate: false, // already in canonical wire shape for the primary
-      isAvailable: true, // primary is always attempted
-    },
-  ];
-
-  // MiniMax-M1 1M-token fallback — only when OpenRouter key present and not the primary.
-  const minimaxEnabled = opts.enableMiniMax !== false && Boolean(process.env.OPENROUTER_API_KEY);
-  if (minimaxEnabled && primary.modelId !== 'minimax/minimax-m1') {
+  const chain: FallbackHop[] = [{
+    key: 'primary:' + primary.modelId, providerId: primary.providerId,
+    modelId: primary.modelId, provider: () => primary.provider, isAvailable: true,
+  }];
+  // Reuse the exact same credential and endpoint. Never retry a visual
+  // request with a text model. Use one circuit per model across both roles.
+  const alternate = primary.providerId === 'nvidia-nim' && alternateNemotron(primary.modelId);
+  if (alternate) chain.push({
+    key: 'primary:' + alternate, providerId: primary.providerId, modelId: alternate,
+    provider: () => primary.provider, isAvailable: true,
+  });
+  const key = googleInferenceKey(opts.googleKey);
+  if (primary.providerId !== 'gemini' && primary.modelId !== GEMINI_FALLBACK) {
     chain.push({
-      key: 'fallback:minimax-m1',
-      providerId: 'minimax-m1',
-      modelId: 'minimax/minimax-m1',
-      provider: () => new MiniMaxM1Provider(),
-      translate: true,
-      gatedByKey: 'OPENROUTER_API_KEY',
-      isAvailable: true,
-    });
-  } else if (primary.modelId !== 'minimax/minimax-m1') {
-    // MiniMax hop configured but disabled — surface it in the audit.
-    chain.push({
-      key: 'fallback:minimax-m1',
-      providerId: 'minimax-m1',
-      modelId: 'minimax/minimax-m1',
-      provider: () => new MiniMaxM1Provider(),
-      translate: true,
-      gatedByKey: 'OPENROUTER_API_KEY',
-      isAvailable: false,
-    });
-  }
-
-  // Universal Gemini fallback — always last, deduped against primary.
-  if (primary.modelId !== 'gemini-2.5-flash') {
-    chain.push({
-      key: 'fallback:gemini',
-      providerId: 'gemini',
-      modelId: 'gemini-2.5-flash',
-      provider: () => new GeminiProvider(),
-      translate: true,
-      gatedByKey: 'GOOGLE_API_KEY',
-      isAvailable: Boolean(process.env.GOOGLE_API_KEY),
+      key: 'fallback:gemini', providerId: 'gemini', modelId: GEMINI_FALLBACK,
+      provider: () => new GeminiProvider(key, true), gatedByKey: 'GOOGLE_API_KEY',
+      isAvailable: Boolean(key),
     });
   }
 
@@ -278,7 +235,7 @@ export interface FallbackParams {
   messages: ChatMessage[];
   systemInstruction?: string;
   options?: { temperature?: number; maxTokens?: number };
-  enableMiniMax?: boolean;
+  googleKey?: string;
   signal?: AbortSignal;
   requestId?: string;
   /** Includes connection and first model output, across metadata-only frames. */
@@ -312,11 +269,8 @@ export async function executeWithFallback(params: FallbackParams): Promise<Fallb
 }
 
 async function executeFallbackChain(params: FallbackParams): Promise<FallbackStreamResult> {
-  const { primary, messages, systemInstruction, options, enableMiniMax, signal } = params;
-  const hasImage = messages.some(message =>
-    message.attachments?.some(attachment => attachment.mimeType.startsWith('image/'))
-  );
-  const chain = buildFallbackChain(primary, { enableMiniMax: !hasImage && enableMiniMax });
+  const { primary, messages, systemInstruction, options, signal } = params;
+  const chain = buildFallbackChain(primary, { googleKey: params.googleKey });
 
   const perHopErrors: string[] = [];
   let previousModelId: string | undefined;
@@ -341,9 +295,6 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
     let providerStarted = false;
     logger.info('[FallbackRouter] hop started', { requestId: params.requestId, provider: hop.providerId, model: hop.modelId, hop: i });
     try {
-      // Canonical-state translation: MiniMax/Gemini use text-only wire roles; the
-      // canonical codec normalizes provider-specific roles before re-mapping.
-      const history = hop.translate ? messages : messages;
       let hopSystemInstruction = systemInstruction;
       if (i > 0 && params.handoff) {
         handoffSession ??= await initializeSession(
@@ -367,7 +318,7 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
 
       signal?.throwIfAborted();
       providerStarted = true;
-      const pending = hop.provider().generateStream(history, hopSystemInstruction, {
+      const pending = hop.provider().generateStream(messages, hopSystemInstruction, {
         model: hop.modelId,
         temperature: options?.temperature,
         maxTokens: options?.maxTokens,
@@ -398,7 +349,7 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
         signal?.throwIfAborted();
         await withAbort(recordCircuitFailure(hop.key), signal);
         replacementError = gateErr instanceof Error ? gateErr : new Error(String(gateErr));
-        const gateMsg = `[${hop.providerId}] stream died before first token: ${gateErr?.message || String(gateErr)}`;
+        const gateMsg = `[${hop.providerId}] stream died before first token`;
         perHopErrors.push(gateMsg);
         logger.warn(`[FallbackRouter] ${gateMsg}`);
         switched = true;
@@ -436,7 +387,7 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
               // belt-and-braces: never error() a client-facing stream.
               try {
                 controller.enqueue(new TextEncoder().encode(
-                  encodeProviderErrorEvent({ provider: hop.providerId, model: hop.modelId, reason: String(e?.message || e) })
+                  encodeProviderErrorEvent({ provider: hop.providerId, model: hop.modelId, reason: 'stream_interrupted' })
                 ));
               } catch { /* client gone */ }
               try { controller.close(); } catch { /* already closed */ }
@@ -483,17 +434,19 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
       // Caller cancellation and handoff-preparation failures are not provider failures.
       signal?.throwIfAborted();
       if (!providerStarted) throw err;
+      const credentialFailure = err?.status === 401 || err?.status === 403;
+      const retryable = isRetryableStatus(err) || err?.message === 'first_token_timeout';
+      if (!retryable && !credentialFailure) throw new Error('Provider rejected the request');
       await withAbort(recordCircuitFailure(hop.key), signal);
       replacementError = err instanceof Error ? err : new Error(String(err));
-      const errMsg = `[${hop.providerId}] ${err?.message || String(err)}`;
+      const errMsg = `[${hop.providerId}] ${Number(err?.status) || 'unavailable'}`;
       perHopErrors.push(errMsg);
       logger.warn(`[FallbackRouter] hop failed: ${errMsg}`);
 
-      // Only trip to the next hop for retryable errors; rethrow irrecoverable 4xx.
-      if (!isRetryableStatus(err) && err?.message !== 'first_token_timeout') {
-        throw err;
+      // A second model on the same account cannot repair an invalid key.
+      if (credentialFailure) {
+        while (chain[i + 1]?.providerId === hop.providerId) i++;
       }
-
       switched = true;
       previousModelId = hop.modelId;
     }

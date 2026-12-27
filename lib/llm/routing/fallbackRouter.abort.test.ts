@@ -1,4 +1,3 @@
-jest.mock('@/lib/llm/providers/minimaxM1', () => ({ MiniMaxM1Provider: jest.fn() }));
 jest.mock('@/lib/llm/providers/gemini', () => ({ GeminiProvider: jest.fn() }));
 jest.mock('./circuitBreaker', () => ({ checkCircuit: jest.fn().mockResolvedValue(true), recordCircuitFailure: jest.fn(), recordCircuitSuccess: jest.fn() }));
 jest.mock('@/lib/logger', () => ({ logger: { warn: jest.fn(), info: jest.fn(), error: jest.fn() } }));
@@ -6,7 +5,7 @@ jest.mock('@/lib/context/handoff/lifecycle', () => ({
   initializeSession: jest.fn().mockResolvedValue({}),
   onProviderFailure: jest.fn().mockResolvedValue({ handoff: { estimatedTokens: 1 }, resumePrompt: 'test resume', providerResumePrompt: 'test resume' }),
 }));
-jest.mock('@/lib/env', () => ({ nvidiaNimConfig: () => ({ apiKey: 'test', baseUrl: 'https://nim.test/v1' }) }));
+jest.mock('@/lib/env', () => ({ googleInferenceKey: () => process.env.GOOGLE_API_KEY, nvidiaNimConfig: () => ({ apiKey: 'test', baseUrl: 'https://nim.test/v1' }) }));
 import { executeWithFallback } from './fallbackRouter';
 import { recordCircuitFailure, recordCircuitSuccess } from './circuitBreaker';
 import type { LLMProvider, StreamResult } from '@/lib/llm/types';
@@ -75,7 +74,7 @@ describe('fallback deadlines and short output', () => {
     (GeminiProvider as jest.Mock).mockImplementation(() => ({ generateStream: next }));
     const cancel = jest.fn(() => new Promise<void>(() => {}));
     const provider = { generateStream: jest.fn().mockResolvedValue({ stream: new ReadableStream({ cancel }) }) };
-    const resultPromise = executeWithFallback({ primary: { providerId: 'test', modelId: 'test', provider: provider as unknown as LLMProvider }, messages: [], handoff: TEST_HANDOFF, enableMiniMax: false, firstTokenTimeoutMs: 20 });
+    const resultPromise = executeWithFallback({ primary: { providerId: 'test', modelId: 'test', provider: provider as unknown as LLMProvider }, messages: [], handoff: TEST_HANDOFF, firstTokenTimeoutMs: 20 });
     await jest.advanceTimersByTimeAsync(21);
     const result = await resultPromise;
     expect(cancel).toHaveBeenCalledTimes(1);
@@ -87,7 +86,7 @@ describe('fallback deadlines and short output', () => {
 
   test('a shared deadline stops retries even when a provider ignores cancellation', async () => {
     const provider = { generateStream: jest.fn(() => new Promise<StreamResult>(() => {})) };
-    const pending = executeWithFallback({ primary: { providerId: 'test', modelId: 'test', provider: provider as unknown as LLMProvider }, messages: [], handoff: TEST_HANDOFF, enableMiniMax: false, totalTimeoutMs: 25, firstTokenTimeoutMs: 100 });
+    const pending = executeWithFallback({ primary: { providerId: 'test', modelId: 'test', provider: provider as unknown as LLMProvider }, messages: [], handoff: TEST_HANDOFF, totalTimeoutMs: 25, firstTokenTimeoutMs: 100 });
     const assertion = expect(pending).rejects.toThrow('request_deadline');
     await jest.advanceTimersByTimeAsync(26);
     await assertion;
@@ -102,7 +101,7 @@ describe('fallback body lifetime', () => {
   test('does not reset the total budget after accepting a token; closes with an interruption marker', async () => {
     const cancel = jest.fn();
     const provider = { generateStream: jest.fn().mockResolvedValue({ stream: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('hi')); }, cancel }) }) };
-    const result = await executeWithFallback({ primary: { providerId: 'test', modelId: 'test', provider: provider as unknown as LLMProvider }, messages: [], handoff: TEST_HANDOFF, enableMiniMax: false, totalTimeoutMs: 40 });
+    const result = await executeWithFallback({ primary: { providerId: 'test', modelId: 'test', provider: provider as unknown as LLMProvider }, messages: [], handoff: TEST_HANDOFF, totalTimeoutMs: 40 });
     const text = new Response(result.stream).text();
     await jest.advanceTimersByTimeAsync(41);
     expect(await text).toContain('__PROVIDER_ERROR_EVENT__');
@@ -146,7 +145,7 @@ describe('NIM parser and fallback integration', () => {
       })));
       const result = await executeWithFallback({
         primary: { providerId: 'deepseek', modelId: 'nemotron', provider: new NvidiaNimProvider() },
-        messages: [], handoff: TEST_HANDOFF, enableMiniMax: false,
+        messages: [], handoff: TEST_HANDOFF,
       });
       expect(await new Response(result.stream).text()).toBe('answer');
       expect(result.switched).toBe(false);

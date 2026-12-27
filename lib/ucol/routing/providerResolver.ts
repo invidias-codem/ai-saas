@@ -1,18 +1,11 @@
 import type { AgentMode, LLMProvider } from '@/lib/llm/types';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
-import { DeepSeekProvider } from '@/lib/llm/providers/deepseek';
-import { NvidiaNimProvider, NIM_MODEL_DEEPSEEK_V4_PRO, NIM_MODEL_CODE } from '@/lib/llm/providers/nvidiaNim';
+import { NvidiaNimProvider } from '@/lib/llm/providers/nvidiaNim';
+import { GEMINI_FALLBACK, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_SUPER_VL, alternateNemotron } from '@/lib/llm/weaverModels';
+import { googleInferenceKey } from '@/lib/env';
 import type { UcolProviderPlan } from './types';
 import type { ProviderApiKeys } from '@/lib/userProviderKeys';
 import type { PersonaSession } from '@/lib/consultant/personaSession';
-
-const QUALITY_MODEL = NIM_MODEL_DEEPSEEK_V4_PRO;
-const AGENTIC_MODEL = NIM_MODEL_CODE;
-const REASONING_MODEL = NIM_MODEL_DEEPSEEK_V4_PRO;
-const FAST_MODEL = NIM_MODEL_DEEPSEEK_V4_PRO;
-
-/** Gemini is retained as the multimodal fallback (attachments) and as the embedding engine. */
-const GEMINI_ATTACHMENT_MODEL = 'gemini-3.1-pro-preview';
 
 /** Rank order for model tiers — higher = more capable */
 const TIER_RANK: Record<PersonaSession['minimumModelTier'], number> = {
@@ -24,13 +17,14 @@ const TIER_RANK: Record<PersonaSession['minimumModelTier'], number> = {
 export type ProviderResolutionInput = {
   mode: AgentMode;
   hasAttachments?: boolean;
+  requiresGemini?: boolean;
   providerKeys?: ProviderApiKeys;
   /** Optional persona session — enforces minimum model tier */
   personaSession?: PersonaSession;
 };
 
 export type ProviderResolution = {
-  providerId: 'gemini' | 'deepseek' | 'nvidia-nim';
+  providerId: 'gemini' | 'nvidia-nim';
   execution: {
     provider: LLMProvider;
     modelId: string;
@@ -41,22 +35,11 @@ export type ProviderResolution = {
   personaOverride?: boolean;
 };
 
-/**
- * Resolve the best provider/model for the given mode.
- *
- * NVIDIA NIM is the primary inference layer:
- *   - DeepSeek V4 Pro  → chat / deep-thought / quality / reasoning
- *   - Nemotron 3 Ultra          → agentic (tool use)
- *   - Gemini           → multimodal attachments ONLY + embeddings
- *
- * When a persona session is active, the persona's minimumModelTier acts as
- * a cognitive floor — if the user selects 'fast' but the persona requires
- * 'reasoning', the resolver silently upgrades to the persona's minimum.
- */
+// Apply the persona floor without ever dropping an input modality.
 export function resolveProviderForMode(input: ProviderResolutionInput): ProviderResolution {
   const { mode, hasAttachments = false, providerKeys = {}, personaSession } = input;
 
-  let resolution = resolveBaseProvider(mode, hasAttachments, providerKeys);
+  let resolution = resolveBaseProvider(mode, hasAttachments, providerKeys, input.requiresGemini);
 
   if (personaSession) {
     const personaTier = personaSession.minimumModelTier;
@@ -67,7 +50,7 @@ export function resolveProviderForMode(input: ProviderResolutionInput): Provider
       const upgraded = resolveBaseProvider(
         personaTier === 'reasoning' ? 'reasoning' : 'quality',
         hasAttachments,
-        providerKeys
+        providerKeys, input.requiresGemini
       );
       resolution = {
         ...upgraded,
@@ -97,91 +80,29 @@ function getModeTierRank(mode: AgentMode): number {
 function resolveBaseProvider(
   mode: AgentMode,
   hasAttachments: boolean,
-  _providerKeys: ProviderApiKeys
+  providerKeys: ProviderApiKeys,
+  requiresGemini = false,
 ): ProviderResolution {
-
-  // Attachments always route to Gemini — Nemotron on NIM are text-only.
-  if (hasAttachments) {
-    return {
-      providerId: 'gemini',
-      execution: {
-        provider: new GeminiProvider(),
-        modelId: GEMINI_ATTACHMENT_MODEL,
-      },
-      routing: {
-        selectionStrategy: 'single_model',
-        preferredModelRefs: ['gemini.quality'],
-        fallbackModelRefs: [],
-        embeddingLanePreference: ['primary_768', 'secondary_3072'],
-      },
-      reason: 'attachment-bearing request routes to Gemini (NIM DeepSeek/Kimi are text-only)',
-    };
-  }
-
-  if (mode === 'agentic') {
-    return {
-      providerId: 'nvidia-nim',
-      execution: {
-        provider: new NvidiaNimProvider(),
-        modelId: AGENTIC_MODEL,
-      },
-      routing: {
-        selectionStrategy: 'single_model',
-        preferredModelRefs: ['nvidia-nim.agentic'],
-        fallbackModelRefs: ['gemini.quality'],
-        embeddingLanePreference: ['primary_768', 'secondary_3072'],
-      },
-      reason: 'agentic mode routes to Nemotron 3 Ultra on NVIDIA NIM',
-    };
-  }
-
-  if (mode === 'reasoning') {
-    return {
-      providerId: 'deepseek',
-      execution: {
-        provider: new DeepSeekProvider(),
-        modelId: REASONING_MODEL,
-      },
-      routing: {
-        selectionStrategy: 'single_model',
-        preferredModelRefs: ['deepseek.reasoning'],
-        fallbackModelRefs: ['gemini.quality'],
-        embeddingLanePreference: ['primary_768', 'secondary_3072'],
-      },
-      reason: 'reasoning mode routes to DeepSeek V4 Pro on NVIDIA NIM',
-    };
-  }
-
-  if (mode === 'fast') {
-    return {
-      providerId: 'deepseek',
-      execution: {
-        provider: new DeepSeekProvider(),
-        modelId: FAST_MODEL,
-      },
-      routing: {
-        selectionStrategy: 'single_model',
-        preferredModelRefs: ['deepseek.fast'],
-        fallbackModelRefs: ['gemini.quality'],
-        embeddingLanePreference: ['primary_768', 'secondary_3072'],
-      },
-      reason: 'fast mode routes to DeepSeek V4 Pro on NVIDIA NIM',
-    };
-  }
-
-  // quality (default)
+  const modelId = requiresGemini ? GEMINI_FALLBACK : hasAttachments ? NIM_MODEL_SUPER_VL
+    : mode === 'fast' ? NIM_MODEL_LIGHTNING : NIM_MODEL_NEMOTRON_ULTRA;
+  const providerId = requiresGemini ? 'gemini' : 'nvidia-nim';
+  const googleKey = googleInferenceKey(providerKeys.google);
+  const alternate = alternateNemotron(modelId);
   return {
-    providerId: 'deepseek',
+    providerId,
     execution: {
-      provider: new DeepSeekProvider(),
-      modelId: QUALITY_MODEL,
+      provider: requiresGemini ? new GeminiProvider(googleKey, true) : new NvidiaNimProvider(),
+      modelId,
     },
     routing: {
       selectionStrategy: 'single_model',
-      preferredModelRefs: ['deepseek.quality'],
-      fallbackModelRefs: ['gemini.quality'],
+      preferredModelRefs: [modelId],
+      fallbackModelRefs: [
+        ...(alternate ? [alternate] : []),
+        ...(!requiresGemini && googleKey ? [GEMINI_FALLBACK] : []),
+      ],
       embeddingLanePreference: ['primary_768', 'secondary_3072'],
     },
-    reason: 'quality mode routes to DeepSeek V4 Pro on NVIDIA NIM',
+    reason: `${hasAttachments ? 'media' : mode} via ${providerId} (${modelId})`,
   };
 }

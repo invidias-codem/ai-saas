@@ -1,3 +1,4 @@
+import { resolveConversationAttachment } from '@/lib/llm/conversationAttachment';
 import { AuthorizedConversation } from '@/lib/ucol/routing/authorizedConversation';
 // app/api/chat/route.ts
 //
@@ -134,6 +135,8 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
                 );
             }
 
+            // Check signed object ownership before any PDF or RAG read.
+            resolveConversationAttachment({ fileData: fileValidation.data }, user.userId);
             if (fileData.base64Data) {
                 const estimatedSize = fileData.base64Data.length * 0.75;
                 if (estimatedSize > 5 * 1024 * 1024) {

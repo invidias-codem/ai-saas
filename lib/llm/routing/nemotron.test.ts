@@ -1,0 +1,92 @@
+import { resolveProviderForMode } from '@/lib/ucol/routing/providerResolver';
+import { GEMINI_FALLBACK, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_OMNI, NIM_MODEL_SUPER_VL } from '../weaverModels';
+import { executeWithFallback, buildFallbackChain } from './fallbackRouter';
+import { verifyGeminiAccess } from '../providers/geminiAccess';
+import { NvidiaNimProvider } from '../providers/nvidiaNim';
+import { GeminiProvider } from '../providers/gemini';
+
+jest.mock('@/lib/logger', () => ({ logger: { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() } }));
+jest.mock('@/lib/gemini', () => ({ sanitizeHistory: () => ({ sanitizedHistory: [] }) }));
+jest.mock('./circuitBreaker', () => ({
+  checkCircuit: jest.fn().mockResolvedValue(true), recordCircuitFailure: jest.fn(), recordCircuitSuccess: jest.fn(),
+}));
+const mockSend = jest.fn();
+jest.mock('@google/generative-ai', () => ({
+  GoogleGenerativeAI: jest.fn(() => ({ getGenerativeModel: () => ({
+    startChat: () => ({ sendMessageStream: mockSend }),
+  }) })),
+}));
+const upstream = (content: string, reason = 'stop', done = true) =>
+  new Response('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: reason }] })
+    + '\n\n' + (done ? 'data: [DONE]\n\n' : ''));
+const primary = (modelId: string) => ({
+  modelId, providerId: 'nvidia-nim', provider: new NvidiaNimProvider('fixture', 'https://nim.test/v1'),
+});
+const messages = [{ role: 'user' as const, text: 'hello' }];
+const photo = { mimeType: 'image/png', base64Data: 'aGVsbG8=' };
+afterEach(() => { jest.restoreAllMocks(); jest.clearAllMocks(); });
+
+test.each([
+  ['fast', false, NIM_MODEL_LIGHTNING], ['quality', false, NIM_MODEL_NEMOTRON_ULTRA],
+  ['reasoning', false, NIM_MODEL_NEMOTRON_ULTRA], ['agentic', false, NIM_MODEL_NEMOTRON_ULTRA],
+  ['fast', true, NIM_MODEL_SUPER_VL],
+] as const)('%s with media=%s selects a real NIM endpoint', (mode, hasAttachments, model) => {
+  const result = resolveProviderForMode({ mode, hasAttachments });
+  expect(result.providerId).toBe('nvidia-nim');
+  expect(result.execution.modelId).toBe(model);
+});
+
+test('retired vendor stays out and no Google hop is possible without a key', () => {
+  jest.replaceProperty(process, 'env', { ...process.env, GOOGLE_API_KEY: ' ', OPENROUTER_API_KEY: 'fixture' });
+  expect(buildFallbackChain(primary(NIM_MODEL_LIGHTNING)).map(h => h.modelId))
+    .toEqual([NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA]);
+});
+
+test('production regression: 429 then 404 reaches checked Gemini and does not echo provider errors', async () => {
+  const http = jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('sensitive', { status: 429 }))
+    .mockResolvedValueOnce(new Response('sensitive', { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ name: 'models/' + GEMINI_FALLBACK, supportedGenerationMethods: ['generateContent'] }));
+  mockSend.mockResolvedValue({ stream: [{ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'reply' }] } }] }] });
+  const result = await executeWithFallback({ primary: primary(NIM_MODEL_NEMOTRON_ULTRA), messages, googleKey: 'fixture' });
+  const body = await new Response(result.stream).text();
+  expect(body).toContain('reply');
+  expect(body).not.toContain('sensitive');
+  expect(result).toMatchObject({ actualModelId: GEMINI_FALLBACK, systemProvider: 'gemini', switched: true, completion: { status: 'completed' } });
+  expect(http.mock.calls.map(c => c[1]?.body && JSON.parse(String(c[1].body)).model))
+    .toEqual([NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_LIGHTNING, undefined]);
+  expect(http.mock.calls[2][0]).not.toContain('fixture');
+});
+
+test('invalid or missing Gemini model access never transmits the prompt', async () => {
+  jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('denied', { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ name: 'models/' + GEMINI_FALLBACK, supportedGenerationMethods: [] }));
+  await expect(new GeminiProvider('key', true).generateStream(messages)).rejects.toThrow('unavailable');
+  await expect(verifyGeminiAccess('key')).rejects.toThrow('unavailable');
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+test('both visual hops receive the identical ordered bytes', async () => {
+  const http = jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('', { status: 410 }))
+    .mockResolvedValueOnce(upstream('seen'));
+  const result = await executeWithFallback({ primary: primary(NIM_MODEL_SUPER_VL),
+    messages: [{ ...messages[0], attachments: [photo, { ...photo, base64Data: 'Yg==' }] }] });
+  expect(await new Response(result.stream).text()).toContain('seen');
+  const requests = http.mock.calls.map(c => JSON.parse(String(c[1]?.body)));
+  expect(requests.map(r => r.model)).toEqual([NIM_MODEL_SUPER_VL, NIM_MODEL_OMNI]);
+  for (const req of requests) expect(req.messages[0].content.slice(1).map((p: { image_url: { url: string } }) => p.image_url.url))
+    .toEqual(['data:image/png;base64,aGVsbG8=', 'data:image/png;base64,Yg==']);
+});
+
+test.each([upstream('partial', 'length'), upstream('partial', 'stop', false)])('an interrupted reply is never retried or marked complete', async response => {
+  const http = jest.spyOn(global, 'fetch').mockResolvedValueOnce(response);
+  const result = await executeWithFallback({ primary: primary(NIM_MODEL_LIGHTNING), messages });
+  expect(await new Response(result.stream).text()).toContain('partial');
+  expect(result.completion?.status).toBe('interrupted');
+  expect(http).toHaveBeenCalledTimes(1);
+});
+
+test('bad payloads do not fan out to the other providers', async () => {
+  const http = jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('invalid', { status: 400 }));
+  await expect(executeWithFallback({ primary: primary(NIM_MODEL_LIGHTNING), messages, googleKey: 'key' })).rejects.toThrow();
+  expect(http).toHaveBeenCalledTimes(1);
+});

@@ -31,3 +31,9 @@ export function nvidiaNimConfig(): { apiKey: string; baseUrl: string } | null {
     baseUrl: env.NVIDIA_NIM_BASE_URL ?? 'https://integrate.api.nvidia.com/v1',
   };
 }
+
+/** Resolve at request time so rotation and user-scoped credentials stay separate. */
+export function googleInferenceKey(override?: string): string | undefined {
+  const key = z.string().trim().min(1).safeParse(override ?? process.env.GOOGLE_API_KEY);
+  return key.success ? key.data : undefined;
+}

@@ -1,4 +1,6 @@
 import { addAbortSignal } from "node:stream";
+import { GEMINI_FALLBACK } from '../weaverModels';
+import { verifyGeminiAccess } from './geminiAccess';
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { ChatMessage, CompletionOptions, LLMProvider, StreamResult, StreamCompletionState } from "../types";
 import { sanitizeHistory } from "@/lib/gemini";
@@ -24,14 +26,14 @@ function getGenAI(apiKeyOverride?: string): GoogleGenerativeAI {
   return _genAI;
 }
 
-const DEFAULT_MODEL = "gemini-2.5-flash";
-export const AGENTIC_MODEL = "gemini-3-flash-preview";
+const DEFAULT_MODEL = GEMINI_FALLBACK;
+export const AGENTIC_MODEL = GEMINI_FALLBACK;
 
 export class GeminiProvider implements LLMProvider {
     id = "gemini";
     name = "Google Gemini";
 
-    constructor(private readonly apiKey?: string) {}
+    constructor(private readonly apiKey?: string, private readonly verifyAccess = false) {}
 
     async generateStream(
         messages: ChatMessage[],
@@ -42,7 +44,10 @@ export class GeminiProvider implements LLMProvider {
 
         logger.debug(`[Gemini] Generating with model: ${modelId}, messages: ${messages.length}`);
 
-        // Convert internal message format to Gemini format
+        if (this.verifyAccess) {
+            if (!this.apiKey || modelId !== GEMINI_FALLBACK) throw new Error('Gemini is unavailable');
+            await verifyGeminiAccess(this.apiKey, options.signal);
+        }
         // Convert internal message format to Gemini format
         const history = [];
         for (const msg of messages) {
@@ -189,6 +194,8 @@ export class GeminiProvider implements LLMProvider {
 
         options.signal?.throwIfAborted();
         const result = await chat.sendMessageStream(lastMessage.parts, { signal: options.signal });
+        // The SDK also aggregates an independent promise which rejects on malformed SSE.
+        void result.response?.catch(() => {});
         const textEncoder = new TextEncoder();
         const providerId = this.id; // captured: `this` doesn't bind inside start()
 
@@ -200,15 +207,18 @@ export class GeminiProvider implements LLMProvider {
         const stream = new ReadableStream({
             async start(controller) {
                 try {
+                    let stopped = false;
                     for await (const chunk of result.stream) {
+                        const reason = chunk.candidates?.[0]?.finishReason;
+                        if (reason === 'STOP') stopped = true;
+                        else if (reason) completion.status = 'interrupted';
                         if (chunk.candidates && chunk.candidates[0]?.content?.parts) {
                             for (const part of chunk.candidates[0].content.parts) {
                                 if ((part as any).thoughtSignature) {
                                     // Capture silently — do not enqueue to the text stream
                                     capturedSignature = (part as any).thoughtSignature;
-                                } else if ((part as any).thought) {
-                                    controller.enqueue(textEncoder.encode(`<thought>${(part as any).thought}</thought>`));
-                                } else if (part.text) {
+                                }
+                                if (!(part as any).thought && part.text) {
                                     controller.enqueue(textEncoder.encode(part.text));
                                 }
                             }
@@ -219,15 +229,15 @@ export class GeminiProvider implements LLMProvider {
                             }
                         }
                     }
-                    if (completion.status === 'pending') completion.status = 'completed';
+                    if (completion.status === 'pending') completion.status = stopped ? 'completed' : 'interrupted';
                     controller.close();
                 } catch (err: any) {
                     completion.status = 'interrupted';
                     // Mid-stream death: marker + clean close, never error() —
                     // that faults the client HTTP response (Vercel 500s).
-                    logger.error(`[GeminiProvider] stream ended early: ${err?.message || String(err)}`);
+                    logger.error('[GeminiProvider] stream ended early');
                     try {
-                        controller.enqueue(textEncoder.encode(encodeProviderErrorEvent({ provider: providerId, model: modelId, reason: String(err?.message || err) })));
+                        controller.enqueue(textEncoder.encode(encodeProviderErrorEvent({ provider: providerId, model: modelId, reason: 'stream_interrupted' })));
                     } catch { /* client gone */ }
                     try { controller.close(); } catch { /* already closed */ }
                 }
