@@ -116,6 +116,7 @@ export function useChatStream({
   // generation context, reactions, rendering of links and approval envelopes.
   const [offlineTurns, setOfflineTurns] = useState<OfflineTurn[]>([]);
   const active = useRef<AbortController | null>(null);
+  const submission = useRef<{ key: string; id: string } | null>(null);
   useEffect(() => () => active.current?.abort(), [conversationId, userId, workspaceId]);
 
   const responseStyle = weaver ? resolveStyle(styleChoice, userInput, messages) : "Standard";
@@ -186,6 +187,12 @@ export function useChatStream({
       : (hasFiles ? "/api/analyze-upload" : "/api/chat");
 
     try {
+      // If dispatch or polling loses its acknowledgment, an explicit retry
+      // of the same draft must recover the existing job.
+      if (weaver && !hasFiles) {
+        const key = JSON.stringify([userId, workspaceId, conversationId, messages.length, messageText, responseStyle]);
+        if (submission.current?.key !== key) submission.current = { key, id: crypto.randomUUID() };
+      }
       const controller = new AbortController();
       active.current = controller;
       let response = await fetch(endpoint, {
@@ -199,7 +206,7 @@ export function useChatStream({
           conversationId,
           userId,
           prompt: messageText,
-          requestId: weaver ? crypto.randomUUID() : undefined,
+          requestId: weaver && !hasFiles ? submission.current?.id : undefined,
           fileData: filePayloads?.length === 1 ? filePayloads[0] : undefined,
           fileDataList: filePayloads && filePayloads.length > 1 ? filePayloads : undefined,
           documentIds: uploadedDocs.map((d) => d.id), // Send the document IDs reference
@@ -237,6 +244,7 @@ export function useChatStream({
         throw new Error(failure?.message || "Weaver couldn’t respond. Your draft is still here.");
       }
 
+      submission.current = null;
       if (hasFiles || weaver) {
         setMessages(newMessages);
         setUserInput(previous => previous === userInput ? "" : previous);
@@ -367,6 +375,7 @@ export function useChatStream({
       setStreamingContent("");
       setStreaming(false);
     } catch (error: any) {
+      if (active.current?.signal.aborted) return;
       console.error("Error sending message:", error);
       if (error?.status === 401 || (error.response && error.response.status === 401)) {
         window.location.href = "/sign-in?redirect_url=" + encodeURIComponent(window.location.pathname);

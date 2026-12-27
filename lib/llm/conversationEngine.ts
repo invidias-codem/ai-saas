@@ -111,7 +111,7 @@ export type ConversationEngineOptions = {
    */
   disableExternalContext?: boolean;
 
-  /** Override model id (defaults to gemini-2.5-flash). */
+  /** Optional model hint. The server resolves the conversation model. */
   model?: string;
 
   /** Operating mode for the agent */

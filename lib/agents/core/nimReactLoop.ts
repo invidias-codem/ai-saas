@@ -73,6 +73,9 @@ export async function runNimReactLoop(
 
   // OpenAI-compatible message history (role/content/tool_calls/tool_call_id).
   const messages: Array<Record<string, unknown>> = [
+    ...(context.history ?? []).flatMap(turn =>
+      (turn?.role === 'user' || turn?.role === 'assistant') && typeof turn.content === 'string'
+        ? [{ role: turn.role, content: turn.content }] : []),
     { role: 'user', content: userQuery },
   ];
 
