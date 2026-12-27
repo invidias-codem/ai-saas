@@ -108,7 +108,8 @@ export interface RenewDispatchLeaseResult {
  */
 export async function renewDispatchLease(
     runId: string,
-    leaseTtlSeconds: number = 300
+    leaseTtlSeconds: number = 300,
+    attemptGeneration: number | null = null
 ): Promise<RenewDispatchLeaseResult> {
     if (!supabaseAdmin) {
         return {
@@ -122,6 +123,7 @@ export async function renewDispatchLease(
     const { data, error } = await supabaseAdmin.rpc('renew_dispatch_lease', {
         p_run_id: runId,
         p_lease_ttl_seconds: leaseTtlSeconds,
+        p_attempt_generation: attemptGeneration,
     });
 
     if (error) {
@@ -179,7 +181,8 @@ export async function settleExecution(
     runId: string,
     triggerRunId: string,
     idempotencyKey: string | null,
-    metadata: Record<string, unknown> = {}
+    metadata: Record<string, unknown> = {},
+    attemptGeneration: number | null = null
 ): Promise<SettleExecutionResult> {
     if (!supabaseAdmin) {
         return {
@@ -196,6 +199,7 @@ export async function settleExecution(
         p_trigger_run_id: triggerRunId,
         p_idempotency_key: idempotencyKey,
         p_metadata: metadata,
+        p_attempt_generation: attemptGeneration,
     });
 
     if (error) {
@@ -297,7 +301,8 @@ export async function admitExecution(
  */
 export async function acknowledgeDispatch(
     runId: string,
-    triggerRunId: string
+    triggerRunId: string,
+    attemptGeneration: number | null = null
 ): Promise<AckDispatchResult> {
     if (!supabaseAdmin) {
         return {
@@ -312,6 +317,7 @@ export async function acknowledgeDispatch(
     const { data, error } = await supabaseAdmin.rpc('acknowledge_dispatch', {
         p_run_id: runId,
         p_trigger_run_id: triggerRunId,
+        p_attempt_generation: attemptGeneration,
     });
 
     if (error) {

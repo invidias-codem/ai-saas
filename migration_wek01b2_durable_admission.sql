@@ -93,8 +93,9 @@ BEGIN
       AND request_key = p_request_key;
 
     IF FOUND THEN
-        -- R4: workspace must match on duplicate admission
-        IF p_workspace_id IS NOT NULL AND v_existing_workspace IS DISTINCT FROM p_workspace_id THEN
+        -- R4: Workspace must match on duplicate admission (symmetric null comparison).
+        -- A changed or omitted workspace on replay is rejected.
+        IF v_existing_workspace IS DISTINCT FROM p_workspace_id THEN
             RETURN jsonb_build_object(
                 'success', false,
                 'error', 'Workspace mismatch on duplicate admission',
@@ -182,7 +183,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 --    Returns { success, duplicate, run_id, remaining_spendable, error? }
 CREATE OR REPLACE FUNCTION public.acknowledge_dispatch(
     p_run_id UUID,
-    p_trigger_run_id TEXT
+    p_trigger_run_id TEXT,
+    p_attempt_generation INTEGER DEFAULT NULL
 )
 RETURNS JSONB AS $$
 DECLARE
@@ -193,8 +195,9 @@ DECLARE
     v_current_balance INTEGER;
     v_reserved INTEGER;
     v_stored_trigger_id TEXT;
+    v_dispatch_attempts INTEGER;
 BEGIN
-    -- Authorization: service_role only
+    -- Authorization: service_role ***
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
         RETURN jsonb_build_object(
             'success', false,
@@ -205,8 +208,8 @@ BEGIN
     END IF;
 
     -- Lock run row
-    SELECT reservation_id, status, user_id, trigger_run_id
-      INTO v_reservation_id, v_status, v_user_id, v_stored_trigger_id
+    SELECT reservation_id, status, user_id, trigger_run_id, dispatch_attempts
+      INTO v_reservation_id, v_status, v_user_id, v_stored_trigger_id, v_dispatch_attempts
     FROM public.conversation_runs
     WHERE id = p_run_id
     FOR UPDATE;
@@ -218,6 +221,20 @@ BEGIN
             'run_id', p_run_id::text,
             'remaining_spendable', 0
         );
+    END IF;
+
+    -- R5: Bind acknowledgement to the current attempt generation.
+    -- Only enforce when a generation is explicitly supplied (worker path).
+    -- Direct SQL calls without a generation are allowed (backward compat).
+    IF p_attempt_generation IS NOT NULL THEN
+        IF COALESCE(v_dispatch_attempts, 0) != p_attempt_generation THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Stale worker: attempt generation changed',
+                'run_id', p_run_id::text,
+                'remaining_spendable', 0
+            );
+        END IF;
     END IF;
 
     -- D01: reject terminal states — no resurrection
@@ -441,6 +458,11 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 --    transaction. Used when a worker fails after acknowledgement (status = 'running')
 --    so credits are never stranded. release_admission alone cannot release
 --    credits for already-terminal runs (it returns success without releasing).
+-- R5: Retire the obsolete two-argument overload on upgrade to avoid
+--    signature ambiguity (SQLSTATE 42725). No CASCADE — dependents must be
+--    dropped first if any exist.
+DROP FUNCTION IF EXISTS public.fail_execution_and_release(uuid, text);
+
 CREATE OR REPLACE FUNCTION public.fail_execution_and_release(
     p_run_id UUID,
     p_reason TEXT DEFAULT 'Execution failed',
@@ -456,6 +478,7 @@ DECLARE
     v_reserved INTEGER;
     v_reservation_owner TEXT;
     v_dispatch_attempts INTEGER;
+    v_leased_until TIMESTAMPTZ;
 BEGIN
     -- Authorization: service_role ***
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -519,10 +542,8 @@ BEGIN
         );
     END IF;
 
-    -- R4: Bind failure to the current execution attempt. If a generation was
-    -- supplied, it must match the current dispatch_attempts (another worker
-    -- may have re-claimed this run). If no generation was supplied, reject
-    -- when another worker has re-claimed (dispatch_attempts > 1).
+    -- R4: Bind failure to the current execution attempt.
+    -- Only enforce when a generation is explicitly supplied (worker path).
     IF p_attempt_generation IS NOT NULL THEN
         IF COALESCE(v_dispatch_attempts, 0) != p_attempt_generation THEN
             RETURN jsonb_build_object(
@@ -532,10 +553,16 @@ BEGIN
                 'remaining_spendable', 0
             );
         END IF;
-    ELSIF COALESCE(v_dispatch_attempts, 0) > 1 THEN
+    END IF;
+
+    -- R5: Reject failure when the lease is set AND expired — an expired worker is stale.
+    -- Check the database clock after lock acquisition. A NULL lease (no claim yet)
+    -- is allowed for direct SQL calls.
+    SELECT leased_until INTO v_leased_until FROM public.conversation_runs WHERE id = p_run_id;
+    IF v_leased_until IS NOT NULL AND v_leased_until <= NOW() THEN
         RETURN jsonb_build_object(
             'success', false,
-            'error', 'Stale worker: run re-claimed by another attempt',
+            'error', 'Lease expired or absent',
             'run_id', p_run_id::text,
             'remaining_spendable', 0
         );
@@ -592,8 +619,8 @@ DROP FUNCTION IF EXISTS public.admit_execution(text, uuid, uuid, text, integer, 
 REVOKE ALL ON FUNCTION public.admit_execution(text, uuid, uuid, text, integer, text, text, jsonb, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.admit_execution(text, uuid, uuid, text, integer, text, text, jsonb, uuid) TO service_role;
 
-REVOKE ALL ON FUNCTION public.acknowledge_dispatch(uuid, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.acknowledge_dispatch(uuid, text) TO service_role;
+REVOKE ALL ON FUNCTION public.acknowledge_dispatch(uuid, text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.acknowledge_dispatch(uuid, text, integer) TO service_role;
 
 REVOKE ALL ON FUNCTION public.release_admission(uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.release_admission(uuid, text) TO service_role;
