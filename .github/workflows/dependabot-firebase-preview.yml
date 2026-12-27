@@ -1,89 +1,71 @@
-name: Firebase Preview (Dependabot)
+name: Dependabot review
 
-# Uses pull_request_target so secrets are available even for Dependabot PRs.
-# Security gate: job only runs when github.actor == 'dependabot[bot]'.
-# The head SHA is explicitly pinned to prevent secret exfiltration from
-# malicious code injected via the PR branch.
+# Retain the dependency review policy. Do not deploy dependency previews.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened]
     branches: [main]
 
 permissions:
-  checks: write
+  actions: read
   contents: read
   pull-requests: write
 
 jobs:
   dependabot-preview:
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]'
+    timeout-minutes: 30
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
 
     steps:
-      # Step 1: Fetch Dependabot metadata — tells us what was bumped and how
       - name: Fetch Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v2
         with:
           github-token: "${{ secrets.GITHUB_TOKEN }}"
 
-      # Step 2: Log what changed (useful for debugging + audit trail)
-      - name: Log dependency info
-        run: |
-          echo "📦 Package(s): ${{ steps.metadata.outputs.dependency-names }}"
-          echo "🔄 Update type: ${{ steps.metadata.outputs.update-type }}"
-          echo "🏷️  Dependency type: ${{ steps.metadata.outputs.dependency-type }}"
-          echo "🌐 Package ecosystem: ${{ steps.metadata.outputs.package-ecosystem }}"
-
-      # Step 3: Checkout the PR branch at its exact SHA (security: explicit pin)
-      # persist-credentials: false prevents the checked-out code from accessing
-      # the GITHUB_TOKEN via git credentials (CodeQL alert #96: untrusted-checkout).
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '22'
-          cache: 'pnpm'
-
-      - name: Build Next.js app
+      # Keep the existing build gate without running PR code under pull_request_target.
+      - name: Require successful CI for this PR revision
         env:
-          GOOGLE_API_KEY: "dummy-key-for-build"
-        run: pnpm install --no-frozen-lockfile && pnpm run build
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..80}; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$SHA" |
+              jq -c --argjson n "$NUMBER" '[.workflow_runs[] | select(any(.pull_requests[]?; .number == $n))] | first')
+            if [[ $(jq -r '.status' <<< "$run") == completed ]]; then
+              jq -e '.conclusion == "success"' <<< "$run" >/dev/null
+              gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" |
+                jq -e --arg sha "$SHA" '.state == "open" and .head.sha == $sha' >/dev/null
+              exit 0
+            fi
+            sleep 20
+          done
+          echo 'No successful CI run for this revision' >&2
+          exit 1
 
-      # Step 4: Deploy Firebase preview — now works because pull_request_target has secrets
-      - name: Deploy Firebase Preview
-        uses: FirebaseExtended/action-hosting-deploy@500ac625ca2dd40cbd15f7659af953801858032a # v0
-        with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_GENIE_AI_1CA85 }}
-          projectId: genie-ai-1ca85
-          expires: 7d
-
-      # Step 5: Auto-approve patch and minor bumps — safe to merge without manual review
       - name: Auto-approve patch/minor updates
         if: |
           steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
           steps.metadata.outputs.update-type == 'version-update:semver-minor'
-        run: gh pr review --approve "$PR_URL"
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/reviews" -f event=APPROVE -f commit_id="$SHA"
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Step 6: Label major bumps for manual review — don't auto-approve breaking changes
       - name: Label major updates for manual review
         if: steps.metadata.outputs.update-type == 'version-update:semver-major'
         run: |
           gh pr edit "$PR_URL" --add-label "major-bump,needs-review"
-          gh pr comment "$PR_URL" --body "⚠️ **Major version bump detected** — \`${{ steps.metadata.outputs.dependency-names }}\` requires manual review before merge. Check for breaking changes."
+          gh pr comment "$PR_URL" --body "⚠️ **Major version bump detected** — \`${PACKAGES}\` requires manual review before merge. Check for breaking changes."
         env:
+          PACKAGES: ${{ steps.metadata.outputs.dependency-names }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-
