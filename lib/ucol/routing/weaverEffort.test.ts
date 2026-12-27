@@ -49,3 +49,10 @@ test('documents never lose their attachment path, regardless of the prompt', () 
   expect(routeWeaverTurn({ prompt: 'Search my workspace and write a comprehensive report', files: 2,
     authorizedMode: 'agentic' })).toEqual({ effort: 'complex', mode: 'quality' });
 });
+
+test('numbered tasks stay distinct across blank lines and indentation', () => {
+  const gap = '\n'.repeat(10000);
+  expect(assessWeaverEffort('Hi' + gap + '  1. Read' + gap + '\t2) Respond')).toBe('complex');
+  expect(assessWeaverEffort('Hi\n  1. Read\n\t2) Respond')).toBe('complex');
+  expect(assessWeaverEffort('Hi\n  1. Read\n\t2) Analyze')).toBe('extended');
+});

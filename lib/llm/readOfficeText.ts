@@ -1,3 +1,4 @@
+import { load } from 'cheerio/slim';
 import JSZip from 'jszip';
 import { ValidationError } from '@/lib/security/inputValidation';
 
@@ -17,9 +18,12 @@ function readXml(member: JSZip.JSZipObject, budget: { remaining: number }): Prom
   });
 }
 
-function plain(xml: string) {
-  return xml.replace(/<[^<>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').trim();
+// Parse XML as inert data. Only extract the text runs and cached values below.
+// Bound both the tree size and the final output after shared string references.
+async function readDocument(member: JSZip.JSZipObject, budget: { remaining: number }) {
+  const xml = await readXml(member, budget);
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml) || (xml.match(/</g)?.length ?? 0) > 150000) throw invalid();
+  return load(xml, { xml: true }, false);
 }
 
 export async function extractOfficeText(bytes: Buffer) {
@@ -28,29 +32,44 @@ export async function extractOfficeText(bytes: Buffer) {
   if (!files.length || files.length > 100) throw invalid();
   const budget = { remaining: MAX_XML };
   const strings = zip.file('xl/sharedStrings.xml');
-  const shared = strings ? (await readXml(strings, budget)).split('</si>').map(plain) : [];
-  const lines: string[] = [];
+  const shared: string[] = [];
+  if (strings) {
+    const $ = await readDocument(strings, budget);
+    $('si').each((_, item) => { shared.push($(item).find('t').text()); });
+  }
+  let remaining = 120_000;
+  const parts: string[] = [];
+  const append = (value: string) => {
+    remaining -= value.length;
+    if (remaining < 0) throw invalid();
+    if (value) parts.push(value);
+  };
   for (const member of files.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }))) {
-    const xml = await readXml(member, budget);
+    const $ = await readDocument(member, budget);
     if (member.name.startsWith('xl/')) {
-      for (const row of xml.split('</row>')) {
-        const cells: string[] = [];
-        for (const item of row.split('</c>')) {
-          const cell = item.match(/<c\b([^<>]*)>([\s\S]*)$/);
-          if (!cell) continue;
-          const value = plain(cell[2].split('</f>').at(-1) ?? '');
-          cells.push(/\bt="s"/.test(cell[1]) ? shared[Number(value)] ?? '' : value);
-        }
-        if (cells.length) lines.push(cells.join('\t'));
-      }
+      $('row').each((_, row) => {
+        $(row).children('c').each((index, item) => {
+          if (index) append('\t');
+          const cell = $(item);
+          const type = cell.attr('t');
+          const value = cell.children('v').text().trim();
+          if (type === 's') {
+            if (!/^\d+$/.test(value) || shared[Number(value)] === undefined) throw invalid();
+            append(shared[Number(value)]);
+          } else {
+            append(type === 'inlineStr' ? cell.children('is').find('t').text() : value);
+          }
+        });
+        append('\n');
+      });
     } else {
-      for (const paragraph of xml.split(/<\/(?:w|a):p>/)) {
-        const line = plain(paragraph);
-        if (line) lines.push(line);
-      }
+      $('w\\:p, a\\:p').each((_, paragraph) => {
+        const line = $(paragraph).find('w\\:t, a\\:t').text().trim();
+        if (line) append(line + '\n');
+      });
     }
   }
-  const text = lines.join('\n').trim();
+  const text = parts.join('').trim();
   if (!text) throw invalid();
   return text;
 }

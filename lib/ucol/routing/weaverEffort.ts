@@ -17,7 +17,7 @@ export function assessWeaverEffort(prompt: string, files = 0, bytes = 0): Weaver
   if (/^(what (is|does)|define|translate|o que é|traduza)\s/i.test(text) && text.length < 90 &&
       !/\b(then|and|depois)\b/.test(text) && !files) return 'quick';
   const longForm = /\b(deep research|comprehensive (report|audit|analysis)|systematic review|literature review|full (audit|investigation)|pesquisa aprofundada|relatório completo)\b/.test(text);
-  const steps = (text.match(/\b(then|after that|finally|next,|em seguida|depois|por fim)\b|(?:^|\n)\s*\d+[.)]\s/g) ?? []).length;
+  const steps = (text.match(/\b(then|after that|finally|next,|em seguida|depois|por fim)\b|(?:^|\n)[ \t]*\d+[.)][ \t]/g) ?? []).length;
   const analysis = /\b(compare|analy[sz]e|evaluate|investigate|research|optimi[sz]e|audit|design|assess|synthesi[sz]e|analise|planeje|investigue|pesquise)\b/.test(text);
   const hard = /\b(prove|derive|debug|diagnose|refactor|implement|root cause|trade[ -]?offs?|multi[ -]?step|architecture review|step[ -]by[ -]step proof|demonstre|diagnostique|causa raiz)\b/.test(text);
   const constraints = /\b(budget|constraints?|itinerary|deductibles?|coverage|quotes?|costs?|evidence|citations?|sources?|alternatives?|risks?|roteiro|orçamento|cobertura|fontes)\b/.test(text) ||

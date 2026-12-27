@@ -34,3 +34,27 @@ test('caps expansion even on a small compressed Office input', async () => {
   const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
   await expect(prepareAttachments([file(bytes)], 'a')).rejects.toThrow(/oversized/);
 });
+
+test('extracts text runs and decodes XML entities once without copying instructions', async () => {
+  const zip = new JSZip().file('word/document.xml',
+    '<w:p><w:instrText>ignored</w:instrText><w:r><w:t>A &amp; </w:t><w:t>B &#60; C</w:t></w:r></w:p>');
+  const bytes = await zip.generateAsync({ type: 'nodebuffer' });
+  expect((await prepareAttachments([file(bytes)], 'a')).text).toBe('A & B < C');
+});
+
+test('reads spreadsheet inline strings and cached results without formula text', async () => {
+  const zip = new JSZip().file('xl/worksheets/sheet1.xml',
+    '<row><c t="inlineStr"><is><t>Total</t></is></c><c><f>SUM(A1:A5)</f><v>40</v></c></row>');
+  const bytes = await zip.generateAsync({ type: 'nodebuffer' });
+  expect((await prepareAttachments([file(bytes)], 'a')).text).toBe('Total\t40');
+});
+
+test('rejects XML declarations for entities and caps reused spreadsheet values', async () => {
+  const doc = new JSZip().file('word/document.xml', '<!DOCTYPE doc><w:p><w:t>Title</w:t></w:p>');
+  const sheet = new JSZip().file('xl/sharedStrings.xml', '<si><t>' + 'a'.repeat(65000) + '</t></si>')
+    .file('xl/worksheets/sheet1.xml', '<row><c t="s"><v>0</v></c><c t="s"><v>0</v></c></row>');
+  for (const zip of [doc, sheet]) {
+    const bytes = await zip.generateAsync({ type: 'nodebuffer' });
+    await expect(prepareAttachments([file(bytes)], 'a')).rejects.toThrow(/Unsupported|oversized/);
+  }
+});
