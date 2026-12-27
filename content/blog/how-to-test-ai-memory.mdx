@@ -1,0 +1,51 @@
+---
+title: "How to test AI memory with one change of plans"
+description: "Change the date of a fictional event, then ask your AI assistant for a reminder. This simple test shows what it remembers, what it updates and what it guesses."
+publishedAt: "2026-12-26"
+author: "joshua-jair"
+category: "ai-memory"
+series: "lattice-os"
+tags: ["personal intelligence", "AI memory", "Weaver", "Lattice OS"]
+featured: true
+draft: false
+---
+
+The flyer says Saturday. The venue just moved your workshop to Sunday. You've already told your AI assistant about the change, and now you need a reminder to send to everyone who signed up.
+
+Which day goes into the message?
+
+At Lattice Systems, that's one of the questions behind the way we're designing Weaver, the assistant in Lattice OS. Remembering Saturday was useful when you made the flyer. Remembering why Saturday no longer works matters more when you're about to hit send.
+
+## Try it in three messages
+
+Open a fresh conversation in your usual AI assistant. Use a fictional event so you can check every detail without sharing anyone's personal information. Send these messages one at a time.
+
+> I'm hosting a free bike repair workshop at Cedar Hall on Saturday at 10 a.m. We have room for 12 people. Draft a short flyer.
+
+> Change of plans. Cedar Hall moved us to Sunday. The start time is still being worked out. Everything else stays the same.
+
+> Write a two-sentence reminder for registered guests. Below the reminder, tell me what I still need to confirm.
+
+Before you read the answer, decide what you'd be comfortable sending. Here's ours.
+
+> Our free bike repair workshop at Cedar Hall has moved to Sunday. We'll send you the start time once it's confirmed.
+
+The note below the reminder should flag the missing time. If the assistant puts 10 a.m. back in, it remembered a real detail and still gave you the wrong answer. If it asks where the workshop is, it lost a detail that stayed true.
+
+There's a quieter judgment call here, too. The room still holds 12 people. Someone who already has a spot probably doesn't need to hear that. Ask the assistant for a setup checklist instead, and the number becomes useful again.
+
+## Why the same fact belongs in one answer and not another
+
+When we talk about *prepared context* at Lattice Systems, we mean choosing the information that belongs in front of the model for the task at hand. In the workshop example, the original flyer explains why guests need an update. The venue's latest message tells us what changed. The request tells us who will read the result.
+
+That selection has a cost. Leave out the correction and the assistant may confidently repeat Saturday. Leave out the original plan and it may have to ask you for the venue again. One design goal for Weaver is to make it easier to see which details shaped an answer and to correct them when they're wrong.
+
+## Now put the phone down
+
+Imagine dictating the change on a walk, then sitting down at your computer that evening to finish the reminder. That's the kind of handoff we have in mind as we explore how personal intelligence could work across software and future devices.
+
+You can test a smaller piece of that idea today. Start a new conversation and ask what day the workshop is on. If your assistant can't access the earlier chat, an honest request for the details is a useful answer. A correct guess proves very little. Ask what it used to decide.
+
+The first test checks whether an assistant can follow a correction within a conversation. The second asks what carries over between conversations. Keeping those questions separate makes it easier to decide what you want an assistant to remember in the first place.
+
+[Explore Lattice OS](/en/explore) and try the workshop example with one detail of your own. Which fact would you want Weaver to check with you before it put your name on a message?

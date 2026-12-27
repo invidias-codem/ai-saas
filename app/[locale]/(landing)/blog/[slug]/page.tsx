@@ -94,7 +94,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
     "@type": "BlogPosting",
     headline: post.title,
     description: post.description,
-    image: post.ogImage,
+    image: new URL(post.ogImage, siteUrl).href,
     datePublished: post.publishedAt,
     dateModified: post.updatedAt || post.publishedAt,
     author: {
@@ -103,7 +103,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
     },
     publisher: {
       "@type": "Organization",
-      name: "Lattice OS",
+      name: "Lattice Systems",
       logo: {
         "@type": "ImageObject",
         url: `${siteUrl}/lattice-logo.png`,
@@ -120,10 +120,8 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
       name: "Lattice OS Blog",
       url: `${siteUrl}/en/blog`,
     },
-    about: {
-      "@type": "Thing",
-      name: "Deterministic AI Infrastructure",
-    },
+    articleSection: post.category,
+    about: post.tags.map((name) => ({ "@type": "Thing", name })),
   };
 
   const breadcrumbLd = {
@@ -155,12 +153,12 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbLd) }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbLd).replace(/</g, "\\u003c") }}
       />
 
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c") }}
       />
 
       <main className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 lg:px-10">

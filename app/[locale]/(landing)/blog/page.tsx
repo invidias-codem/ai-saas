@@ -73,14 +73,34 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
 
   const categories = Object.values(BLOG_CATEGORIES);
 
+  const blog = {
+    "@context": "https://schema.org",
+    "@type": "Blog",
+    name: "The Lattice OS Blog",
+    url: blogUrl,
+    description,
+    inLanguage: "en",
+    publisher: { "@type": "Organization", name: "Lattice Systems" },
+    blogPost: filteredPosts.map((post) => ({
+      "@type": "BlogPosting",
+      headline: post.title,
+      url: `${blogUrl}/${post.slug}`,
+      datePublished: post.publishedAt,
+    })),
+  };
+
   return (
     <main className="min-w-0">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(blog).replace(/</g, "\\u003c") }}
+      />
       {/* Hero Section */}
       <PageIntro>
       <section className="pt-10 sm:pt-14 pb-10 px-4 text-center space-y-6 max-w-4xl mx-auto">
         <div className="inline-flex items-center rounded-full border border-border bg-accent px-4 py-2 text-sm text-accent-foreground">
           <Sparkles className="w-4 h-4 mr-2" />
-          Memory-Native AI, Routing & Workflow Insights
+          Personal intelligence · Lattice Systems
         </div>
 
         <h1 className="text-4xl sm:text-5xl md:text-6xl font-extrabold text-foreground tracking-tight leading-[1.1]">
@@ -88,8 +108,7 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
         </h1>
 
         <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
-          Explore memory-native AI, hybrid inference, model routing, and practical workflow design.
-          Learn from the team building Lattice OS.
+          How should an AI assistant remember a correction, protect your privacy or pick up a task on another device? Follow the team building Weaver as we explore these questions.
         </p>
       </section>
       </PageIntro>

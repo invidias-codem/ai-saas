@@ -1,4 +1,5 @@
 import { Metadata } from "next";
+import { getSiteUrl } from "@/lib/site-url";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { BlogCard } from "@/components/blog/blog-card";
@@ -38,11 +39,14 @@ export async function generateMetadata({ params }: SeriesPageProps): Promise<Met
   }
 
   const latestPost = posts[0];
+  const url = `${getSiteUrl()}/en/blog/series/${slug}`;
 
   return {
     title: `${seriesName} | Lattice OS Blog`,
     description: latestPost.description,
+    alternates: { canonical: url },
     openGraph: {
+      url,
       title: `${seriesName} — Lattice OS Blog`,
       description: latestPost.description,
       type: "website",
