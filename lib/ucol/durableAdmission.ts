@@ -182,7 +182,8 @@ export async function settleExecution(
     triggerRunId: string,
     idempotencyKey: string | null,
     metadata: Record<string, unknown> = {},
-    attemptGeneration: number | null = null
+    attemptGeneration: number | null = null,
+    recoverSaved: boolean = false
 ): Promise<SettleExecutionResult> {
     if (!supabaseAdmin) {
         return {
@@ -200,6 +201,7 @@ export async function settleExecution(
         p_idempotency_key: idempotencyKey,
         p_metadata: metadata,
         p_attempt_generation: attemptGeneration,
+        p_recover_saved: recoverSaved,
     });
 
     if (error) {

@@ -82,7 +82,7 @@ BEGIN
     END IF;
 
     -- Retry ceiling: reject after max attempts
-    IF COALESCE(v_dispatch_attempts, 0) >= 5 THEN
+    IF COALESCE(v_dispatch_attempts, 0) >= 10 THEN
         RETURN jsonb_build_object(
             'success', false,
             'error', 'Dispatch retry ceiling exceeded',
@@ -91,12 +91,13 @@ BEGIN
         );
     END IF;
 
-    -- Claim: set lease, increment attempts
+    -- Claim: set lease, increment attempts, clear previous trigger identity
     v_new_lease := NOW() + (p_lease_ttl_seconds * interval '1 second');
 
     UPDATE public.conversation_runs
     SET leased_until = v_new_lease,
         dispatch_attempts = COALESCE(dispatch_attempts, 0) + 1,
+        trigger_run_id = NULL,
         updated_at = NOW()
     WHERE id = p_run_id;
 
@@ -273,7 +274,8 @@ CREATE OR REPLACE FUNCTION public.settle_execution(
     p_trigger_run_id TEXT,
     p_idempotency_key TEXT,
     p_metadata JSONB DEFAULT '{}'::jsonb,
-    p_attempt_generation INTEGER DEFAULT NULL
+    p_attempt_generation INTEGER DEFAULT NULL,
+    p_recover_saved BOOLEAN DEFAULT FALSE
 )
 RETURNS JSONB AS $$
 DECLARE
@@ -354,12 +356,29 @@ BEGIN
 
     -- Must be running (acknowledged dispatch)
     IF v_status != 'running' THEN
-        RETURN jsonb_build_object(
-            'success', false,
-            'error', 'Run not running',
-            'run_id', p_run_id::text,
-            'status', v_status
-        );
+        -- Settlement-only recovery of an acknowledged result after reconciliation.
+        -- No fresh claim, no identity change and no provider attempt consumed.
+        -- All checks below execute under the same run lock as the debit.
+        IF p_recover_saved IS TRUE THEN
+            IF NOT EXISTS (
+                SELECT 1 FROM public.conversation_runs
+                WHERE id = p_run_id AND status = 'queued' AND leased_until IS NULL
+                  AND dispatch_attempts > 0 AND dispatch_attempts = p_attempt_generation
+                  AND trigger_run_id = p_trigger_run_id
+                  AND result_ref = ('trigger:' || p_trigger_run_id)
+            ) THEN
+                RETURN jsonb_build_object('success', false, 'error', 'Saved recovery mismatch',
+                                          'run_id', p_run_id::text);
+            END IF;
+            -- Skip lease check for recovery (lease was cleared by reconciliation)
+        ELSE
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Run not running',
+                'run_id', p_run_id::text,
+                'status', v_status
+            );
+        END IF;
     END IF;
 
     -- R5: Bind settlement to the current attempt generation under the lock.
@@ -387,11 +406,14 @@ BEGIN
     END IF;
 
     IF v_leased_until IS NOT NULL AND v_leased_until <= NOW() THEN
-        RETURN jsonb_build_object(
-            'success', false,
-            'error', 'Lease expired or absent',
-            'run_id', p_run_id::text
-        );
+        -- Recovery path skips lease check (lease cleared by reconciliation).
+        IF p_recover_saved IS NOT TRUE THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Lease expired or absent',
+                'run_id', p_run_id::text
+            );
+        END IF;
     END IF;
 
     -- Require nonempty, non-whitespace trigger_run_id (rejects blank execution identity)
@@ -554,8 +576,8 @@ GRANT EXECUTE ON FUNCTION public.claim_dispatch(uuid, integer) TO service_role;
 REVOKE ALL ON FUNCTION public.reconcile_abandoned_dispatches() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.reconcile_abandoned_dispatches() TO service_role;
 
-REVOKE ALL ON FUNCTION public.settle_execution(uuid, text, text, jsonb, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.settle_execution(uuid, text, text, jsonb, integer) TO service_role;
+REVOKE ALL ON FUNCTION public.settle_execution(uuid, text, text, jsonb, integer, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.settle_execution(uuid, text, text, jsonb, integer, boolean) TO service_role;
 
 REVOKE ALL ON FUNCTION public.renew_dispatch_lease(uuid, integer, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.renew_dispatch_lease(uuid, integer, integer) TO service_role;

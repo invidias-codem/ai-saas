@@ -119,6 +119,7 @@ export const agentLoopTask = task({
       // If result_ref is set but status is still 'running', settlement was
       // interrupted — recover by retrying settlement without regenerating (C30).
       // If status is 'queued' after reconciliation, fall through to claim path.
+      // A different worker must be rejected before claiming a saved result (C55).
       if (runRow.result_ref) {
         if (runRow.status === 'completed') {
           return { status: 'completed', answer: null, trajectory: [], approvalRequest: null, promotionState: null, settled: true, resultRef: runRow.result_ref };
@@ -162,7 +163,14 @@ export const agentLoopTask = task({
           };
         }
         if (runRow.status === 'queued') {
-          // After reconciliation, fall through to claim to re-acknowledge and settle.
+          // After reconciliation, a saved result exists. Only the original
+          // trusted worker may recover it — reject a different worker before
+          // any claim (C55, C62).
+          const recoveredTriggerId = runRow.result_ref.replace(/^trigger:/, '');
+          if (recoveredTriggerId !== triggerRunId) {
+            throw new Error('Pending result identity mismatch');
+          }
+          // Same worker — fall through to claim to re-acknowledge and settle.
         } else {
           throw new Error('Result already settled');
         }
@@ -264,19 +272,28 @@ export const agentLoopTask = task({
       // status to 'queued'), skip provider work and settle directly. Avoids
       // calling the provider a second time for a saved result (C49).
       if (supabaseAdmin) {
-        const { data: settledRow } = await supabaseAdmin
+        const { data: settledRow, error: readError } = await supabaseAdmin
           .from("conversation_runs")
           .select("result_ref")
           .eq("id", payload.runId)
           .single();
+        if (readError) {
+          // Reference read failed — do not regenerate. Fail closed.
+          throw new Error(`Saved result lookup failed: ${readError.message ?? 'unknown'}`);
+        }
         if (settledRow?.result_ref) {
           const recoveredTriggerId = settledRow.result_ref.replace(/^trigger:/, '');
+          // Only the trusted worker may settle its own saved result (C55, C62).
+          if (recoveredTriggerId !== triggerRunId) {
+            throw new Error('Pending result identity mismatch');
+          }
           const settle = await settleExecution(
             payload.runId,
             recoveredTriggerId,
             payload.runId,
             { status: 'success' },
             attemptGeneration,
+            true, // recoverSaved — reconciliation cleared the lease
           );
           return {
             status: settle.success ? 'completed' : 'running',
@@ -285,7 +302,7 @@ export const agentLoopTask = task({
             approvalRequest: null,
             promotionState: null,
             settled: settle.success,
-            resultRef: settledRow.result_ref,
+            ...(settle.success ? { resultRef: settledRow.result_ref } : {}),
             ...(!settle.success && { error: `Settlement recovery failed: ${settle.error ?? 'unknown'}` }),
           };
         }
