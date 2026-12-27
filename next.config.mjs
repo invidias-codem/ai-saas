@@ -82,6 +82,15 @@ export default withMDX(
     ...nextConfig,
     async redirects() {
       return [
+        { source: '/models', destination: '/en/models', permanent: false },
+        { source: '/:locale(th|vi|es|fr|de)/models', destination: '/en/models', permanent: false },
+        { source: '/:locale(th|vi|es|fr|de)/expert', destination: '/en/models', permanent: false },
+        { source: '/:locale(th|vi|es|fr|de)/expert/v/:variant(a|b|c)', destination: '/en/models', permanent: false },
+        { source: '/linkedin', destination: '/en/linkedin', permanent: false },
+        { source: '/:locale(th|vi|es|fr|de)/linkedin', destination: '/en/linkedin', permanent: false },
+        // Only English is enabled in the locale layout. Resolve Telegram before locale detection.
+        { source: '/telegram', destination: '/en/telegram', permanent: false },
+        { source: '/:locale(th|vi|es|fr|de)/telegram', destination: '/en/telegram', permanent: false },
         { source: '/dashboard', destination: '/en/dashboard', permanent: false },
         { source: '/dashboard/:path*', destination: '/en/dashboard/:path*', permanent: false },
         { source: '/conversation', destination: '/en/conversation', permanent: false },
@@ -110,6 +119,8 @@ export default withMDX(
         { source: '/privacy', destination: '/en/privacy', permanent: false },
         { source: '/docs', destination: '/en/docs', permanent: false },
         { source: '/explore', destination: '/en/explore', permanent: false },
+        { source: '/explore/:feature', destination: '/en/explore/:feature', permanent: false },
+        { source: '/:locale(th|vi|es|fr|de)/explore/:path*', destination: '/en/explore/:path*', permanent: false },
       ];
     },
     async headers() {

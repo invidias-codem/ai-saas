@@ -4,7 +4,7 @@ import { BlogHeader } from "@/components/blog/blog-header";
 import { AuthorCard } from "@/components/blog/author-card";
 import { TableOfContents, MobileTableOfContents } from "@/components/blog/table-of-contents";
 import { RelatedPosts } from "@/components/blog/related-posts";
-import { NewsletterCTA } from "@/components/blog/newsletter-cta";
+import { BlogFollow } from "@/components/blog/blog-follow";
 import { mdxComponents } from "@/components/blog/mdx-components";
 import {
   getAllPostSlugs,
@@ -182,7 +182,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
             <AuthorCard author={post.author} coAuthors={post.coAuthors} />
 
             <div className="mt-12">
-              <NewsletterCTA variant="compact" />
+              <BlogFollow />
             </div>
           </article>
 

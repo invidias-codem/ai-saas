@@ -1,8 +1,10 @@
+import { PageIntro } from "@/components/marketing/weaver/PublicFrame";
 import { Metadata } from "next";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { BlogCard } from "@/components/blog/blog-card";
-import { NewsletterCTA } from "@/components/blog/newsletter-cta";
+import { BlogFollow } from "@/components/blog/blog-follow";
+import { getSiteUrl } from "@/lib/site-url";
 import { getAllPosts, getFeaturedPosts } from "@/lib/blog/mdx";
 import { BLOG_CATEGORIES, BlogCategory } from "@/lib/blog/types";
 import { cn } from "@/lib/utils";
@@ -19,48 +21,23 @@ const SERIES_LINKS = Object.entries(SERIES_DISPLAY).map(([slug, name]) => ({
   name,
 }));
 
+const title = "Personal AI, Weaver and Lattice OS | Lattice Systems Blog";
+const description = "Practical guides to AI memory and privacy, research explained in plain language, and updates on Weaver and the devices we’re exploring at Lattice Systems.";
+const blogUrl = `${getSiteUrl()}/en/blog`;
+
 export const metadata: Metadata = {
-  title: "Blog | Lattice OS — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-  description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
-  keywords: [
-    "deterministic AI",
-    "UCOL",
-    "multi-model routing",
-    "sovereign AI",
-    "telemetry",
-    "data refinery",
-    "persona architecture",
-    "Chameleon Consultant",
-    "Weaver Code",
-    "memory-native AI",
-    "agentic workflows",
-    "LLM orchestration",
-    "context firewall",
-    "post-generation critic",
-    "Delta Engine",
-    "World Model",
-    "Lattice OS"
-  ],
+  title,
+  description,
+  keywords: ["personal intelligence", "AI memory", "Weaver", "Lattice OS", "Lattice Systems"],
+  alternates: {
+    canonical: blogUrl,
+    types: { "application/rss+xml": `${blogUrl}/feed` },
+  },
   openGraph: {
-    title: "Lattice OS Blog — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
-    type: "website",
-    images: [
-      {
-        url: '/og-image.jpg',
-        width: 1200,
-        height: 630,
-        type: 'image/jpeg',
-        alt: 'Lattice OS Blog',
-      },
-    ],
+    title, description, type: "website", url: blogUrl, siteName: "Lattice OS",
+    images: [{ url: "/og-image.jpg", width: 1200, height: 630, alt: "Lattice OS Blog" }],
   },
-  twitter: {
-    card: "summary_large_image",
-    title: "Lattice OS Blog — Deterministic AI Infrastructure, Multi-Model Routing & Sovereign Telemetry",
-    description: "Technical deep dives on deterministic multi-model AI orchestration, UCOL routing, sovereign telemetry, Chameleon Consultant architecture, and memory-native infrastructure.",
-    images: ['/og-image.jpg'],
-  },
+  twitter: { card: "summary_large_image", title, description, images: ["/og-image.jpg"] },
 };
 
 // Revalidate blog index every 60 seconds for ISR
@@ -99,6 +76,7 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
   return (
     <main className="min-w-0">
       {/* Hero Section */}
+      <PageIntro>
       <section className="pt-10 sm:pt-14 pb-10 px-4 text-center space-y-6 max-w-4xl mx-auto">
         <div className="inline-flex items-center rounded-full border border-border bg-accent px-4 py-2 text-sm text-accent-foreground">
           <Sparkles className="w-4 h-4 mr-2" />
@@ -114,9 +92,10 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
           Learn from the team building Lattice OS.
         </p>
       </section>
+      </PageIntro>
 
       {/* Category Filters */}
-      <section className="px-4 pb-8 max-w-7xl mx-auto">
+      <section id="posts" className="px-4 pb-8 max-w-7xl mx-auto">
         <div className="flex flex-wrap items-center justify-center gap-3">
           <Link
             href="/blog"
@@ -209,9 +188,9 @@ export default async function BlogPage({ searchParams }: BlogPageProps) {
         )}
       </section>
 
-      {/* Newsletter CTA */}
+      {/* Follow the blog */}
       <section className="px-4 pb-16 max-w-3xl mx-auto">
-        <NewsletterCTA />
+        <BlogFollow />
       </section>
     </main>
   );

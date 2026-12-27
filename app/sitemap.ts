@@ -10,6 +10,11 @@ export default function sitemap(): MetadataRoute.Sitemap {
 
     const sitemap: MetadataRoute.Sitemap = [];
 
+    sitemap.push(
+        { url: `${baseUrl}/en/explore`, changeFrequency: 'monthly', priority: 0.8 },
+        { url: `${baseUrl}/en/models`, changeFrequency: 'monthly', priority: 0.8 },
+    );
+
     for (const locale of locales) {
         for (const route of routes) {
             sitemap.push({
