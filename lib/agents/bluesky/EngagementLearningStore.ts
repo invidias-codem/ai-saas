@@ -1,6 +1,6 @@
 import type { BlueskyCommentClass, BlueskyReplyDecision, BlueskyMention } from "./types";
 import type { BlueskyKnowledgePacket } from "./knowledgePackets";
-import { supabase } from "@/lib/supabaseClient";
+import { requireBlueskyAdmin } from "./database";
 
 export interface EngagementLearningRecord {
   capturedAt: string;
@@ -64,7 +64,7 @@ export class EngagementLearningStore {
       isRecurringQuestionCandidate,
     };
 
-    const { error } = await supabase.from("bluesky_engagement_learning").insert({
+    const { error } = await requireBlueskyAdmin().from("bluesky_engagement_learning").insert({
       source_context: record.sourceContext,
       author_did: record.authorDid ?? null,
       author_handle: record.authorHandle,
@@ -93,7 +93,7 @@ export class EngagementLearningStore {
   }
 
   async summarizeRecurringQuestions(limit = 20): Promise<Array<{ key: string; count: number }>> {
-    const { data, error } = await supabase
+    const { data, error } = await requireBlueskyAdmin()
       .from("bluesky_engagement_learning")
       .select("normalized_comment_text")
       .eq("is_recurring_question_candidate", true)
@@ -120,7 +120,7 @@ export class EngagementLearningStore {
   }
 
   async getDeferredPacketCounts(): Promise<Record<string, number>> {
-    const { data, error } = await supabase
+    const { data, error } = await requireBlueskyAdmin()
       .from("bluesky_engagement_learning")
       .select("packet_id")
       .eq("action_taken", "skip")

@@ -367,8 +367,15 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
                     }
                 );
 
+                // Provider exhaustion is a diagnostic, not a generated answer.
+                // Keep it outside the completion, billing and memory pipeline.
+                if (reply.debug?.error === 'all_providers_exhausted') {
+                    return { failure: 'provider_unavailable' as const, routingDecision };
+                }
+
                 return {
                     stream: reply.stream,
+                    completion: reply.completion,
                     thoughtSignaturePromise: reply.thoughtSignaturePromise,
                     modelId: reply.debug?.model || 'unknown',
                     requestedModelId: reply.requestedModelId,
@@ -378,6 +385,9 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
                 };
             },
         }), signal);
+
+        // A failed execution is not a completed free-tier interaction.
+        if (!result.ok) return result;
 
         // Track free-tier interaction and signal nudge at threshold
         const trackingDeadline = createDeadline(1_000, signal, 'tracking_timeout');

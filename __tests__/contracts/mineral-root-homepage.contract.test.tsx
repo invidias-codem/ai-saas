@@ -10,6 +10,11 @@ describe('Mineral / Copper canonical public homepage', () => {
   });
 
   it('has one canonical indexed homepage and leaves /en/launch noindexed', () => {
+    const home = source('app/[locale]/(home)/page.tsx');
+    expect(home).toContain("env.VERCEL_ENV === 'production'");
+    expect(home).toContain("canonical: '/en'");
+    expect(home).toContain('robots: { index: production, follow: production }');
+    expect(home).toContain('<WeaverHome locale={locale} />');
     const launchPage = source('app/[locale]/(launch)/launch/page.tsx');
     expect(launchPage).toMatch(/robots:\s*\{\s*index:\s*false/);
   });

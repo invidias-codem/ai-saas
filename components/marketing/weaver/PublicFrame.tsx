@@ -137,17 +137,3 @@ export function ThreadFigure() {
     </div>
   );
 }
-
-export function BlogUpdates({ children }: { children: ReactNode }) {
-  const preview = useContext(PreviewContext);
-  if (preview?.page !== 'blog') return <>{children}</>;
-  return (
-    <aside className="wv-updates">
-      <div>
-        <h2>Follow the blog</h2>
-        <p>Add our RSS feed to your reader to get new posts as they’re published.</p>
-      </div>
-      <a href="/en/blog/feed" className="wv-primary">Open RSS feed <ArrowRight size={16} aria-hidden="true" /></a>
-    </aside>
-  );
-}

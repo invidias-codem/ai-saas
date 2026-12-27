@@ -1,4 +1,4 @@
-import { supabase } from "@/lib/supabaseClient";
+import { requireBlueskyAdmin } from "./database";
 
 export interface BlueskyPacketConfusionSummary {
   packetId: string;
@@ -11,7 +11,7 @@ export interface BlueskyPacketConfusionSummary {
 
 export class BlueskyEngagementInsights {
   async getTopRecurringQuestions(limit = 10): Promise<Array<{ question: string; count: number }>> {
-    const { data, error } = await supabase
+    const { data, error } = await requireBlueskyAdmin()
       .from("bluesky_engagement_learning")
       .select("normalized_comment_text")
       .eq("is_recurring_question_candidate", true)
@@ -38,7 +38,7 @@ export class BlueskyEngagementInsights {
   }
 
   async getTopPacketConfusion(limit = 10): Promise<BlueskyPacketConfusionSummary[]> {
-    const { data, error } = await supabase
+    const { data, error } = await requireBlueskyAdmin()
       .from("bluesky_engagement_learning")
       .select("packet_id, packet_title, comment_class")
       .not("packet_id", "is", null)

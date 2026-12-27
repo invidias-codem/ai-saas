@@ -152,7 +152,7 @@
   gap: 8px clamp(16px, 2vw, 32px);
   margin-top: 32px;
 }
-.wv-actions a, .wv-updates a {
+.wv-actions a {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -284,17 +284,6 @@
   font-size: clamp(1.75rem, 3.1vw, 3.2rem);
   -webkit-line-clamp: 4;
 }
-.wv-updates {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  border-top: 1px solid var(--border);
-  padding: 36px 0;
-}
-.wv-updates h2 { font-size: 2rem; }
-.wv-updates p { margin-top: 10px; max-width: 42ch; color: var(--muted-foreground); }
 .weaver-pages .wv-policy-layout { max-width: 1160px; margin: auto; }
 .weaver-pages .wv-policy-layout h2 { font-size: clamp(1.7rem, 2.5vw, 2.3rem); }
 .weaver-pages .wv-policy-layout h2 span { border-radius: 50%; font: 500 .86rem/1 system-ui; }

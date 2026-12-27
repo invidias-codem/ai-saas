@@ -1,4 +1,5 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { requireBlueskyAdmin } from './database';
 
 export interface BlueskyLearningSnapshot {
   topRoutes: Array<{ routed_to: string; count: number }>;
@@ -12,18 +13,11 @@ export interface BlueskyLearningSnapshot {
   recommendedTopicFocus: string;
 }
 
-function getSupabaseClient(): SupabaseClient {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) throw new Error('[BlueskyLearningLoop] Missing Supabase env vars');
-  return createClient(url, key, { auth: { persistSession: false } });
-}
-
 export class BlueskyLearningLoop {
   private supabase: SupabaseClient;
 
   constructor() {
-    this.supabase = getSupabaseClient();
+    this.supabase = requireBlueskyAdmin();
   }
 
   private since(days = 14): string {

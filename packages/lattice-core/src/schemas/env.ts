@@ -10,6 +10,7 @@ export const supportedProvidersSchema = z.enum(['google', 'openai', 'anthropic',
 export type SupportedProvider = z.infer<typeof supportedProvidersSchema>;
 
 export const envSchema = z.object({
+  VERCEL_ENV: z.string().optional(),
   DEPLOYMENT_MODE: z.string().optional(),
   PREFLIGHT_SECRET: z.string().optional(),
   LATTICE_INSTANCE_ID: z.string().uuid().optional(),

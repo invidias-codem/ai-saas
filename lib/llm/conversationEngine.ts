@@ -16,7 +16,7 @@ import { Source } from '../ragMemory';
 import { env } from "@/lib/env";
 import { resolveConversationAttachment } from './conversationAttachment';
 import { MAX_CHAT_IMAGES } from '@/lib/types/attachments';
-import { LLMProvider, ChatMessage, CompletionOptions, AgentMode, ChatMessageSchema } from "./types";
+import { LLMProvider, ChatMessage, CompletionOptions, AgentMode, ChatMessageSchema, type StreamCompletionState } from "./types";
 import { GeminiProvider, AGENTIC_MODEL } from "./providers/gemini";
 import { DeepSeekProvider } from "./providers/deepseek";
 import { NIM_MODEL_CODE } from "./providers/nvidiaNim";
@@ -146,6 +146,7 @@ export type ConversationEngineOptions = {
 
 export type ConversationEngineResult = {
   stream: ReadableStream;
+  completion?: StreamCompletionState;
   thoughtSignaturePromise?: Promise<string | null>;
   sources?: Source[];
   modelId?: string;
@@ -1160,7 +1161,7 @@ export async function generateConversationReply(
       }
     }
 
-    const { stream: originalStream, thoughtSignaturePromise } = streamResult;
+    const { stream: originalStream, thoughtSignaturePromise, completion } = streamResult;
 
   // Wrap stream to capture full text for side effects
   const textEncoder = new TextEncoder();
@@ -1177,6 +1178,21 @@ export async function generateConversationReply(
       controller.enqueue(chunk);
     },
     flush() {
+      fullText += textDecoder.decode();
+      // A clean HTTP close is not proof of provider completion. The provider
+      // owns this receipt independently of prose and transport sentinels.
+      if (completion && completion.status !== 'completed') {
+        updateTrace({ metadata: { completionStatus: 'interrupted' } });
+        if (!options.disableSideEffects) {
+          const partialText = fullText.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, '').replace(/__MODEL_SWITCH_EVENT__:[^\n]*\n?/g, '');
+          const tokensUsed = estimateTokenCount(userQuery + partialText);
+          // Keep estimating incurred provider spend even when customer credits
+          // are not charged. Never promote an interrupted answer to memory.
+          waitUntil(budgetKillSwitch.recordSpend(userId, Math.round(tokensUsed * 0.30), Math.round(tokensUsed * 0.70), actualModelId)
+            .catch((err) => console.warn('[BudgetKillSwitch] interrupted spend record failed (non-blocking):', err)));
+        }
+        return;
+      }
       // Clean fullText once before any side effects
       const cleanedFullText = fullText ? fullText.replace(/<thought_signature>[\s\S]*?<\/thought_signature>/gi, '').trim() : '';
 
@@ -1485,6 +1501,7 @@ export async function generateConversationReply(
 
   return {
     stream,
+    completion,
     thoughtSignaturePromise,
     modelId: actualModelId,
     requestedModelId,
