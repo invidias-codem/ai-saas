@@ -1,41 +1,20 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseClient';
 import { LLMArithmeticCompressor } from '@/lib/documents/compressor';
-import { Receiver } from "@upstash/qstash";
+import { verifyDocumentDelivery } from '@/lib/queue/verifyDocumentDelivery';
 import { deltaEngine } from '@/lib/world-model/delta/DeltaEngine';
 import { chunkDocumentText } from '@/lib/documents/chunkDocument';
 
-const receiver = process.env.QSTASH_CURRENT_SIGNING_KEY 
-  ? new Receiver({
-      currentSigningKey: process.env.QSTASH_CURRENT_SIGNING_KEY,
-      nextSigningKey: process.env.QSTASH_NEXT_SIGNING_KEY || process.env.QSTASH_CURRENT_SIGNING_KEY,
-    })
-  : null;
-
 export async function POST(req: Request) {
   try {
-    if (!supabaseAdmin) {
-      return NextResponse.json({ error: 'Supabase admin client not initialized' }, { status: 500 });
-    }
-    const rawBody = await req.text();
-    
-    // 1. Webhook Security: Verify QStash Signature
-    if (receiver) {
-      const signature = req.headers.get("upstash-signature");
-      if (!signature) {
-        return NextResponse.json({ error: 'Missing upstash-signature header' }, { status: 401 });
-      }
-      
-      const isValid = await receiver.verify({ signature, body: rawBody });
-      if (!isValid) {
-        return NextResponse.json({ error: 'Invalid QStash signature' }, { status: 401 });
-      }
-    }
-
-    const body = JSON.parse(rawBody);
+    const delivery = await verifyDocumentDelivery(req, 'audit-worker');
+    if (delivery instanceof Response) return delivery;
+    if (!supabaseAdmin) return NextResponse.json({ error: 'Storage unavailable' }, { status: 503 });
+    const body = delivery;
     const { oldDocId, newDocId, workspaceId, driftedChunks } = body;
 
-    if (!oldDocId || !newDocId || !driftedChunks) {
+    if (typeof oldDocId !== 'string' || typeof newDocId !== 'string' || oldDocId === newDocId ||
+        typeof workspaceId !== 'string' || !workspaceId || !Array.isArray(driftedChunks)) {
       return NextResponse.json({ error: 'Missing required payload parameters' }, { status: 400 });
     }
 
@@ -46,12 +25,21 @@ export async function POST(req: Request) {
     // 2. Hydrate the COLD blob for the old document
     const { data: oldDoc, error: oldFetchErr } = await supabaseAdmin
       .from('workspace_documents')
-      .select('storage_uri, storage_state')
+      .select('storage_uri, storage_state, user_id')
+      .eq('workspace_id', workspaceId)
       .eq('id', oldDocId)
       .single();
       
     if (oldFetchErr || !oldDoc || oldDoc.storage_state !== 'COLD' || !oldDoc.storage_uri) {
        return NextResponse.json({ error: 'Old document is not in COLD storage or missing URI' }, { status: 400 });
+    }
+
+    // The sender can receive a user-supplied parent ID. Recheck the complete
+    // lineage before reading either archived content or document chunks.
+    const child = await supabaseAdmin.from('workspace_documents').select('id')
+      .eq('id', newDocId).eq('workspace_id', workspaceId).eq('user_id', oldDoc.user_id).maybeSingle();
+    if (!oldDoc.user_id || child.error || !child.data) {
+      return NextResponse.json({ error: 'Document pair unavailable' }, { status: 404 });
     }
 
     const { data: blobData, error: blobError } = await supabaseAdmin

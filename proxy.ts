@@ -2,6 +2,7 @@
 // Changes from previous: return NextResponse.next() instead of bare return; for API routes
 // so Clerk can inject auth headers into downstream route handlers (fixes 500s on all API routes).
 
+import { delegatesToMachineVerifier } from '@/lib/security/machineIngress';
 import { clerkMiddleware, createRouteMatcher } from '@clerk/nextjs/server';
 import createMiddleware from 'next-intl/middleware';
 import { NextResponse } from 'next/server';
@@ -123,6 +124,9 @@ async function getOrCreateGuestId(req: Request): Promise<string> {
 }
 
 export default clerkMiddleware(async (auth, req) => {
+    // Exact opt-ins only. Handlers still verify the original signed bytes.
+    if (delegatesToMachineVerifier(req.nextUrl.pathname, req)) return NextResponse.next();
+
     // The container has no Clerk session. Only this exact GET delegates to
     // the route's mandatory PREFLIGHT_SECRET check before any database access.
     if (req.method === 'GET' && req.nextUrl.pathname === '/api/preflight'
