@@ -72,7 +72,7 @@ export const agentLoopTask = task({
     if (supabaseAdmin) {
       const { data: runRow, error: runError } = await supabaseAdmin
         .from("conversation_runs")
-        .select("id, user_id, workspace_id, conversation_id, trigger_run_id, result_ref, status")
+        .select("id, user_id, workspace_id, conversation_id, trigger_run_id, result_ref, status, dispatch_attempts")
         .eq("id", payload.runId)
         .single();
 
@@ -118,19 +118,26 @@ export const agentLoopTask = task({
       // C07: Result already set — if settled, return success.
       // If result_ref is set but status is still 'running', settlement was
       // interrupted — recover by retrying settlement without regenerating (C30).
+      // If status is 'queued' after reconciliation, fall through to claim path.
       if (runRow.result_ref) {
         if (runRow.status === 'completed') {
           return { status: 'completed', answer: null, trajectory: [], approvalRequest: null, promotionState: null, settled: true, resultRef: runRow.result_ref };
         }
         if (runRow.status === 'running') {
-          // Settlement recovery: proceed directly to settlement with existing reference.
+          // Only the trusted worker (matching trigger_run_id) may recover.
           const recoveredTriggerId = runRow.result_ref.replace(/^trigger:/, '');
+          if (recoveredTriggerId !== triggerRunId) {
+            throw new Error('Pending result identity mismatch');
+          }
+          // Settlement recovery: proceed directly to settlement with existing reference.
+          // Use the stored dispatch_attempts as the generation (not the local
+          // attemptGeneration which is 0 before a successful claim).
           const settle = await settleExecution(
             payload.runId,
             recoveredTriggerId,
             payload.runId,
             { status: 'success' },
-            attemptGeneration,
+            runRow.dispatch_attempts,
           );
           if (!settle.success) {
             // Settlement recovery failure is retryable — do not release.
@@ -141,7 +148,6 @@ export const agentLoopTask = task({
               approvalRequest: null,
               promotionState: null,
               settled: false,
-              resultRef: runRow.result_ref,
               error: `Settlement recovery failed: ${settle.error ?? 'unknown'}`,
             };
           }
@@ -155,7 +161,11 @@ export const agentLoopTask = task({
             resultRef: runRow.result_ref,
           };
         }
-        throw new Error('Result already settled');
+        if (runRow.status === 'queued') {
+          // After reconciliation, fall through to claim to re-acknowledge and settle.
+        } else {
+          throw new Error('Result already settled');
+        }
       }
     }
 
@@ -167,17 +177,22 @@ export const agentLoopTask = task({
       if (supabaseAdmin) {
         const { data: runRow } = await supabaseAdmin
           .from("conversation_runs")
-          .select("status, result_ref, dispatch_attempts")
+          .select("status, result_ref, dispatch_attempts, trigger_run_id")
           .eq("id", payload.runId)
           .single();
         if (runRow?.result_ref && runRow.status === 'running') {
+          // Only the trusted worker may recover a pending result.
           const recoveredTriggerId = runRow.result_ref.replace(/^trigger:/, '');
+          if (recoveredTriggerId !== triggerRunId) {
+            throw new Error('Pending result identity mismatch');
+          }
+          // Use the stored dispatch_attempts as the generation.
           const settle = await settleExecution(
             payload.runId,
             recoveredTriggerId,
             payload.runId,
             { status: 'success' },
-            null,
+            runRow.dispatch_attempts,
           );
           if (!settle.success) {
             return {
@@ -187,7 +202,6 @@ export const agentLoopTask = task({
               approvalRequest: null,
               promotionState: null,
               settled: false,
-              resultRef: runRow.result_ref,
               error: `Settlement recovery failed: ${settle.error ?? 'unknown'}`,
             };
           }
@@ -246,6 +260,37 @@ export const agentLoopTask = task({
         throw new Error('Lost ownership before provider work');
       }
 
+      // If a result was already persisted (e.g. after reconciliation reset
+      // status to 'queued'), skip provider work and settle directly. Avoids
+      // calling the provider a second time for a saved result (C49).
+      if (supabaseAdmin) {
+        const { data: settledRow } = await supabaseAdmin
+          .from("conversation_runs")
+          .select("result_ref")
+          .eq("id", payload.runId)
+          .single();
+        if (settledRow?.result_ref) {
+          const recoveredTriggerId = settledRow.result_ref.replace(/^trigger:/, '');
+          const settle = await settleExecution(
+            payload.runId,
+            recoveredTriggerId,
+            payload.runId,
+            { status: 'success' },
+            attemptGeneration,
+          );
+          return {
+            status: settle.success ? 'completed' : 'running',
+            answer: null,
+            trajectory: [],
+            approvalRequest: null,
+            promotionState: null,
+            settled: settle.success,
+            resultRef: settledRow.result_ref,
+            ...(!settle.success && { error: `Settlement recovery failed: ${settle.error ?? 'unknown'}` }),
+          };
+        }
+      }
+
       // Rebuild the authorized runtime
       const { runReActLoop } = await import("@/lib/agents/core/reactLoop");
       const { buildAgenticRuntime } = await import("./_registry");
@@ -262,6 +307,13 @@ export const agentLoopTask = task({
         workspaceId: payload.workspaceId,
         conversationId: payload.conversationId,
       });
+
+      // Re-confirm ownership after context setup — a replacement worker may
+      // have taken over while we were loading context. Zero write effects
+      // for stale workers (C54).
+      if (!(await assertStillOwner())) {
+        throw new Error('Lost ownership during provider setup');
+      }
 
       const result = await runReActLoop(
         payload.userQuery,
