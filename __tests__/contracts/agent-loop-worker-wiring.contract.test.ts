@@ -42,12 +42,16 @@ jest.mock('@/lib/supabaseClient', () => ({
               conversation_id: 'conv-9',
               trigger_run_id: null,
               result_ref: null,
-              status: 'queued',
+              status: 'running',
+              dispatch_attempts: 1,
+              leased_until: new Date(Date.now() + 300_000).toISOString(),
             },
             error: null,
           }),
-          update: jest.fn().mockImplementation(() => ({
-            eq: jest.fn().mockImplementation(() => ({
+          update: jest.fn().mockImplementation(() => {
+            const chain = {
+              eq: jest.fn().mockReturnThis(),
+              gt: jest.fn().mockReturnThis(),
               is: jest.fn().mockImplementation(() => ({
                 select: jest.fn().mockImplementation(() => ({
                   single: jest.fn().mockResolvedValue({
@@ -56,16 +60,19 @@ jest.mock('@/lib/supabaseClient', () => ({
                   }),
                 })),
               })),
-            })),
-          })),
+            };
+            return chain;
+          }),
         };
       }
       return {
         select: jest.fn().mockReturnThis(),
         eq: jest.fn().mockReturnThis(),
         single: jest.fn().mockResolvedValue({ data: null, error: null }),
-        update: jest.fn().mockImplementation(() => ({
-          eq: jest.fn().mockImplementation(() => ({
+        update: jest.fn().mockImplementation(() => {
+          const chain = {
+            eq: jest.fn().mockReturnThis(),
+            gt: jest.fn().mockReturnThis(),
             is: jest.fn().mockImplementation(() => ({
               select: jest.fn().mockImplementation(() => ({
                 single: jest.fn().mockResolvedValue({
@@ -74,8 +81,9 @@ jest.mock('@/lib/supabaseClient', () => ({
                 }),
               })),
             })),
-          })),
-        })),
+          };
+          return chain;
+        }),
       };
     }),
   },

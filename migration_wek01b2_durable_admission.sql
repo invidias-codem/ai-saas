@@ -39,6 +39,7 @@ DECLARE
     v_run_id UUID;
     v_reservation_id UUID;
     v_existing_run UUID;
+    v_existing_workspace UUID;
     v_current_balance INTEGER;
     v_reserved INTEGER;
     v_status TEXT;
@@ -85,13 +86,24 @@ BEGIN
     FOR UPDATE;
 
     -- Idempotency: one run per (user, conversation, request_key)
-    SELECT id, status INTO v_existing_run, v_status
+    SELECT id, status, workspace_id INTO v_existing_run, v_status, v_existing_workspace
     FROM public.conversation_runs
     WHERE user_id = p_user_id
       AND conversation_id = p_conversation_id
       AND request_key = p_request_key;
 
     IF FOUND THEN
+        -- R4: workspace must match on duplicate admission
+        IF p_workspace_id IS NOT NULL AND v_existing_workspace IS DISTINCT FROM p_workspace_id THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Workspace mismatch on duplicate admission',
+                'run_id', NULL,
+                'reservation_id', NULL,
+                'remaining_spendable', COALESCE(v_current_balance, 0) - COALESCE(v_reserved, 0)
+            );
+        END IF;
+
         SELECT reservation_id INTO v_reservation_id
         FROM public.conversation_runs
         WHERE id = v_existing_run;
@@ -431,7 +443,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 --    credits for already-terminal runs (it returns success without releasing).
 CREATE OR REPLACE FUNCTION public.fail_execution_and_release(
     p_run_id UUID,
-    p_reason TEXT DEFAULT 'Execution failed'
+    p_reason TEXT DEFAULT 'Execution failed',
+    p_attempt_generation INTEGER DEFAULT NULL
 )
 RETURNS JSONB AS $$
 DECLARE
@@ -442,6 +455,7 @@ DECLARE
     v_current_balance INTEGER;
     v_reserved INTEGER;
     v_reservation_owner TEXT;
+    v_dispatch_attempts INTEGER;
 BEGIN
     -- Authorization: service_role ***
     IF (COALESCE(current_setting('request.jwt.claim.role', true), '') != 'service_role') THEN
@@ -454,7 +468,7 @@ BEGIN
     END IF;
 
     -- Lock run row
-    SELECT reservation_id, status, user_id INTO v_reservation_id, v_status, v_user_id
+    SELECT reservation_id, status, user_id, dispatch_attempts INTO v_reservation_id, v_status, v_user_id, v_dispatch_attempts
     FROM public.conversation_runs
     WHERE id = p_run_id
     FOR UPDATE;
@@ -505,6 +519,28 @@ BEGIN
         );
     END IF;
 
+    -- R4: Bind failure to the current execution attempt. If a generation was
+    -- supplied, it must match the current dispatch_attempts (another worker
+    -- may have re-claimed this run). If no generation was supplied, reject
+    -- when another worker has re-claimed (dispatch_attempts > 1).
+    IF p_attempt_generation IS NOT NULL THEN
+        IF COALESCE(v_dispatch_attempts, 0) != p_attempt_generation THEN
+            RETURN jsonb_build_object(
+                'success', false,
+                'error', 'Stale worker: attempt generation changed',
+                'run_id', p_run_id::text,
+                'remaining_spendable', 0
+            );
+        END IF;
+    ELSIF COALESCE(v_dispatch_attempts, 0) > 1 THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Stale worker: run re-claimed by another attempt',
+            'run_id', p_run_id::text,
+            'remaining_spendable', 0
+        );
+    END IF;
+
     -- Release credits inline (locked amount, owner-verified)
     UPDATE public.supporter_credits
     SET reserved_credits = reserved_credits - v_amount,
@@ -549,6 +585,10 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
 -- 5. Restrict all admission RPCs to service_role only
+-- The R2 signature overlaps the defaulted R3 arguments on upgrade.
+-- Drop only the superseded signature. Do not cascade dependent objects.
+DROP FUNCTION IF EXISTS public.admit_execution(text, uuid, uuid, text, integer, text, text, jsonb);
+
 REVOKE ALL ON FUNCTION public.admit_execution(text, uuid, uuid, text, integer, text, text, jsonb, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.admit_execution(text, uuid, uuid, text, integer, text, text, jsonb, uuid) TO service_role;
 
@@ -558,4 +598,5 @@ GRANT EXECUTE ON FUNCTION public.acknowledge_dispatch(uuid, text) TO service_rol
 REVOKE ALL ON FUNCTION public.release_admission(uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.release_admission(uuid, text) TO service_role;
 
-GRANT EXECUTE ON FUNCTION public.fail_execution_and_release(uuid, text) TO service_role;
+REVOKE ALL ON FUNCTION public.fail_execution_and_release(uuid, text, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.fail_execution_and_release(uuid, text, integer) TO service_role;
