@@ -90,3 +90,10 @@ test('bad payloads do not fan out to the other providers', async () => {
   await expect(executeWithFallback({ primary: primary(NIM_MODEL_LIGHTNING), messages, googleKey: 'key' })).rejects.toThrow();
   expect(http).toHaveBeenCalledTimes(1);
 });
+
+test.each(['length', undefined, 'content_filter'])('agent never settles an incomplete reply (%s)', async finish_reason => {
+  jest.spyOn(global, 'fetch').mockResolvedValueOnce(Response.json({
+    choices: [{ message: { content: 'partial answer' }, finish_reason }],
+  }));
+  await expect(new NvidiaNimProvider('fixture').chatWithTools([])).rejects.toThrow(/incomplete/);
+});

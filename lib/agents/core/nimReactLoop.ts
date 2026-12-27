@@ -187,9 +187,8 @@ export async function runNimReactLoop(
           },
         });
         pendingApproval = { approvalId, toolName, params: toolArgs };
-        // Do not feed a tool result — we're paused; surface the approval.
-        messages.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify({ pendingApproval: true, approvalId, toolName }) });
-        continue;
+        // Suspend the entire turn. Sibling calls cannot run after a consent boundary.
+        break;
       }
 
       if (execResult.success) {

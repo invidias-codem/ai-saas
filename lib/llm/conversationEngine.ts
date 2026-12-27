@@ -444,44 +444,8 @@ export async function generateConversationReply(
             promotionRejectionCount: 0,
           };
 
-// ── Trigger.dev durable offload (best-effort, non-blocking) ──────────
-          // When Trigger.dev is configured, kindle the durable `agent-loop` task
-          // alongside the inline run. The inline path remains authoritative for
-          // the current request; the durable run exists for long-horizon / HITL
-          // scenarios that exceed serverless limits. Guarded by env so it is a
-          // no-op until TRIGGER_SECRET_KEY is provisioned.
-          void (async () => {
-            try {
-              const { dispatchAgentLoopToTrigger } = await import('@/lib/trigger/dispatch');
-              const triggerRunId = await dispatchAgentLoopToTrigger({
-                userId,
-                workspaceId: parsed.workspaceId!,
-                conversationId: conversationId ?? undefined,
-                requestId: options.requestId,
-                userQuery: sanitizedQuery,
-                modelName: NIM_MODEL_CODE,
-                mode: 'agentic',
-              });
-              if (triggerRunId) {
-                // Correlate request → durable worker run for attribution
-                // (#440 review finding 5).
-                logEvent({
-                  eventType: 'agent_loop_offloaded',
-                  userId,
-                  workspaceId: parsed.workspaceId || undefined,
-                  metadata: {
-                    requestId: options.requestId ?? 'unknown',
-                    conversationId: conversationId ?? null,
-                    triggerRunId,
-                  },
-                });
-              }
-            } catch (err) {
-              console.warn('[Trigger.dev] offload dispatch skipped:', err);
-            }
-          })();
-          // ─────────────────────────────────────────────────────────────────────
-
+          // Scoped Weaver jobs are exclusively dispatched at the authorized
+          // chat boundary. This direct engine path must never enqueue a copy.
           // ── Tool-calling route: NIM (OpenAI-compatible) vs Gemini Vertex ──────
           // NIM (Nemotron 3 Ultra) is the resolved agentic provider. Use the NIM ReAct
           // loop for text queries when NIM is configured; fall back to the

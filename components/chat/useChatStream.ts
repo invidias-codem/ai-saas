@@ -1,8 +1,9 @@
 "use client";
 
 import { resolveStyle, type Style } from "@/lib/ucol/routing/weaverStyle";
-import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
-import { useRef, useState } from "react";
+import { awaitWeaverResult, conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
+import { answerOffline, type OfflineTurn } from '@/lib/native/offlineWeaver';
+import { useEffect, useRef, useState } from "react";
 import { Source } from "@/components/chat/SourceDisplay";
 import type { SelectedFile, FilePayload } from "./useFileUpload";
 import { MediaEnvelope, decodeMediaEvent, ApprovalEnvelope, decodeApprovalEvent, ModelSwitchEvent, decodeModelSwitchEvent, ProviderErrorEvent, decodeProviderErrorEvent } from "@/lib/media/envelope";
@@ -55,6 +56,7 @@ interface UseChatStreamOptions {
   reviewGeneration?: (prompt: string) => boolean;
   conversationId: string;
   userId: string;
+  workspaceId?: string | null;
   agentMode: string | undefined;
   messages: StreamMessage[];
   setMessages: React.Dispatch<React.SetStateAction<StreamMessage[]>>;
@@ -88,6 +90,7 @@ export function useChatStream({
   reviewGeneration,
   conversationId,
   userId,
+  workspaceId,
   agentMode,
   messages,
   setMessages,
@@ -109,6 +112,12 @@ export function useChatStream({
   const [streaming, setStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState("");
 
+  // Local turns stay outside messages, including cloud history, session sync,
+  // generation context, reactions, rendering of links and approval envelopes.
+  const [offlineTurns, setOfflineTurns] = useState<OfflineTurn[]>([]);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), [conversationId, userId, workspaceId]);
+
   const responseStyle = weaver ? resolveStyle(styleChoice, userInput, messages) : "Standard";
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setUserInput(e.target.value);
@@ -118,6 +127,31 @@ export function useChatStream({
     if (sending.current) return;
     const trimmedInput = userInput.trim();
     if (!trimmedInput && selectedFiles.length === 0 && uploadedDocs.length === 0) return;
+    if (weaver && navigator.onLine === false) {
+      if (selectedFiles.length || uploadedDocs.length) {
+        setError("Offline Weaver supports text only. Reconnect to send attachments.");
+        return;
+      }
+      const local = new AbortController();
+      active.current = local;
+      sending.current = true;
+      setLoading(true);
+      setError(null);
+      try {
+        const turn = await answerOffline({ userId, workspaceId: workspaceId ?? "", conversationId },
+          trimmedInput, offlineTurns, local.signal);
+        if (local.signal.aborted) return;
+        setOfflineTurns(previous => [...previous, turn]);
+        setUserInput(previous => previous === userInput ? "" : previous);
+        setShowGreeting(false);
+      } catch (error) {
+        if (!local.signal.aborted) setError(error instanceof Error ? error.message : "Offline Weaver is unavailable.");
+      } finally {
+        sending.current = false;
+        setLoading(false);
+      }
+      return;
+    }
     if (!chatOnly && !selectedFiles.length && !uploadedDocs.length && reviewGeneration?.(trimmedInput)) return;
     const filePayloads = buildFilePayloads();
     if (selectedFiles.length > 0 && !filePayloads) return;
@@ -152,8 +186,10 @@ export function useChatStream({
       : (hasFiles ? "/api/analyze-upload" : "/api/chat");
 
     try {
-      // Dispatcher Call (Fetch with Streaming)
-      const response = await fetch(endpoint, {
+      const controller = new AbortController();
+      active.current = controller;
+      let response = await fetch(endpoint, {
+        signal: controller.signal,
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -163,6 +199,7 @@ export function useChatStream({
           conversationId,
           userId,
           prompt: messageText,
+          requestId: weaver ? crypto.randomUUID() : undefined,
           fileData: filePayloads?.length === 1 ? filePayloads[0] : undefined,
           fileDataList: filePayloads && filePayloads.length > 1 ? filePayloads : undefined,
           documentIds: uploadedDocs.map((d) => d.id), // Send the document IDs reference
@@ -171,6 +208,12 @@ export function useChatStream({
           mode: agentMode, // Pass the active agent mode
         }),
       });
+
+      if (weaver && response.status === 202) {
+        setStreamingContent("Working in the background…");
+        response = await awaitWeaverResult(response, conversationId, controller.signal);
+        setStreamingContent("");
+      }
 
       // Clear uploaded docs after successful send
       // Note: We keep uploadedDocs in state for RAG retrieval on follow-up turns
@@ -190,7 +233,8 @@ export function useChatStream({
           const failure = await response.json().catch(() => null);
           throw new Error(failure?.message || "Couldn’t analyze the attachment. Try sending it again.");
         }
-        throw new Error(`HTTP error! status: ${response.status}`);
+        const failure = await response.json().catch(() => null);
+        throw new Error(failure?.message || "Weaver couldn’t respond. Your draft is still here.");
       }
 
       if (hasFiles || weaver) {
@@ -216,7 +260,7 @@ export function useChatStream({
             // and surfaced as metadata at finalization).
             setStreamingContent((prev) => {
               const next = prev + chunk;
-              return next.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, "");
+              return next.replace(/__(?:MODEL_SWITCH|PROVIDER_ERROR)_EVENT__:[^\n]*\n?/g, "");
             });
           }
         }
@@ -328,6 +372,7 @@ export function useChatStream({
         window.location.href = "/sign-in?redirect_url=" + encodeURIComponent(window.location.pathname);
         return;
       }
+      setStreamingContent("");
       setError(error.message || "Sorry, something went wrong.");
       setStreaming(false);
     } finally {
@@ -347,6 +392,8 @@ export function useChatStream({
 
   return {
     responseStyle,
+    offlineTurns,
+    clearOffline: () => setOfflineTurns([]),
     userInput,
     setUserInput,
     loading,

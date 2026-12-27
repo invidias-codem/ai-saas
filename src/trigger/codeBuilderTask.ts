@@ -22,6 +22,8 @@ import { z } from "zod";
  */
 
 export const codeBuilderPayloadSchema = z.object({
+  kind: z.literal("code-builder-orchestrator").optional(),
+  conversationId: z.string().uuid().optional(),
   buildId: z.string().min(1),
   requestId: z.string().min(1),
   userId: z.string(),
@@ -42,6 +44,10 @@ export const codeBuilderTask = task({
     maxAttempts: 1,
   },
   run: async (payload: z.infer<typeof codeBuilderPayloadSchema>) => {
+    if (payload.kind || payload.conversationId) {
+      const { claimWeaverJob, codeJob } = await import('@/lib/trigger/weaverJobs');
+      await claimWeaverJob(codeJob.parse(payload));
+    }
     const { runCodeBuilder } = await import("@/lib/ucol/codeBuilderEngine");
     const { makeBuildSession } = await import("@/lib/ucol/buildSession");
     const store = await import("@/lib/code-builder/buildStore");

@@ -1,0 +1,58 @@
+#!/usr/bin/env tsx
+// Read-only checks. Do not log keys, headers, API responses, account IDs or errors.
+// Never create predictions, run a task, send prompts or download user records.
+import { z } from 'zod';
+import { models } from '../lib/ucol/routing/adaptiveGeneration';
+import { GEMINI_FALLBACK, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA,
+  NIM_MODEL_SUPER_VL, NIM_MODEL_OMNI } from '../lib/llm/weaverModels';
+import { verifyGeminiAccess } from '../lib/llm/providers/geminiAccess';
+
+const key = z.string().trim().transform(value => value || undefined).optional();
+const settings = z.object({
+  NVIDIA_API_KEY: key, GOOGLE_API_KEY: key, REPLICATE_API_TOKEN: key,
+  REPLICATE_API_TOKEN_MUSIC: key, REPLICATE_API_TOKEN_VIDEO: key,
+  TRIGGER_SECRET_KEY: key, UPSTASH_REDIS_REST_URL: key, UPSTASH_REDIS_REST_TOKEN: key,
+  WEAVER_ADAPTIVE_GENERATION: key, WEAVER_GENERATION_CREDITS_PER_USD: key,
+}).parse(process.env);
+const catalogOnly = process.argv.includes('--catalog-only');
+const worker = process.argv.includes('--worker');
+const check = (name: string, ok: boolean, scope = 'metadata') => {
+  console.log(name, scope, ok ? 'OK' : 'UNVERIFIED');
+  if (!ok) process.exitCode = 1;
+};
+async function metadata(url: string, token?: string) {
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000),
+    headers: token ? { Authorization: 'Bearer ' + token } : {} });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('Unavailable');
+  }
+  return response.json();
+}
+async function verify() {
+  const catalog = await metadata('https://integrate.api.nvidia.com/v1/models').catch(() => null);
+  const ids = new Set(z.object({ data: z.array(z.object({ id: z.string() })) })
+    .safeParse(catalog).data?.data.map(item => item.id));
+  for (const id of [NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_SUPER_VL, NIM_MODEL_OMNI]) {
+    check(id, ids.has(id), 'public catalog');
+  }
+  if (catalogOnly) return;
+  check('NVIDIA_API_KEY', !!settings.NVIDIA_API_KEY, 'presence only');
+  check('Trigger.dev', !!settings.TRIGGER_SECRET_KEY, 'presence only');
+  check('Redis', !!(settings.UPSTASH_REDIS_REST_URL && settings.UPSTASH_REDIS_REST_TOKEN), 'presence only');
+  check('Adaptive media', settings.WEAVER_ADAPTIVE_GENERATION === 'true' &&
+    /^[1-9]\d{0,5}$/.test(settings.WEAVER_GENERATION_CREDITS_PER_USD ?? ''), 'flag and rate');
+  if (!worker) {
+    const google = settings.GOOGLE_API_KEY;
+    check(GEMINI_FALLBACK, !!google && await verifyGeminiAccess(google).then(() => true, () => false));
+  }
+  for (const [route, { id }] of Object.entries(models)) {
+    if (worker && route === 'music') continue;
+    const override = route === 'music' ? settings.REPLICATE_API_TOKEN_MUSIC
+      : route === 'reaction' || route === 'clip' ? settings.REPLICATE_API_TOKEN_VIDEO : undefined;
+    const token = override ?? settings.REPLICATE_API_TOKEN;
+    const result = token && await metadata('https://api.replicate.com/v1/models/' + id, token).catch(() => null);
+    check(id, !!result && result.owner + '/' + result.name === id && !!result.latest_version?.openapi_schema);
+  }
+}
+verify().catch(() => { console.error('Provider preflight could not finish.'); process.exitCode = 1; });

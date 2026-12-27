@@ -68,6 +68,7 @@ interface Message {
 }
 
 interface ConversationContext {
+  ownerId?: string;
   workspaceId: string | null;
   workspaceName: string | null;
   operatingProfileId: string | null;
@@ -384,6 +385,8 @@ function ConversationPage({
   // --- Core streaming pipeline (T6): input + submit + stream parsing ---
   const {
     responseStyle,
+    offlineTurns,
+    clearOffline,
     userInput,
     setUserInput,
     loading,
@@ -401,7 +404,8 @@ function ConversationPage({
       return Boolean(format);
     } : undefined,
     conversationId,
-    userId,
+    userId: conversationContext.ownerId ?? userId,
+    workspaceId: conversationContext.workspaceId,
     agentMode,
     messages,
     setMessages,
@@ -875,6 +879,22 @@ function ConversationPage({
                 </div>
               </div>
             </div>
+          )}
+
+          {offlineTurns.length > 0 && (
+            <section className="mb-6 space-y-3 rounded-2xl border p-4" aria-label="Local conversation" aria-live="polite">
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <strong>On this device only · Cleared when you leave</strong>
+                <button type="button" className="underline" disabled={loading} onClick={clearOffline}>Clear</button>
+              </div>
+              {offlineTurns.map((turn, i) => (
+                <div className="whitespace-pre-wrap break-words" key={i}>
+                  <p className="font-medium">{turn.prompt}</p>
+                  <p className="my-1 text-xs text-muted-foreground">Weaver · {turn.revision}</p>
+                  <p>{turn.answer}</p>
+                </div>
+              ))}
+            </section>
           )}
 
           {loading && !streamingContent && <TypingIndicator agentMode={agentMode} />}

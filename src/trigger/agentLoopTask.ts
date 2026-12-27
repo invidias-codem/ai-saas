@@ -1,75 +1,58 @@
-import { task } from "@trigger.dev/sdk";
-import { z } from "zod";
+import { task } from '@trigger.dev/sdk';
+import { z } from 'zod';
+import { agentJob, claimWeaverJob, assertJobOwner } from '@/lib/trigger/weaverJobs';
+import { NIM_MODEL_CODE } from '@/lib/llm/weaverModels';
+import { styleGuidance } from '@/lib/ucol/routing/weaverStyle';
+import { encodeApprovalEvent, encodeMediaEvent, hasMediaEnvelope, type MediaEnvelope } from '@/lib/media/envelope';
+import { calculateInteractionCost, getUserCredits } from '@/lib/subscription/credits';
+import { hasUnlimitedUsageAccess, spendCreditsAtomic } from '@/lib/credits';
+import { supabaseAdmin } from '@/lib/supabaseClient';
+import { budgetKillSwitch } from '@/lib/budget/redisKillSwitch';
 
-/**
- * Durable agent-loop task.
- *
- * Wraps the existing `runReActLoop` (lib/agents/core/reactLoop.ts) so the
- * multi-step ReAct loop — up to MAX_LOOPS iterations, each a full LLM call plus
- * tool executions — runs OUTSIDE the Next.js serverless timeout in Trigger.dev's
- * cloud runtime.
- *
- * The ReAct loop is a pure function over serializable inputs
- *   (userQuery, context, registry, modelName) -> ReActResult
- * so it's safe to re-hydrate here. The ToolRegistry is rebuilt on the worker
- * from stable module-level tool constants (NEVER serialized across the
- * boundary — live `Tool` objects carry runtime functions that don't survive
- * JSON transport).
- */
-
-export const agentLoopPayloadSchema = z.object({
-  userId: z.string(),
-  workspaceId: z.string(),
-  conversationId: z.string().optional(),
-  requestId: z.string().optional(),
-  userQuery: z.string(),
-  modelName: z.string().default("gemini-2.5-flash"),
-  mode: z.enum(["agentic"]).default("agentic"),
-});
+export const agentLoopPayloadSchema = agentJob;
 
 export const agentLoopTask = task({
-  id: "agent-loop",
-  retry: {
-    maxAttempts: 3,
-    factor: 2,
-    minTimeoutInMs: 1_000,
-    maxTimeoutInMs: 60_000,
-  },
-  run: async (payload: z.infer<typeof agentLoopPayloadSchema>) => {
-    const { runReActLoop } = await import("@/lib/agents/core/reactLoop");
-    const { buildAgenticRuntime } = await import("./_registry");
-    const { getAgenticContext } = await import("./_context");
+  id: 'agent-loop',
+  retry: { maxAttempts: 1 },
+  run: async (payload: z.infer<typeof agentJob>) => {
+    const job = agentJob.parse(payload);
+    const { userId, workspaceId, conversationId, requestId } = job;
+    const scope = { userId, workspaceId, conversationId, requestId };
+    const key = await claimWeaverJob(job);
+    const cost = calculateInteractionCost({ mode: 'agentic', hasAttachments: false });
+    const included = await hasUnlimitedUsageAccess(userId);
+    if (!supabaseAdmin || (!included && await getUserCredits(userId) < cost)
+      || !(await budgetKillSwitch.checkBudget(userId)).allowed) throw new Error('Agent unavailable');
 
-    // Rebuild the authorized runtime (registry + manifest-derived system
-    // instruction) on the worker from stable module-level constants, never
-    // deserialize live tool objects from the payload. The instruction is
-    // derived from the SAME manifest that gates the catalog (#440).
-    const runtime = await buildAgenticRuntime({
-      userId: payload.userId,
-      workspaceId: payload.workspaceId,
-      requestId: payload.requestId,
-      conversationId: payload.conversationId,
-    });
-    const context = await getAgenticContext({
-      userId: payload.userId,
-      workspaceId: payload.workspaceId,
-      conversationId: payload.conversationId,
-    });
+    const { runNimReactLoop } = await import('@/lib/agents/core/nimReactLoop');
+    const { buildAgenticRuntime } = await import('./_registry');
+    const { getAgenticContext } = await import('./_context');
+    const runtime = await buildAgenticRuntime(scope);
+    const context = await getAgenticContext({ userId, workspaceId, conversationId });
+    const result = await runNimReactLoop(job.userQuery, context, runtime.registry, NIM_MODEL_CODE,
+      runtime.systemInstruction + styleGuidance(job.style));
+    await assertJobOwner(scope);
+    if (result.status === 'halted_for_approval' && result.approvalRequest) {
+      return { ...scope, text: encodeApprovalEvent(result.approvalRequest) + '\n' + result.answer };
+    }
+    if (result.status !== 'success' || !result.answer.trim()) throw new Error('Agent did not finish');
 
-    const result = await runReActLoop(
-      payload.userQuery,
-      context,
-      runtime.registry,
-      payload.modelName,
-      runtime.systemInstruction,
-    );
-
-    return {
-      status: result.status,
-      answer: result.answer,
-      trajectory: result.trajectory,
-      approvalRequest: result.approvalRequest ?? null,
-      promotionState: result.promotionState ?? null,
-    };
+    const media: MediaEnvelope[] = [];
+    for (const step of result.trajectory) {
+      const data = step.observation?.data;
+      if (hasMediaEnvelope(data) && data._media) media.push(data._media);
+    }
+    const now = Date.now();
+    const { error } = await supabaseAdmin.from('messages').insert([
+      { conversation_id: conversationId, role: 'user', content: job.userQuery, created_at: new Date(now).toISOString() },
+      { conversation_id: conversationId, role: 'bot', content: result.answer, created_at: new Date(now + 1).toISOString(),
+        metadata: { requestId, model: NIM_MODEL_CODE, ...(media.length ? { weaverMedia: media[0] } : {}) } },
+    ]);
+    if (error) throw new Error('Could not save agent answer');
+    if (!included) {
+      const debit = await spendCreditsAtomic(userId, cost, key, 'Weaver agent answer', { requestId });
+      if (!debit?.success || debit.error) console.error('[WEAVER_AGENT_SETTLEMENT_PENDING]', { requestId });
+    }
+    return { ...scope, text: [...media.map(encodeMediaEvent), result.answer].join('\n') };
   },
 });

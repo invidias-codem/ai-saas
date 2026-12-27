@@ -87,6 +87,10 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
         || prepared.size > (photoType ? MAX_INLINE_CHAT_IMAGE_BYTES : MAX_INLINE_DOCUMENT_BYTES);
 
       if (storeInGcs) {
+        if (weaver && navigator.onLine === false) {
+          failureMessage = "Reconnect to upload files.";
+          throw new Error(failureMessage);
+        }
         failureMessage = "Couldn’t upload this file. Check your connection and retry.";
         const { data: { uploadUrl, fileUri } } = await axios.post<{ uploadUrl: string; fileUri: string }>(
           weaver ? conversationEndpoint : "/api/storage/sign", { filename: prepared.name, contentType: mimeType, sizeBytes: prepared.size },
@@ -126,6 +130,7 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
   };
 
   const attachFiles = (files: File[]) => {
+    if (weaver && navigator.onLine === false) return onError("Reconnect to upload files.");
     if (files.length === 0) return;
     const currentHasDocument = selectedFiles.some(item => !getChatImageMimeType(item.file));
     const incomingHasDocument = files.some(file => !getChatImageMimeType(file));
@@ -195,6 +200,7 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
   };
 
   const retryFile = (id: string) => {
+    if (weaver && navigator.onLine === false) return onError("Reconnect to upload files.");
     const entry = selectedFiles.find(item => item.id === id);
     if (!entry || entry.isUploading) return;
     setSelectedFiles(current => current.map(item => item.id === id

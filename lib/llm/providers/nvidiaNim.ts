@@ -104,32 +104,23 @@ export class NvidiaNimProvider implements LLMProvider {
     const timeoutMs = Number(process.env.NIM_REQUEST_TIMEOUT_MS ?? 50_000);
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-    let response: Response;
-    try {
-      response = await fetch(`${this.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-    } catch (err: any) {
-      clearTimeout(timer);
-      throw new Error(`NVIDIA NIM tool-call request failed: ${err?.message ?? String(err)}`);
-    } finally {
-      clearTimeout(timer);
-    }
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      const trimmed = errText.slice(0, 500);
-      const isDegraded = response.status === 400 && trimmed.includes('DEGRADED');
-      throw new Error(`NVIDIA NIM tool-call error (${response.status})${isDegraded ? ' [DEGRADED]' : ''}`);
-    }
-
-    const json = await response.json().catch(() => null);
+    const json = await (async () => {
+      try {
+        const response = await fetch(`${this.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.apiKey}` },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error(`NVIDIA NIM tool-call error (${response.status})`);
+        }
+        return await response.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
     const message = json?.choices?.[0]?.message ?? {};
     const content: string = message.content ?? '';
     const toolCalls: NimToolCall[] = Array.isArray(message.tool_calls)
@@ -140,6 +131,12 @@ export class NvidiaNimProvider implements LLMProvider {
         }))
       : [];
 
+    const reason = json?.choices?.[0]?.finish_reason;
+    if (toolCalls.length
+      ? reason !== 'tool_calls' || toolCalls.some(call => !call.id || !call.function.name)
+      : reason !== 'stop' || typeof content !== 'string' || !content.trim()) {
+      throw new Error('NVIDIA NIM returned an incomplete agent response');
+    }
     return { content, toolCalls, model: modelId };
   }
 

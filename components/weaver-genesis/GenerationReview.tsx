@@ -1,9 +1,9 @@
 'use client';
 
-import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
+import { awaitWeaverResult, conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
 import { adaptiveRequest, adaptiveTask, planGeneration } from '@/lib/ucol/routing/adaptiveGeneration';
 import { GenerationPricing } from './ThreadIdentity';
-import { useContext, useRef, useState, type FormEvent } from 'react';
+import { useContext, useEffect, useRef, useState, type FormEvent } from 'react';
 import { formats, generationRequest, type Format } from '@/lib/ucol/routing/generation';
 import type { MediaEnvelope } from '@/lib/media/envelope';
 import {
@@ -73,6 +73,8 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
   const [error, setError] = useState('');
   const [archive, setArchive] = useState<Blob>();
   const locked = useRef(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), [conversationId]);
   const pricing = useContext(GenerationPricing);
   const adaptive = !!pricing && format !== 'code';
   const [options, setOptions] = useState(() => initialOptions(draft.format, draft.prompt));
@@ -102,16 +104,26 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (locked.current) return;
+    if (navigator.onLine === false) {
+      setError('Reconnect to generate media or code. Your request has not been submitted.');
+      return;
+    }
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     if (adaptive && !plan) return;
     if (plan && reviewed.success) {
       const key = JSON.stringify([conversationId, reviewed.data, plan.quote]);
       if (submission.current?.key !== key) submission.current = { key, id: crypto.randomUUID() };
     }
+    const fullBuild = format === 'code' && fields.mode === 'full';
+    if (fullBuild) {
+      const key = JSON.stringify([conversationId, 'full', finalPrompt]);
+      if (submission.current?.key !== key) submission.current = { key, id: crypto.randomUUID() };
+    }
     const parsed = plan && reviewed.success
       ? adaptiveRequest.safeParse({ conversationId, confirmed: true, task: reviewed.data,
         quote: plan.quote, requestId: submission.current?.id })
       : generationRequest.safeParse({
+      ...(fullBuild ? { requestId: submission.current?.id } : {}),
       conversationId, confirmed: true, task: { ...fields, format, prompt: finalPrompt },
     });
     if (!parsed.success || !prompt.trim()) {
@@ -123,9 +135,14 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
     setPending(true);
     setError('');
     try {
-      const response = await fetch(conversationEndpoint, {
+      const controller = new AbortController();
+      active.current = controller;
+      const submitted = await fetch(conversationEndpoint, {
+        signal: controller.signal,
         method: 'POST', headers: { 'Content-Type': 'application/json', ...operationHeaders('generate') }, body: JSON.stringify(parsed.data),
       });
+      const response = plan?.target === 'image' || fullBuild
+        ? await awaitWeaverResult(submitted, conversationId, controller.signal, fullBuild ? 620 : 160) : submitted;
       if (!response.ok) {
         if (response.headers.get('X-Weaver-Access') === 'premium-required') upgrade();
         if (response.status === 402 || response.status === 429) submission.current = null;

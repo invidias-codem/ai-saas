@@ -171,7 +171,7 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
 
         const entitlement = checkDocumentEntitlement(clerkUser, computeCredits);
 
-        if (!entitlement.allowed || (!entitlement.isMaster && computeCredits <= 0)) {
+        if (!scope && (!entitlement.allowed || (!entitlement.isMaster && computeCredits <= 0))) {
             // Graceful Degradation — signal to client that file was gated
             console.error(`[ChatRoute] File upload gated: ${entitlement.reason} — user ${clerkUser.emailAddresses?.[0]?.emailAddress} has ${computeCredits} credits, plan: ${clerkUser.privateMetadata?.plan ?? 'free'}`);
             fileData = undefined;
@@ -343,6 +343,23 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
             }),
             execute: async ({ resolved: ctx, rawInput, messages: msgs, fileData: fData }) => {
                 signal.throwIfAborted();
+                // Use only the server-resolved mode and the owned Weaver scope.
+                // Billing admission has run. A queue receipt is never a billable answer.
+                if (scope && effectiveMode === 'agentic' && !documentIds?.length && !fileData) {
+                    try {
+                        const { enqueueWeaverJob } = await import('@/lib/trigger/weaverJobs');
+                        signal.throwIfAborted();
+                        const pending = await enqueueWeaverJob({
+                            kind: 'agent-loop', userId: scope.owner, workspaceId: scope.workspaceId,
+                            conversationId: scope.conversationId, requestId: body.requestId ?? requestId,
+                            userQuery: prompt, style: req instanceof AuthorizedConversation ? req.style : 'Auto',
+                        });
+                        if (pending) return { pending, routingDecision };
+                    } catch {
+                        logger.warn('[Weaver] Agent dispatch unconfirmed', { requestId });
+                    }
+                    return { failure: 'provider_unavailable' as const, routingDecision };
+                }
                 // Build persona session if workspace has a custom persona
                 let personaSession = undefined;
                 const workspacePersona = resolved.ucolContext.workspaceId
