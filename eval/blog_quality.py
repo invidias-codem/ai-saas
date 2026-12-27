@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 FRONTMATTER_REQUIRED_KEYS = ["publishedAt", "title", "description", "author", "category"]
-EXPECTED_AUTHOR = "genie-team"
+EXPECTED_AUTHOR = "joshua-jair"
 MAX_INPUT_TOKENS_BUDGET = 12000
 MAX_OUTPUT_TOKENS_BUDGET = 4000
 
@@ -53,7 +53,7 @@ def extract_frontmatter(mdx: str) -> tuple[str, str]:
     m = re.search(r"^---\n(.*?)\n---", text, re.DOTALL)
     if not m:
         return "", text
-    return m.group(1), text
+    return m.group(1), text[m.end():].strip()
 
 
 def parse_yaml_like(block: str) -> dict[str, str]:
@@ -118,14 +118,11 @@ def local_llm_judge(mdx: str) -> tuple[int, list[str]]:
     if "lattice" not in body.lower():
         issues.append("missing Lattice OS branding")
         score -= 2
-    if "UCOL" not in body and "ucol" not in body.lower():
-        issues.append("missing UCOL reference")
-        score -= 1
-    if "terminal" not in body.lower():
-        issues.append("missing terminal-native execution theme")
-        score -= 1
-    if "agent" not in body.lower():
-        issues.append("missing agentic execution theme")
+    if not re.search(r"^## ", body, re.MULTILINE):
+        issues.append("missing section headings")
+        score -= 2
+    if not re.search(r"\]\((?:/en(?:/|\))|https://gen1e\.xyz/)", body):
+        issues.append("missing internal reader link")
         score -= 1
 
     return max(1, min(10, score)), issues
