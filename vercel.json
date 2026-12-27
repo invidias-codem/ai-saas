@@ -5,10 +5,6 @@
       "schedule": "0 0 * * *"
     },
     {
-      "path": "/api/cron/blog-weekly",
-      "schedule": "0 9 * * 1"
-    },
-    {
       "path": "/api/cron/bluesky-feed-poll",
       "schedule": "0 12 * * *"
     },
