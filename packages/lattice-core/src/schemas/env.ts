@@ -138,6 +138,7 @@ export const envSchema = z.object({
   GITHUB_DEFAULT_BRANCH: z.string().optional().default('main'),
   VERCEL_LOG_WEBHOOK_SECRET: z.string().optional(),
   CLERK_WEBHOOK_SECRET: z.string().optional(),
+  CREATOR_REVIEWER_IDS: z.string().optional(),
   CRON_SECRET: z.string().optional(),
   BLUESKY_POST_SECRET: z.string().optional(),
 
