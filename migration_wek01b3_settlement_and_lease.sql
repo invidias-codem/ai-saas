@@ -159,6 +159,8 @@ BEGIN
 
     -- R5: Bind renewal to the current attempt generation under the lock.
     -- Only enforce when a generation is explicitly supplied (worker path).
+    -- When no generation is supplied (direct SQL), reject if another worker
+    -- has re-claimed (dispatch_attempts > 1).
     IF p_attempt_generation IS NOT NULL THEN
         IF COALESCE(v_dispatch_attempts, 0) != p_attempt_generation THEN
             RETURN jsonb_build_object(
@@ -167,6 +169,12 @@ BEGIN
                 'run_id', p_run_id::text
             );
         END IF;
+    ELSIF COALESCE(v_dispatch_attempts, 0) > 1 THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'Stale worker: run re-claimed by another attempt',
+            'run_id', p_run_id::text
+        );
     END IF;
 
     -- Only running runs with an active lease can be renewed
@@ -518,6 +526,18 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
+-- R5: Backward-compatible 2-arg renew_dispatch_lease overload for direct SQL callers.
+--    Delegates to the 3-arg version with NULL generation (no enforcement).
+CREATE OR REPLACE FUNCTION public.renew_dispatch_lease(
+    p_run_id UUID,
+    p_lease_ttl_seconds INTEGER DEFAULT 300
+)
+RETURNS JSONB AS $$
+BEGIN
+    RETURN public.renew_dispatch_lease(p_run_id, p_lease_ttl_seconds, NULL);
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
 -- 5. Restrict new RPCs to service_role only
 REVOKE ALL ON FUNCTION public.claim_dispatch(uuid, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.claim_dispatch(uuid, integer) TO service_role;
@@ -530,3 +550,6 @@ GRANT EXECUTE ON FUNCTION public.settle_execution(uuid, text, text, jsonb, integ
 
 REVOKE ALL ON FUNCTION public.renew_dispatch_lease(uuid, integer, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.renew_dispatch_lease(uuid, integer, integer) TO service_role;
+
+REVOKE ALL ON FUNCTION public.renew_dispatch_lease(uuid, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.renew_dispatch_lease(uuid, integer) TO service_role;
