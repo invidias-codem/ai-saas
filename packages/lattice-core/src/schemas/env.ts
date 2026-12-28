@@ -37,7 +37,7 @@ export const envSchema = z.object({
   GOOGLE_API_KEY: z.string().min(1).optional(),
   REPLICATE_API_TOKEN: z.string().min(1).optional(),
   REPLICATE_API_TOKEN_MUSIC: z.string().min(1).optional(),
-  REPLICATE_API_TOKEN_GIF: z.string().trim().min(1).optional(),
+  REPLICATE_API_TOKEN_GIF: z.string().trim().optional().transform(value => value || undefined),
   REPLICATE_API_TOKEN_VIDEO: z.string().min(1).optional(),
 
   // NVIDIA NIM (OpenAI-compatible inference)

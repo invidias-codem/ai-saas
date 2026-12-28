@@ -11,7 +11,7 @@ import { verifyGeminiAccess } from '../lib/llm/providers/geminiAccess';
 const key = z.string().trim().transform(value => value || undefined).optional();
 const settings = z.object({
   NVIDIA_API_KEY: key, GOOGLE_API_KEY: key, REPLICATE_API_TOKEN: key,
-  REPLICATE_API_TOKEN_MUSIC: key, REPLICATE_API_TOKEN_VIDEO: key, REPLICATE_API_TOKEN_GIF: key,
+  REPLICATE_API_TOKEN_MUSIC: key, REPLICATE_API_TOKEN_VIDEO: key,
   TRIGGER_SECRET_KEY: key, UPSTASH_REDIS_REST_URL: key, UPSTASH_REDIS_REST_TOKEN: key,
   WEAVER_ADAPTIVE_GENERATION: key, WEAVER_GENERATION_CREDITS_PER_USD: key,
 }).parse(process.env);
@@ -74,7 +74,6 @@ async function verify() {
   for (const [route, { id }] of Object.entries(models)) {
     if (worker && route === 'music') continue;
     const override = route === 'music' ? settings.REPLICATE_API_TOKEN_MUSIC
-      : route === 'reaction' ? settings.REPLICATE_API_TOKEN_GIF
       : route === 'clip' ? settings.REPLICATE_API_TOKEN_VIDEO : undefined;
     const token = override ?? settings.REPLICATE_API_TOKEN;
     const result = token && await metadata('https://api.replicate.com/v1/models/' + id, token).catch(() => null);

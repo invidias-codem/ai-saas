@@ -13,7 +13,7 @@ const fields = {
 const fixture = { Input: { required: ['prompt'], properties: fields }, ratio, Output: { type: 'string', format: 'uri' } };
 
 test('provider validation covers every configured adapter', () => {
-  expect(Object.values(models).map(model => plans.filter(p => p.model === model.id).length)).toEqual([56, 28, 8, 16, 1]);
+  expect(Object.values(models).map(model => plans.filter(p => p.model === model.id).length)).toEqual([56, 28, 12, 16, 1]);
   expect(compatiblePlans(fixture, clips)).toBe(true);
   expect(compatiblePlans(fixture, [])).toBe(false);
   expect(compatiblePlans(null, clips)).toBe(false);

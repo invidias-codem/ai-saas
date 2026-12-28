@@ -17,6 +17,10 @@ export function mediaPlans(): GenerationPlan[] {
     for (const format of ['gif', 'meme']) {
       for (const resolution of ['480p', '720p']) add({ format, aspectRatio, resolution });
     }
+    for (const resolution of ['480p', '720p']) {
+      // Schema-only JPEG prefix fixture. No user data or network calls.
+      add({ format: 'gif', aspectRatio, resolution, image: 'data:image/jpeg;base64,/9j/2Q==' });
+    }
     for (const resolution of ['720p', '1080p']) {
       for (const duration of resolution === '1080p' ? ['8'] : ['4', '6', '8']) {
         for (const audio of ['sound', 'silent']) add({ format: 'video', aspectRatio, resolution, duration, audio });

@@ -401,7 +401,16 @@ function ConversationPage({
     weaver: Boolean(weaverHome),
     styleChoice: style.choice,
     reviewGeneration: weaverHome ? prompt => {
-      const format = suggestFormat(prompt);
+      const format = suggestFormat(prompt, selectedFiles.length === 1 && selectedFiles[0].type.startsWith('image/'));
+      if (selectedFiles.length) {
+        if (format !== 'gif') return false;
+        if (selectedFiles.length !== 1 || !selectedFiles[0].type.startsWith('image/')) {
+          setError('Attach one photo to create a GIF.');
+          return true;
+        }
+        setDraft({ format, prompt, photo: selectedFiles[0].file });
+        return true;
+      }
       if (format) setDraft({ format, prompt });
       return Boolean(format);
     } : undefined,
@@ -938,6 +947,7 @@ function ConversationPage({
           close={() => setDraft(null)}
           chatOnly={() => { setDraft(null); void handleSendMessage(true); }}
           complete={(prompt, text, media) => {
+            if (draft.photo) clearFile();
             setShowGreeting(false);
             setMessages(previous => [...previous,
               { text: prompt, role: "user", timestamp: new Date() },

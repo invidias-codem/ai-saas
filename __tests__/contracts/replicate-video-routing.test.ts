@@ -1,3 +1,6 @@
+import sharp from 'sharp';
+import { GIF_IMAGE_PREFIX, adaptiveTask, GIF_IMAGE_BYTES } from '@/lib/ucol/routing/adaptiveGeneration';
+import { spendCreditsAtomic } from '@/lib/credits';
 import { POST } from '@/app/api/video/route';
 import { createVideoPrediction } from '@/lib/media/video';
 import { advanceVideoJob } from '@/lib/media/videoArtifact';
@@ -11,7 +14,7 @@ jest.mock('@/lib/security/rateLimit', () => ({ limitApiEndpoint: async () => ({ 
 jest.mock('@/lib/security/urlValidator', () => ({ validateExternalUrl: jest.fn() }));
 jest.mock('@/lib/env', () => ({ env: { TRIGGER_SECRET_KEY: 'worker' } }));
 jest.mock('@/lib/credits', () => ({
-  CREDIT_COSTS: { VIDEO_GENERATION: 30 }, spendCreditsAtomic: async () => ({ success: true }),
+  CREDIT_COSTS: { VIDEO_GENERATION: 30 }, spendCreditsAtomic: jest.fn(async () => ({ success: true })),
 }));
 jest.mock('@/lib/analytics/track', () => ({ trackAIGeneration: jest.fn(), trackCreditsDeducted: jest.fn() }));
 jest.mock('@/lib/media/videoDispatch', () => ({ dispatchVideoCompletion: jest.fn() }));
@@ -54,10 +57,10 @@ const legacy = async (task: unknown) => {
 
 test.each(['gif', 'meme'])('legacy %s reaches only Wan with fixed frames', async format => {
   expect((await legacy({ ...gif, format, resolution: '720p', duration: '4' })).status).toBe(200);
-  expect(verifyRequest('models/wan-video/wan-2.2-5b-fast/predictions', 'wan')).toEqual({
+  expect(verifyRequest('models/wan-video/wan-2.2-5b-fast/predictions', 'base')).toEqual({
     prompt: gif.prompt, aspect_ratio: '9:16', resolution: '720p', num_frames: 81, frames_per_second: 16, go_fast: true,
   });
-  expect(reserveVideoJob).toHaveBeenCalledWith('owner', expect.any(String), expect.any(String), 'gif');
+  expect(reserveVideoJob).toHaveBeenCalledWith('owner', expect.any(String), expect.any(String), 'shared');
 });
 
 test('legacy video retains its Veo endpoint and duration', async () => {
@@ -70,8 +73,7 @@ test('adaptive video uses Veo 3.1 even with a GIF token available', async () => 
   expect(verifyRequest('models/google/veo-3.1-fast/predictions', 'veo').generate_audio).toBe(true);
 });
 
-test('adaptive GIF uses only the base token when the GIF override is absent', async () => {
-  delete env.REPLICATE_API_TOKEN_GIF;
+test('adaptive GIF uses the shared token even with a legacy GIF secret present', async () => {
   await createVideoPrediction(gif, 'owner', 'key', planGeneration(gif, pricing) as VideoPlan);
   verifyRequest('models/wan-video/wan-2.2-5b-fast/predictions', 'base');
   expect(reserveVideoJob).toHaveBeenCalledWith('owner', 'key', expect.any(String), 'shared');
@@ -117,4 +119,54 @@ test('inconsistent provider plan fails before reservation', async () => {
     { ...plan, model: 'google/veo-3.1-fast' })).rejects.toThrow('mismatch');
   expect(reserveVideoJob).not.toHaveBeenCalled();
   expect(network).not.toHaveBeenCalled();
+});
+
+async function makePhoto(background: string) {
+  const bytes = await sharp({ create: { width: 120, height: 90, channels: 3, background } })
+    .withMetadata().jpeg().toBuffer();
+  return GIF_IMAGE_PREFIX + bytes.toString('base64');
+}
+
+test.each(['adaptive', 'legacy'])('%s photo reaches Wan as a clean JPEG with shared authentication', async path => {
+  const task = { ...gif, image: await makePhoto('orange') };
+  const plan = planGeneration(task, pricing) as VideoPlan;
+  expect(plan.quote).toEqual(planGeneration(gif, pricing).quote);
+  if (path === 'legacy') expect((await legacy(task)).status).toBe(200);
+  else await createVideoPrediction(task, 'owner', 'key', plan);
+  const input = verifyRequest('models/wan-video/wan-2.2-5b-fast/predictions', 'base');
+  expect(input.image.startsWith(GIF_IMAGE_PREFIX)).toBe(true);
+  const metadata = await sharp(Buffer.from(input.image.slice(GIF_IMAGE_PREFIX.length), 'base64')).metadata();
+  expect(metadata).toMatchObject({ format: 'jpeg', width: 120, height: 90 });
+  expect(metadata.exif).toBeUndefined();
+  expect(input).toMatchObject({ num_frames: 81, frames_per_second: 16, go_fast: true });
+  expect(reserveVideoJob).toHaveBeenCalledWith('owner', expect.any(String), expect.stringMatching(/^[0-9a-f]{64}$/), 'shared');
+});
+
+test('image content is bound to the request hash', async () => {
+  for (const color of ['orange', 'blue']) {
+    await createVideoPrediction({ ...gif, image: await makePhoto(color) }, 'owner', 'key');
+  }
+  const calls = jest.mocked(reserveVideoJob).mock.calls;
+  expect(calls[0][2]).not.toEqual(calls[1][2]);
+});
+
+test('untrusted or corrupted photo inputs never start a job, spend credits or reach Replicate', async () => {
+  const images = ['https://example.org/private.jpg', 'data:image/svg+xml;base64,AAAA',
+    GIF_IMAGE_PREFIX + '/9j/2Q==', GIF_IMAGE_PREFIX + '/9j/' + 'A'.repeat(GIF_IMAGE_BYTES * 4 / 3)];
+  for (const image of images) {
+    const response = await POST(new Request('https://example.org/api/video', {
+      method: 'POST', body: JSON.stringify({ ...gif, image }),
+    }));
+    expect(response.status).toBe(400);
+  }
+  expect(reserveVideoJob).not.toHaveBeenCalled();
+  expect(spendCreditsAtomic).not.toHaveBeenCalled();
+  expect(network).not.toHaveBeenCalled();
+});
+
+test('photo is limited to GIF requests', async () => {
+  const image = await makePhoto('blue');
+  expect(adaptiveTask.safeParse({ ...gif, image }).success).toBe(true);
+  expect(adaptiveTask.safeParse({ ...gif, image, format: 'meme' }).success).toBe(false);
+  expect(adaptiveTask.safeParse({ ...video, image }).success).toBe(false);
 });

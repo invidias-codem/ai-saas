@@ -1,6 +1,7 @@
 // app/api/video/route.ts 
 // (Optimized for asynchronous polling — generation/debiting delegated to lib/media/video)
 
+import { InvalidGifImage } from '@/lib/media/gifImage';
 import { NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { getClientIP } from '@/lib/security/apiAuth';
@@ -60,6 +61,9 @@ export async function POST(request: Request) {
       );
       prediction = result.prediction;
     } catch (error: any) {
+      if (error instanceof InvalidGifImage) {
+        return NextResponse.json({ error: error.message }, { status: 400 });
+      }
       if (error instanceof VideoRequestInProgressError) {
         return NextResponse.json({ error: error.message }, { status: 409 });
       }

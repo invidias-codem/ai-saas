@@ -9,12 +9,13 @@ const mediaHandlers = { image, music, video };
 
 // Called only after the caller has authorized this specific thread. Use the
 // same handlers as the dashboards so rate limits and credit checks stay intact.
-export async function dispatchGeneration(request: Request, conversationId: string, task: Generation) {
+export async function dispatchGeneration(request: Request, conversationId: string, task: Generation, requestId?: string) {
   const route = routeGeneration(task);
   const headers = new Headers(request.headers);
   headers.delete('content-length');
   headers.set('content-type', 'application/json');
-  headers.set('idempotency-key', crypto.randomUUID());
+  headers.set('idempotency-key', task.format === 'gif' && requestId
+    ? `weaver:gif:${conversationId}:${requestId}` : crypto.randomUUID());
   if (route.target === 'code') {
     // Internal adapter only. No network request, external prompt URL, or
     // forwarding arbitrary user query parameters into the builder.
