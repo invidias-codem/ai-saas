@@ -153,6 +153,7 @@ export const envSchema = z.object({
   ENABLE_INNGEST_INGRESS: z.enum(['true', 'false']).optional(),
   ENABLE_DOCUMENT_ARCHIVAL_INGRESS: z.enum(['true', 'false']).optional(),
   QSTASH_CURRENT_SIGNING_KEY: z.string().optional(),
+  QSTASH_TOKEN: z.string().optional(),
   QSTASH_NEXT_SIGNING_KEY: z.string().optional(),
 
   // Inngest Cloud — Durable background execution
