@@ -62,7 +62,7 @@ export async function POST(request: Request) {
         waitUntil(touchNote(userId, thread, task.prompt));
         return Response.json({ requestId }, { status: 202, headers: { 'Cache-Control': 'private, no-store' } });
       }
-      const result = await dispatchGeneration(request, thread.id, task);
+      const result = await dispatchGeneration(request, thread.id, task, parsed.data.requestId);
       if (result.ok) waitUntil(touchNote(userId, thread, parsed.data.task.prompt));
       return result;
     }

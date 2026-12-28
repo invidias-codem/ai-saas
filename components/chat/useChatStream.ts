@@ -156,7 +156,7 @@ export function useChatStream({
       }
       return;
     }
-    if (!chatOnly && !selectedFiles.length && !uploadedDocs.length && reviewGeneration?.(trimmedInput)) return;
+    if (!chatOnly && !uploadedDocs.length && reviewGeneration?.(trimmedInput)) return;
     const filePayloads = buildFilePayloads();
     if (selectedFiles.length > 0 && !filePayloads) return;
     const hasFiles = Boolean(filePayloads?.length);

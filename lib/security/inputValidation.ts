@@ -67,6 +67,7 @@ export const imageGenerationSchema = z.object({
 // Accept both "4" and 4 at the wire boundary; UI select values are strings.
 export const videoGenerationSchema = z.union([reactionTask, z.object({
     format: z.literal('video').optional(),
+    image: z.never().optional(),
     prompt: z.string().min(1).max(5000),
     duration: z.coerce.number().min(1).max(60).optional(),
     aspectRatio: z.enum(["16:9", "9:16", "1:1"]).optional(),

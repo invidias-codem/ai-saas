@@ -1,20 +1,21 @@
 import { z } from 'zod';
-import { reactionTask } from './adaptiveGeneration';
+import { gifTask, memeTask } from './adaptiveGeneration';
 import type { MediaEnvelope } from '@/lib/media/envelope';
 
 export const formats = ['image', 'meme', 'gif', 'video', 'music', 'code'] as const;
 export type Format = typeof formats[number];
 
 // Cheap, reversible first pass. Never infer permission to spend from text.
-export function suggestFormat(text: string): Format | null {
+export function suggestFormat(text: string, hasPhoto = false): Format | null {
   const prompt = text.trim().toLowerCase();
   const command = prompt.match(/^\/(image|meme|gif|video|music|code)\b/);
   if (command) return command[1] as Format;
-  if (!/^(?:(?:hey )?weaver[, ]+)?(?:(?:can|could|would|will) you |i(?: want| need|'d like) (?:you to )?|let's )?(?:please )?(?:make|create|generate|design|draw|paint|illustrate|build|write|compose|turn|animate|produce|render|give me|send me|i want|i need)\b/.test(prompt)) return null;
+  if (!/^(?:(?:hey )?weaver[, ]+)?(?:(?:can|could|would|will) you |i(?: want| need|'d like) (?:you to )?|let's )?(?:please )?(?:make|create|generate|design|draw|paint|illustrate|build|write|compose|turn|convert|animate|produce|render|give me|send me|i want|i need)\b/.test(prompt)) return null;
   // Prefer the requested output over a source noun in "turn X into Y".
   const reaction = prompt.match(/\b(?:into|as) (?:an? )?(?:animated |reaction |video )?(gifs?|memes?)\b/);
   if (reaction) return reaction[1].startsWith('gif') ? 'gif' : 'meme';
   if (/\b(?:into|as) (?:an? )?(?:short |cinematic )?(?:videos?|clips?)\b/.test(prompt)) return 'video';
+  if (hasPhoto && /\banimate (?:it|this|the|my|that)\b/.test(prompt) && !/\b(?:video|clip|meme)s?\b/.test(prompt)) return 'gif';
   if (/\bvideo memes?\b/.test(prompt)) return 'meme';
   const match = prompt.match(/\b(gifs?|memes?|videos?|clips?|animations?|songs?|music|tracks?|beats?|soundtracks?|jingles?|code|apps?|websites?|landing page|dashboard|images?|photos?|posters?|flyers?|illustrations?|logos?|pictures?|invitations?)\b/);
   if (!match) return /^(draw|paint|illustrate) /.test(prompt) ? 'image' : null;
@@ -36,7 +37,8 @@ const generation = z.discriminatedUnion('format', [
     model: z.enum(['flux-schnell', 'sdxl', 'playground-v2.5']),
   }).strict(),
   // Older review forms included a video duration. Wan has a fixed frame count.
-  reactionTask.extend({ duration: z.enum(['4', '6', '8']).optional() }),
+  gifTask.extend({ duration: z.enum(['4', '6', '8']).optional() }),
+  memeTask.extend({ duration: z.enum(['4', '6', '8']).optional() }),
   z.object({
     format: z.literal('video'), prompt,
     aspectRatio: z.enum(['16:9', '9:16', '1:1']),
@@ -60,9 +62,10 @@ export function routeGeneration(task: Generation) {
     case 'music': return { target: 'music', input: { prompt: task.prompt, duration: Number(task.duration) } } as const;
     case 'code': return { target: 'code', input: { prompt: task.prompt, mode: task.mode } } as const;
     case 'gif':
-    case 'meme': return { target: 'video', input: reactionTask.parse({
+    case 'meme': return { target: 'video', input: {
       format, prompt: task.prompt, aspectRatio: task.aspectRatio, resolution: task.resolution,
-    }) } as const;
+      ...(task.format === 'gif' && task.image ? { image: task.image } : {}),
+    } } as const;
     case 'video': return { target: 'video', input: settings } as const;
   }
 }

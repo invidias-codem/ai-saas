@@ -261,3 +261,18 @@ test('a confirmed full build is scoped and queued, with no inline build on rejec
   expect((await request('generate', data)).status).toBe(503);
   expect(code).not.toHaveBeenCalled();
 });
+
+test('legacy GIF review forwards the photo only to the video handler and keeps a stable retry key', async () => {
+  const image = 'data:image/jpeg;base64,/9j/2Q==';
+  const task = { format: 'gif', prompt: 'waves', aspectRatio: '9:16', resolution: '480p', image };
+  const handler = video as jest.Mock;
+  handler.mockResolvedValue(Response.json({ id: 'job' }));
+  owned();
+  const response = await request('generate', { confirmed: true, requestId: id, task });
+  expect(response.status).toBe(200);
+  const forwarded = handler.mock.calls[0][0] as Request;
+  expect(await forwarded.json()).toEqual(task);
+  expect(forwarded.headers.get('idempotency-key')).toBe(`weaver:gif:${id}:${id}`);
+  expect(await response.text()).not.toContain(image);
+  expect(chat).not.toHaveBeenCalled();
+});

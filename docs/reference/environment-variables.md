@@ -210,7 +210,7 @@ Replicate token/configuration path for music-related generation flows.
 - Server-only, optional
 
 ### Purpose
-Wan GIF and video meme submissions and worker polling. If unset, new reactions use `REPLICATE_API_TOKEN`. Configure the same account on Vercel and Trigger.dev.
+Only workers recovering older jobs marked `gif` use this retired key. New Wan submissions and polling use `REPLICATE_API_TOKEN` on Vercel and Trigger.dev. A blank GIF key is ignored.
 
 ---
 

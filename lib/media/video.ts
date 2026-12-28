@@ -10,7 +10,8 @@ import {
   CREDIT_COSTS,
 } from "@/lib/credits";
 import { trackAIGeneration, trackCreditsDeducted } from "@/lib/analytics/track";
-import { reactionCredential, videoProvider } from './videoProvider';
+import { cleanGifImage } from './gifImage';
+import { videoProvider } from './videoProvider';
 import { reserveVideoJob, attachVideoPrediction, failVideoJob, toVideoPrediction } from './videoStore';
 import { dispatchVideoCompletion } from './videoDispatch';
 import type { ReplicatePrediction } from '@/components/media/types';
@@ -61,16 +62,21 @@ export async function createVideoPrediction(
   if (planned && (planned.route !== route || planned.model !== model || planned.quote.route !== route)) {
     throw new Error('Video generation plan mismatch');
   }
-  const credential = route === 'reaction' ? reactionCredential() : undefined;
+  const credential = route === 'reaction' ? 'shared' : undefined;
   const replicate = videoProvider(credential);
   if (!env.TRIGGER_SECRET_KEY) throw new Error('Video completion worker is not configured');
   const cost = planned?.quote.credits ?? CREDIT_COSTS.VIDEO_GENERATION;
-  const providerInput = planned?.input ?? (reaction ? reactionInput(reaction) : {
+  // Rebuild Wan inputs from the validated task. Keep raw photos out of the
+  // ledger, worker payload and history. Hash the final bytes for safe replay.
+  const providerInput = reaction ? reactionInput(
+    reaction.format === 'gif' && reaction.image
+      ? { ...reaction, image: await cleanGifImage(reaction.image) } : reaction,
+  ) : planned?.input ?? {
     prompt: input.prompt,
     ...(input.aspectRatio && { aspect_ratio: input.aspectRatio }),
     ...('duration' in input && input.duration && { duration: input.duration }),
     ...(input.resolution && { resolution: input.resolution }),
-  });
+  };
   const operationKey = idempotencyKey || randomUUID();
   const inputHash = createHash('sha256')
     .update(JSON.stringify(planned || reaction ? { model, providerInput } : providerInput)).digest('hex');
@@ -121,6 +127,7 @@ export async function createVideoPrediction(
     } finally {
       await failVideoJob(reservation.job, 'Unable to start video generation.');
     }
+    if (reaction?.format === 'gif' && reaction.image) throw new Error('Unable to submit image to Wan');
     throw error;
   }
 

@@ -7,7 +7,8 @@ import { trackAIGeneration, trackCreditsDeducted } from '@/lib/analytics/track';
 import { getClientIP } from '@/lib/security/apiAuth';
 import { limitApiEndpoint } from '@/lib/security/rateLimit';
 import { createVideoPrediction, VideoCreditInsufficientError, VideoRequestInProgressError } from '@/lib/media/video';
-import { reactionCredential, videoToken } from '@/lib/media/videoProvider';
+import { InvalidGifImage } from '@/lib/media/gifImage';
+import { videoToken } from '@/lib/media/videoProvider';
 import { bindMusic, isDeliveryUrl, musicToken } from '@/lib/media/weaverMusic';
 import { restoreMedia } from './generation';
 import { saveGeneration } from '@/lib/media/saveGeneration';
@@ -19,7 +20,7 @@ const fail = (status: number, message: string) => Response.json({ message }, { s
 function configured(plan: GenerationPlan) {
   if (!process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) return false;
   switch (plan.target) {
-    case 'video': return !!(env.TRIGGER_SECRET_KEY && videoToken(plan.route === 'reaction' ? reactionCredential() : undefined));
+    case 'video': return !!(env.TRIGGER_SECRET_KEY && videoToken(plan.route === 'reaction' ? 'shared' : undefined));
     case 'music': return !!musicToken();
     case 'image': return !!env.REPLICATE_API_TOKEN;
   }
@@ -74,6 +75,10 @@ async function executePlan(owner: string, data: AdaptiveRequest, plan: Generatio
     status = response.status;
     return response;
   } catch (error) {
+    if (error instanceof InvalidGifImage) {
+      status = 400;
+      return fail(status, error.message);
+    }
     status = error instanceof VideoCreditInsufficientError ? 402 : error instanceof VideoRequestInProgressError ? 409 : 503;
     return fail(status, 'Generation unavailable');
   } finally {

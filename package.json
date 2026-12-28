@@ -188,6 +188,7 @@
     "remark-unwrap-images": "^4.0.1",
     "replicate": "^1.4.0",
     "resend": "^6.9.2",
+    "sharp": "0.35.5",
     "simple-icons": "^16.28.0",
     "stripe": "^22.5.0",
     "svix": "^1.87.0",
