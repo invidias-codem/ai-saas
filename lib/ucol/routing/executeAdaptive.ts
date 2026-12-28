@@ -7,6 +7,7 @@ import { trackAIGeneration, trackCreditsDeducted } from '@/lib/analytics/track';
 import { getClientIP } from '@/lib/security/apiAuth';
 import { limitApiEndpoint } from '@/lib/security/rateLimit';
 import { createVideoPrediction, VideoCreditInsufficientError, VideoRequestInProgressError } from '@/lib/media/video';
+import { reactionCredential, videoToken } from '@/lib/media/videoProvider';
 import { bindMusic, isDeliveryUrl, musicToken } from '@/lib/media/weaverMusic';
 import { restoreMedia } from './generation';
 import { saveGeneration } from '@/lib/media/saveGeneration';
@@ -18,7 +19,7 @@ const fail = (status: number, message: string) => Response.json({ message }, { s
 function configured(plan: GenerationPlan) {
   if (!process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) return false;
   switch (plan.target) {
-    case 'video': return !!(env.TRIGGER_SECRET_KEY && (env.REPLICATE_API_TOKEN_VIDEO || env.REPLICATE_API_TOKEN));
+    case 'video': return !!(env.TRIGGER_SECRET_KEY && videoToken(plan.route === 'reaction' ? reactionCredential() : undefined));
     case 'music': return !!musicToken();
     case 'image': return !!env.REPLICATE_API_TOKEN;
   }
@@ -87,7 +88,8 @@ async function submit(owner: string, key: string, data: AdaptiveRequest, plan: G
   const details = { format: task.format, route, micros, credits };
   if (plan.target === 'video') {
     // Shared reservation, billing, worker dispatch and private artifact delivery.
-    const result = await createVideoPrediction({ prompt: task.prompt }, owner, key, plan);
+    const input = task.format === 'gif' || task.format === 'meme' ? task : { format: 'video' as const, prompt: task.prompt };
+    const result = await createVideoPrediction(input, owner, key, plan);
     const media = restoreMedia({ type: 'video', predictionId: result.predictionId });
     if (!media) return fail(502, 'Could not confirm video submission');
     const summary = task.format === 'gif' ? 'Creating your reaction. Export the GIF when it’s ready.'

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { reactionTask } from './adaptiveGeneration';
 import type { MediaEnvelope } from '@/lib/media/envelope';
 
 export const formats = ['image', 'meme', 'gif', 'video', 'music', 'code'] as const;
@@ -13,6 +14,7 @@ export function suggestFormat(text: string): Format | null {
   // Prefer the requested output over a source noun in "turn X into Y".
   const reaction = prompt.match(/\b(?:into|as) (?:an? )?(?:animated |reaction |video )?(gifs?|memes?)\b/);
   if (reaction) return reaction[1].startsWith('gif') ? 'gif' : 'meme';
+  if (/\b(?:into|as) (?:an? )?(?:short |cinematic )?(?:videos?|clips?)\b/.test(prompt)) return 'video';
   if (/\bvideo memes?\b/.test(prompt)) return 'meme';
   const match = prompt.match(/\b(gifs?|memes?|videos?|clips?|animations?|songs?|music|tracks?|beats?|soundtracks?|jingles?|code|apps?|websites?|landing page|dashboard|images?|photos?|posters?|flyers?|illustrations?|logos?|pictures?|invitations?)\b/);
   if (!match) return /^(draw|paint|illustrate) /.test(prompt) ? 'image' : null;
@@ -33,8 +35,10 @@ const generation = z.discriminatedUnion('format', [
     resolution: z.enum(['1:1', '16:9', '9:16', '3:4', '4:3', '2:3', '3:2']),
     model: z.enum(['flux-schnell', 'sdxl', 'playground-v2.5']),
   }).strict(),
+  // Older review forms included a video duration. Wan has a fixed frame count.
+  reactionTask.extend({ duration: z.enum(['4', '6', '8']).optional() }),
   z.object({
-    format: z.enum(['video', 'gif', 'meme']), prompt,
+    format: z.literal('video'), prompt,
     aspectRatio: z.enum(['16:9', '9:16', '1:1']),
     duration: z.enum(['4', '6', '8']), resolution: z.enum(['720p', '1080p']),
   }).strict(),
@@ -55,7 +59,11 @@ export function routeGeneration(task: Generation) {
     case 'image': return { target: 'image', input: settings } as const;
     case 'music': return { target: 'music', input: { prompt: task.prompt, duration: Number(task.duration) } } as const;
     case 'code': return { target: 'code', input: { prompt: task.prompt, mode: task.mode } } as const;
-    default: return { target: 'video', input: settings } as const;
+    case 'gif':
+    case 'meme': return { target: 'video', input: reactionTask.parse({
+      format, prompt: task.prompt, aspectRatio: task.aspectRatio, resolution: task.resolution,
+    }) } as const;
+    case 'video': return { target: 'video', input: settings } as const;
   }
 }
 

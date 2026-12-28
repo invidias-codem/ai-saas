@@ -205,6 +205,15 @@ Replicate token/configuration path for music-related generation flows.
 
 ---
 
+## `REPLICATE_API_TOKEN_GIF`
+### Type
+- Server-only, optional
+
+### Purpose
+Wan GIF and video meme submissions and worker polling. If unset, new reactions use `REPLICATE_API_TOKEN`. Configure the same account on Vercel and Trigger.dev.
+
+---
+
 ## `REPLICATE_API_TOKEN_VIDEO`
 ### Type
 - Server-only

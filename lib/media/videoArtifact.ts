@@ -55,7 +55,7 @@ export async function advanceVideoJob(job: VideoJob): Promise<boolean> {
   if (!job.prediction_id) throw new Error('Video prediction is not yet recorded');
   let output: unknown;
   if (job.status !== 'persisting') {
-    const prediction = await videoProvider().predictions.get(job.prediction_id);
+    const prediction = await videoProvider(job.reaction_credential).predictions.get(job.prediction_id);
     if (prediction.status === 'failed' || prediction.status === 'canceled') {
       await failVideoJob(job, 'Video generation did not complete. Please try again.', prediction.status);
       return true;
@@ -81,7 +81,7 @@ export async function advanceVideoJob(job: VideoJob): Promise<boolean> {
     if (!['404', '400'].includes(String((info.error as { statusCode?: string })?.statusCode))) {
       throw info.error ?? new Error('Unable to read video storage metadata');
     }
-    if (output === undefined) output = (await videoProvider().predictions.get(job.prediction_id)).output;
+    if (output === undefined) output = (await videoProvider(job.reaction_credential).predictions.get(job.prediction_id)).output;
     const url = typeof output === 'string' ? output
       : Array.isArray(output) && output.length === 1 && typeof output[0] === 'string' ? output[0] : null;
     if (!url) throw new Error('Generation completed without a usable video file');

@@ -13,16 +13,23 @@ export const models = {
 export type Pricing = { creditsPerDollar: number; included: boolean };
 const prompt = z.string().trim().min(1).max(5000);
 const aspectRatio = z.enum(['9:16', '16:9']);
+export const reactionTask = z.object({
+  format: z.enum(['gif', 'meme']), prompt, aspectRatio,
+  resolution: z.enum(['480p', '720p']),
+}).strict();
+export type ReactionTask = z.infer<typeof reactionTask>;
+
+export function reactionInput({ prompt, aspectRatio, resolution }: ReactionTask) {
+  return { prompt, aspect_ratio: aspectRatio, resolution, num_frames: 81, frames_per_second: 16, go_fast: true };
+}
+
 export const adaptiveTask = z.discriminatedUnion('format', [
   z.object({
     format: z.literal('image'), prompt, amount: z.enum(['1', '2', '3', '4']),
     resolution: z.enum(['1:1', '16:9', '9:16', '3:4', '4:3', '2:3', '3:2']),
     design: z.enum(['auto', 'illustration', 'typography']),
   }).strict(),
-  z.object({
-    format: z.enum(['gif', 'meme']), prompt, aspectRatio,
-    resolution: z.enum(['480p', '720p']),
-  }).strict(),
+  reactionTask,
   z.object({
     format: z.literal('video'), prompt, aspectRatio,
     duration: z.enum(['4', '6', '8']), resolution: z.enum(['720p', '1080p']),
@@ -64,8 +71,7 @@ function adapt(task: AdaptiveTask) {
     case 'meme':
       return {
         target: 'video', route: 'reaction', micros: models.reaction.perClip[task.resolution],
-        input: { prompt, aspect_ratio: task.aspectRatio, resolution: task.resolution,
-          num_frames: 81, frames_per_second: 16, go_fast: true },
+        input: reactionInput(task),
       } as const;
     case 'video':
       return {

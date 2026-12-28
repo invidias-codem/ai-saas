@@ -35,6 +35,8 @@ export async function dispatchGeneration(request: Request, conversationId: strin
   if (!media) return Response.json({ error: 'Could not confirm generation' }, { status: 502 });
 
   const summary = route.target === 'image' ? 'Generated your image selection.' :
-    route.target === 'music' ? 'Submitted your music request.' : 'Submitted your video request.';
+    route.target === 'music' ? 'Submitted your music request.' :
+    task.format === 'gif' ? 'Creating your reaction. Export the GIF when it’s ready.' :
+    task.format === 'meme' ? 'Creating your video meme.' : 'Submitted your video request.';
   return saveGeneration(conversationId, task.prompt, media, summary);
 }

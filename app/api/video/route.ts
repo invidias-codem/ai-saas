@@ -54,12 +54,7 @@ export async function POST(request: Request) {
     let prediction;
     try {
       const result = await createVideoPrediction(
-        {
-          prompt: input.prompt,
-          aspectRatio: input.aspectRatio,
-          duration: input.duration,
-          resolution: input.resolution,
-        },
+        input,
         user.userId,
         idempotencyKey
       );

@@ -79,7 +79,8 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
   const adaptive = !!pricing && format !== 'code';
   const [options, setOptions] = useState(() => initialOptions(draft.format, draft.prompt));
   const submission = useRef<{ key: string; id: string } | null>(null);
-  const video = format === 'gif' || format === 'meme' || format === 'video';
+  const reaction = format === 'gif' || format === 'meme';
+  const video = reaction || format === 'video';
   const guidance = format === 'image' ? imageUses[purpose] : direction[format];
   const finalPrompt = [prompt.trim(), guidance].filter(Boolean).join('\n');
   const reviewed = adaptiveTask.safeParse({ ...options, format, prompt: finalPrompt });
@@ -88,7 +89,7 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
 
   function select(name: string, title: string, values: MediaOption[]) {
     return <label>{title}
-      <select value={options[name]} onChange={event => {
+      <select name={name} value={options[name]} onChange={event => {
         const value = event.target.value;
         setOptions(previous => ({ ...previous, [name]: value,
           ...(format === 'video' && name === 'resolution' && value === '1080p' ? { duration: '8' } : {}),
@@ -204,7 +205,7 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
       {context && !prompt.includes(context) && <button className="include-context" type="button"
         onClick={() => setPrompt(prompt.trim() + '\n\n' + context)}>+ Include last exchange for review</button>}
       {format === 'image' && guidance && <p>{guidance}</p>}
-      {direction[format] && <p>{direction[format]} Export MP4 or a looping GIF after rendering.</p>}
+      {direction[format] && <p>{direction[format]} Wan creates about 5 seconds of silent video. Export MP4 or a looping GIF after rendering.</p>}
       <div key={format} className="review-fields">
         {format === 'image' && <>
           <label>Use case
@@ -226,7 +227,7 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
             <Choice title="Model" name="model" options={imageModelOptions} />
           </>}
         </>}
-        {adaptive && video && <>
+        {(adaptive || reaction) && video && <>
           {select('aspectRatio', 'Shape', videoAspectRatioOptions.filter(item => item.value !== '1:1'))}
           {format === 'video' ? <>
             {select('resolution', 'Quality', videoResolutionOptions)}
@@ -234,8 +235,8 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
             {select('audio', 'Audio', [{ value: 'sound', label: 'With sound' }, { value: 'silent', label: 'Silent' }])}
           </> : select('resolution', 'Quality', [{ value: '480p', label: '480p' }, { value: '720p', label: '720p' }])}
         </>}
-        {!adaptive && video && <>
-          <Choice title="Shape" name="aspectRatio" options={videoAspectRatioOptions} initial={format === 'video' ? '16:9' : '9:16'} />
+        {!adaptive && format === 'video' && <>
+          <Choice title="Shape" name="aspectRatio" options={videoAspectRatioOptions} initial="16:9" />
           <Choice title="Length" name="duration" options={videoDurationOptions} />
           <Choice title="Quality" name="resolution" options={videoResolutionOptions} />
         </>}

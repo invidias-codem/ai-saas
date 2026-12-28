@@ -171,6 +171,7 @@ test('no provider call on duplicate spend, insufficient credits or missing crede
 
 test('a requested reaction takes precedence over an earlier media noun', () => {
   expect(suggestFormat('Turn this video into a reaction GIF')).toBe('gif');
+  expect(suggestFormat('Turn this GIF into a video')).toBe('video');
   expect(suggestFormat('Make a video meme about deadlines')).toBe('meme');
   expect(suggestFormat('What makes a video meme funny?')).toBeNull();
   expect(suggestFormat('/video make a video meme')).toBe('video');

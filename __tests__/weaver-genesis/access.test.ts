@@ -144,7 +144,9 @@ test.each(['meme', 'gif', 'video', 'music', 'image', 'code'])('one approved %s d
   if (format === 'code') {
     expect(Object.fromEntries(new URL(forwarded.url).searchParams)).toEqual({ mode: 'fast', prompt });
   } else {
-    expect(await forwarded.json()).toEqual(format === 'music' ? { prompt, duration: 15 } : { prompt, ...options });
+    expect(await forwarded.json()).toEqual(format === 'music' ? { prompt, duration: 15 } :
+      format === 'gif' || format === 'meme' ? { format, prompt, resolution: '720p', aspectRatio: '9:16' } :
+      { prompt, ...options });
     expect((await result.json()).saved).toBe(true);
   }
 });
