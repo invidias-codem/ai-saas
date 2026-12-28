@@ -66,6 +66,13 @@ test('invalid or missing Gemini model access never transmits the prompt', async 
   expect(mockSend).not.toHaveBeenCalled();
 });
 
+test('unknown Gemini models fail before any credential-bearing request', async () => {
+  const http = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected request'));
+  // @ts-expect-error Prove the runtime boundary independently of the model union.
+  await expect(verifyGeminiAccess('fixture', undefined, 'unsupported-model')).rejects.toThrow('unavailable');
+  expect(http).not.toHaveBeenCalled();
+});
+
 test('both visual hops receive the identical ordered bytes', async () => {
   const http = jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('', { status: 410 }))
     .mockResolvedValueOnce(upstream('seen'));
