@@ -53,7 +53,8 @@ Use the provider dashboards for secrets. Keep environments separate. Match Verce
 | `NVIDIA_API_KEY` | Chat and vision | Agents and full builds |
 | `GOOGLE_API_KEY` | Gemini fallback. Also required by the existing Mode A bootstrap | Optional fallback for background analysis |
 | `REPLICATE_API_TOKEN` | Base credential | Images and default video account |
-| `REPLICATE_API_TOKEN_VIDEO` | Optional video override | Match the submitting video account |
+| `REPLICATE_API_TOKEN_GIF` | Optional Wan GIF and meme override | Match the submitting Wan account for jobs marked `gif`. Jobs marked `shared` use the base token. |
+| `REPLICATE_API_TOKEN_VIDEO` | Optional Veo override | Match the submitting video account for Veo and pre-migration jobs |
 | `REPLICATE_API_TOKEN_MUSIC` | Optional music override | Unused by these workers |
 | `TRIGGER_SECRET_KEY` | Target the correct Trigger environment | Confirm SDK access for recovery dispatch |
 | `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` | Same environment as worker | Same Redis database as web |

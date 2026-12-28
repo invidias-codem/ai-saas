@@ -1,3 +1,4 @@
+import type { ReactionCredential } from './videoProvider';
 import { randomUUID } from 'node:crypto';
 import { supabaseAdmin } from '@/lib/supabaseClient';
 import type { ReplicatePrediction } from '@/components/media/types';
@@ -14,6 +15,7 @@ export interface VideoJob {
   error_message: string | null;
   created_at: string;
   input_hash?: string;
+  reaction_credential?: ReactionCredential | null;
   lease_token?: string | null;
 }
 
@@ -35,9 +37,11 @@ export function toVideoPrediction(job: VideoJob): ReplicatePrediction {
   };
 }
 
-export async function reserveVideoJob(userId: string, operationKey: string, inputHash: string) {
+export async function reserveVideoJob(userId: string, operationKey: string, inputHash: string,
+  credential?: ReactionCredential) {
   const { data, error } = await videoDb().from('video_generation_jobs').upsert({
     id: randomUUID(), user_id: userId, operation_key: operationKey, input_hash: inputHash,
+    ...(credential ? { reaction_credential: credential } : {}),
   }, { onConflict: 'user_id,operation_key', ignoreDuplicates: true }).select('*').maybeSingle();
   if (error) throw error;
   if (data) return { job: data as VideoJob, created: true };
