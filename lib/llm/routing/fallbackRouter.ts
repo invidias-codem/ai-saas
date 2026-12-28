@@ -337,7 +337,8 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
         model: hop.modelId,
         temperature: options?.temperature,
         maxTokens: options?.maxTokens,
-        ...(hop.providerId === 'nvidia-nim' && options?.enableThinking ? { enableThinking: true } : {}),
+        ...(options?.enableThinking && (hop.providerId === 'nvidia-nim' || hop.providerId === 'gemini')
+          ? { enableThinking: true } : {}),
         signal: attempt.signal,
       });
       // Providers without signal support may return after the caller has gone.

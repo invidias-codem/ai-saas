@@ -48,6 +48,7 @@ export class GeminiProvider implements LLMProvider {
         if (this.verifyAccess) {
             if (!this.apiKey || modelId !== GEMINI_FALLBACK) throw new Error('Gemini is unavailable');
             await verifyGeminiAccess(this.apiKey, options.signal);
+            logger.info('[Gemini] Model metadata verified', { model: modelId });
         }
         // Convert internal message format to Gemini format
         const history = [];
@@ -185,10 +186,12 @@ export class GeminiProvider implements LLMProvider {
         const chat = model.startChat({
             history: sanitizedHistory,
             generationConfig: {
-                temperature: options.temperature ?? 0.7,
                 maxOutputTokens: options.maxTokens,
-                topP: options.topP,
-                topK: options.topK,
+                // Flash 3.8 uses thinking levels. Sampling fields are deprecated
+                // and the "minimal" level is unsupported on this endpoint.
+                ...(modelId === GEMINI_FALLBACK
+                    ? { thinkingConfig: { thinkingLevel: options.enableThinking ? 'MEDIUM' : 'LOW' } }
+                    : { temperature: options.temperature ?? 0.7, topP: options.topP, topK: options.topK }),
                 ...(options.responseMimeType ? { responseMimeType: options.responseMimeType } : {}),
             }
         });

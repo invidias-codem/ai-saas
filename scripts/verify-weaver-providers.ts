@@ -9,6 +9,7 @@ import { verifyGeminiAccess } from '../lib/llm/providers/geminiAccess';
 
 const key = z.string().trim().transform(value => value || undefined).optional();
 const settings = z.object({
+  VERCEL_ENV: key,
   NVIDIA_API_KEY: key, GOOGLE_API_KEY: key, REPLICATE_API_TOKEN: key,
   REPLICATE_API_TOKEN_MUSIC: key, REPLICATE_API_TOKEN_VIDEO: key,
   TRIGGER_SECRET_KEY: key, UPSTASH_REDIS_REST_URL: key, UPSTASH_REDIS_REST_TOKEN: key,
@@ -29,7 +30,30 @@ async function metadata(url: string, token?: string) {
   }
   return response.json();
 }
+async function checkGoogle() {
+  const google = settings.GOOGLE_API_KEY;
+  if (!google) return 'MISSING';
+  try {
+    await verifyGeminiAccess(google);
+    return 'ACCESS_OK';
+  } catch (error) {
+    const status = (error as { status?: number })?.status;
+    if (status === 401 || status === 403) return 'ACCESS_DENIED';
+    if (status === 404) return 'MODEL_NOT_FOUND';
+    if (status === 429) return 'RATE_LIMITED';
+    if (status === 400) return 'REQUEST_REJECTED';
+    return 'UNVERIFIED';
+  }
+}
 async function verify() {
+  const preview = process.argv.includes('--preview');
+  if (preview && settings.VERCEL_ENV !== 'preview') return;
+  if (preview || process.argv.includes('--gemini-only')) {
+    const outcome = await checkGoogle();
+    console.log(GEMINI_FALLBACK, 'model metadata', outcome);
+    if (!preview && outcome !== 'ACCESS_OK') process.exitCode = 1;
+    return;
+  }
   const catalog = await metadata('https://integrate.api.nvidia.com/v1/models').catch(() => null);
   const ids = new Set(z.object({ data: z.array(z.object({ id: z.string() })) })
     .safeParse(catalog).data?.data.map(item => item.id));
@@ -43,8 +67,8 @@ async function verify() {
   check('Adaptive media', settings.WEAVER_ADAPTIVE_GENERATION === 'true' &&
     /^[1-9]\d{0,5}$/.test(settings.WEAVER_GENERATION_CREDITS_PER_USD ?? ''), 'flag and rate');
   if (!worker || settings.GOOGLE_API_KEY) {
-    const google = settings.GOOGLE_API_KEY;
-    check(GEMINI_FALLBACK, !!google && await verifyGeminiAccess(google).then(() => true, () => false));
+    const outcome = await checkGoogle();
+    check(GEMINI_FALLBACK, outcome === 'ACCESS_OK', 'model metadata ' + outcome);
   }
   for (const [route, { id }] of Object.entries(models)) {
     if (worker && route === 'music') continue;

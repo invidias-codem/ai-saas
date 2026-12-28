@@ -11,9 +11,10 @@ jest.mock('./circuitBreaker', () => ({
   checkCircuit: jest.fn().mockResolvedValue(true), recordCircuitFailure: jest.fn(), recordCircuitSuccess: jest.fn(),
 }));
 const mockSend = jest.fn();
+const mockStart = jest.fn(() => ({ sendMessageStream: mockSend }));
 jest.mock('@google/generative-ai', () => ({
   GoogleGenerativeAI: jest.fn(() => ({ getGenerativeModel: () => ({
-    startChat: () => ({ sendMessageStream: mockSend }),
+    startChat: mockStart,
   }) })),
 }));
 const upstream = (content: string, reason = 'stop', done = true) =>
@@ -164,5 +165,18 @@ describe('provider completion evidence', () => {
       outcome, firstVisibleMs: thought ? null : expect.any(Number), elapsedMs: expect.any(Number),
     }));
     expect(JSON.stringify((logger.info as jest.Mock).mock.calls)).not.toContain('private fixture');
+  });
+});
+
+test.each([false, true])('Gemini 3.8 fallback maps reasoning=%s without legacy sampling fields', async enableThinking => {
+  jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('', { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ name: 'models/' + GEMINI_FALLBACK, supportedGenerationMethods: ['generateContent'] }));
+  mockSend.mockResolvedValueOnce({ stream: [{ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'Done' }] } }] }] });
+  const result = await executeWithFallback({ primary: primary(NIM_MODEL_LIGHTNING), messages,
+    googleKey: 'fixture', options: { enableThinking, temperature: 0.9, maxTokens: 2048 } });
+  expect(await new Response(result.stream).text()).toContain('Done');
+  expect(mockStart).toHaveBeenCalledWith({
+    history: [],
+    generationConfig: { maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: enableThinking ? 'MEDIUM' : 'LOW' } },
   });
 });
