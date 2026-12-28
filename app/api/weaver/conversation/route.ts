@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   const failure = (status: number, message: string) => NextResponse.json({ message }, { status });
   try {
     const { userId } = await requireAuth();
-    if (!['sign', 'chat', 'attach', 'generate', 'approval'].includes(operation)) return failure(404, 'Unknown operation');
+    if (!['sign', 'chat', 'attach', 'generate', 'approval', 'status'].includes(operation)) return failure(404, 'Unknown operation');
     const rate = await limitApiEndpoint('weaver:' + userId, getClientIP(request), 'query');
     if (!rate.success) return failure(429, 'Too many requests');
     await requireCreationPlan(userId);
@@ -33,6 +33,12 @@ export async function POST(request: Request) {
     }
     const thread = await findOwnedWeaverThread(userId, body.conversationId);
     if (!thread) return failure(404, 'Conversation unavailable');
+    if (operation === 'status') {
+      const { readWeaverJob } = await import('@/lib/trigger/weaverJobs');
+      return await readWeaverJob({
+        userId, workspaceId: thread.workspace.id, conversationId: thread.id, requestId: body.requestId,
+      });
+    }
     if (operation === 'generate') {
       if (adaptiveEnabled() && body.task?.format !== 'code') {
         const parsed = adaptiveRequest.safeParse(body);
@@ -40,13 +46,23 @@ export async function POST(request: Request) {
           return failure(400, 'Review the current generation settings and confirm');
         }
         const { executeAdaptive } = await import('@/lib/ucol/routing/executeAdaptive');
-        const result = await executeAdaptive(request, userId, parsed.data);
+        const result = await executeAdaptive(request, userId, parsed.data, thread.workspace.id);
         if (result.ok) waitUntil(touchNote(userId, thread, parsed.data.task.prompt));
         return result;
       }
       const parsed = generationRequest.safeParse(body);
       if (!parsed.success) return failure(400, 'Review the generation settings and confirm');
-      const result = await dispatchGeneration(request, thread.id, parsed.data.task);
+      const task = parsed.data.task;
+      if (task.format === 'code' && task.mode === 'full') {
+        if (!(await limitApiEndpoint(userId, getClientIP(request), 'ai')).success) return failure(429, 'Too many requests');
+        const { enqueueFullBuild } = await import('@/lib/trigger/weaverJobs');
+        const requestId = await enqueueFullBuild({ userId, workspaceId: thread.workspace.id,
+          conversationId: thread.id, requestId: parsed.data.requestId ?? crypto.randomUUID() }, task.prompt);
+        if (!requestId) return failure(503, 'Build worker unavailable');
+        waitUntil(touchNote(userId, thread, task.prompt));
+        return Response.json({ requestId }, { status: 202, headers: { 'Cache-Control': 'private, no-store' } });
+      }
+      const result = await dispatchGeneration(request, thread.id, task);
       if (result.ok) waitUntil(touchNote(userId, thread, parsed.data.task.prompt));
       return result;
     }

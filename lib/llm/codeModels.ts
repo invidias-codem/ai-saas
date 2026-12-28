@@ -1,12 +1,12 @@
 import { CodeModelConfig } from './types';
-import { NIM_MODEL_DEEPSEEK_V4_PRO, NIM_MODEL_CODE } from './providers/nvidiaNim';
+import { NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_CODE, NIM_MODEL_LIGHTNING } from './weaverModels';
 
 export const CODE_MODELS: Record<string, CodeModelConfig> = {
     fast: {
         id: 'fast',
         name: 'Fast',
-        provider: 'gemini',
-        modelId: 'gemini-2.5-flash',
+        provider: 'nvidia-nim',
+        modelId: NIM_MODEL_LIGHTNING,
         description: 'Fastest response time for quick iterations',
         maxTokens: 8192,
     },
@@ -14,8 +14,8 @@ export const CODE_MODELS: Record<string, CodeModelConfig> = {
         id: 'quality',
         name: 'Quality',
         provider: 'nvidia-nim',
-        modelId: NIM_MODEL_DEEPSEEK_V4_PRO,
-        description: 'DeepSeek V4 Pro on NVIDIA NIM — best reasoning and quality',
+        modelId: NIM_MODEL_NEMOTRON_ULTRA,
+        description: 'Nemotron 3 Ultra on NVIDIA NIM — best reasoning and quality',
         maxTokens: 16384,
     },
     agentic: {
@@ -31,8 +31,8 @@ export const CODE_MODELS: Record<string, CodeModelConfig> = {
         id: 'reasoning',
         name: 'Reasoning',
         provider: 'nvidia-nim',
-        modelId: NIM_MODEL_DEEPSEEK_V4_PRO,
-        description: 'DeepSeek V4 Pro — advanced reasoning for complex problems',
+        modelId: NIM_MODEL_NEMOTRON_ULTRA,
+        description: 'Nemotron 3 Ultra — advanced reasoning for complex problems',
         maxTokens: 32768,
     },
 };

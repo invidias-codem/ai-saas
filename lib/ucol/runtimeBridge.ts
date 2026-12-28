@@ -31,6 +31,7 @@ export interface ExecuteRuntimeFnInput {
 }
 
 export interface ExecuteRuntimeFnResult {
+  pending?: string;
   /** An execution that failed before producing any model output. */
   failure?: 'provider_unavailable';
   text?: string;
@@ -201,6 +202,13 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
       },
       { status: 500, headers: buildTraceHeaders(span) }
     );
+  }
+
+  if (execResult.pending) {
+    span.end({ responseVia: 'trigger' });
+    return NextResponse.json({ requestId: execResult.pending }, {
+      status: 202, headers: { ...buildTraceHeaders(span), 'Cache-Control': 'private, no-store' },
+    });
   }
 
   // The engine's diagnostic must never enter the completion pipeline or

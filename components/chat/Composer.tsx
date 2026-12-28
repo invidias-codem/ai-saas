@@ -132,7 +132,6 @@ export function Composer({
               onChange={handleFileChange}
               hidden
               multiple
-              accept="image/*,.heic,.heif,.pdf,.doc,.docx,.xls,.xlsx,.txt,.md,.csv"
             />
             <Button
               type="button"

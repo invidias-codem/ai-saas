@@ -1,3 +1,5 @@
+import { routeWeaverTurn } from '@/lib/ucol/routing/weaverEffort';
+import { resolveConversationAttachment } from '@/lib/llm/conversationAttachment';
 import { AuthorizedConversation } from '@/lib/ucol/routing/authorizedConversation';
 // app/api/chat/route.ts
 //
@@ -134,6 +136,8 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
                 );
             }
 
+            // Check signed object ownership before any PDF or RAG read.
+            resolveConversationAttachment({ fileData: fileValidation.data }, user.userId);
             if (fileData.base64Data) {
                 const estimatedSize = fileData.base64Data.length * 0.75;
                 if (estimatedSize > 5 * 1024 * 1024) {
@@ -154,7 +158,11 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
             workspaceId: scope?.workspaceId, operatingProfileId: scope?.profileId,
         }), signal);
         if (scope && resolved.error) return NextResponse.json({ error: 'Context unavailable' }, { status: resolved.error.status });
-        let effectiveMode = resolved.mode;
+        const weaverRoute = scope ? routeWeaverTurn({
+            prompt, authorizedMode: resolved.mode, profile: resolved.profile, history: messages,
+            files: (fileData ? 1 : 0) + (documentIds?.length ?? 0),
+        }) : undefined;
+        let effectiveMode = weaverRoute?.mode ?? resolved.mode;
 
         // --- CREDIT ENFORCEMENT & GRACEFUL DEGRADATION ---
         // Unified ledger: balance comes from supporter_credits (Supabase),
@@ -168,7 +176,7 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
 
         const entitlement = checkDocumentEntitlement(clerkUser, computeCredits);
 
-        if (!entitlement.allowed || (!entitlement.isMaster && computeCredits <= 0)) {
+        if (!scope && (!entitlement.allowed || (!entitlement.isMaster && computeCredits <= 0))) {
             // Graceful Degradation — signal to client that file was gated
             console.error(`[ChatRoute] File upload gated: ${entitlement.reason} — user ${clerkUser.emailAddresses?.[0]?.emailAddress} has ${computeCredits} credits, plan: ${clerkUser.privateMetadata?.plan ?? 'free'}`);
             fileData = undefined;
@@ -212,7 +220,8 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
             context: resolved.ucolContext,
             agentMode: effectiveMode,
             signals: {
-                hasAttachments: Boolean(fileData),
+                weaverRoute,
+                hasAttachments: Boolean(fileData || documentIds?.length),
                 messageHistoryCount: Array.isArray(messages) ? messages.length : 0,
                 profile: resolved.profile,
             },
@@ -319,7 +328,7 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
                     documentIds,
                     conversationId,
                 },
-                resolvedContext: resolved,
+                resolvedContext: weaverRoute ? { ...resolved, mode: effectiveMode } : resolved,
                 requestPacket,
                 routingDecision,
             },
@@ -340,6 +349,23 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
             }),
             execute: async ({ resolved: ctx, rawInput, messages: msgs, fileData: fData }) => {
                 signal.throwIfAborted();
+                // Use only the server-resolved mode and the owned Weaver scope.
+                // Billing admission has run. A queue receipt is never a billable answer.
+                if (scope && weaverRoute?.worker && !documentIds?.length && !fileData) {
+                    try {
+                        const { enqueueWeaverJob } = await import('@/lib/trigger/weaverJobs');
+                        signal.throwIfAborted();
+                        const pending = await enqueueWeaverJob({
+                            kind: weaverRoute.worker, userId: scope.owner, workspaceId: scope.workspaceId,
+                            conversationId: scope.conversationId, requestId: body.requestId ?? requestId,
+                            userQuery: prompt, style: req instanceof AuthorizedConversation ? req.style : 'Auto',
+                        });
+                        if (pending) return { pending, routingDecision };
+                    } catch {
+                        logger.warn('[Weaver] Worker dispatch unconfirmed', { requestId });
+                    }
+                    return { failure: 'provider_unavailable' as const, routingDecision };
+                }
                 // Build persona session if workspace has a custom persona
                 let personaSession = undefined;
                 const workspacePersona = resolved.ucolContext.workspaceId
@@ -361,6 +387,7 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
                         signal,
                         requestId,
                         mode: effectiveMode,
+                        weaverEffort: weaverRoute?.effort,
                         memoryPlan: routingDecision.memoryPlan,
                         personaSession,
                         responseStyle: req instanceof AuthorizedConversation ? req.style : undefined,
@@ -388,6 +415,9 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
 
         // A failed execution is not a completed free-tier interaction.
         if (!result.ok) return result;
+
+        if (weaverRoute) result.headers.set('X-Weaver-Effort', weaverRoute.effort);
+        if (result.status === 202) return result;
 
         // Track free-tier interaction and signal nudge at threshold
         const trackingDeadline = createDeadline(1_000, signal, 'tracking_timeout');

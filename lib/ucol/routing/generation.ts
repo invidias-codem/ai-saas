@@ -45,7 +45,7 @@ const generation = z.discriminatedUnion('format', [
   z.object({ format: z.literal('code'), prompt, mode: z.enum(['fast', 'full']) }).strict(),
 ]);
 export const generationRequest = z.object({
-  conversationId: z.string().uuid(), confirmed: z.literal(true), task: generation,
+  requestId: z.string().uuid().optional(), conversationId: z.string().uuid(), confirmed: z.literal(true), task: generation,
 }).strict();
 export type Generation = z.infer<typeof generation>;
 

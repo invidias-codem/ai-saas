@@ -134,7 +134,8 @@ export async function markBuildRunning(buildId: string, triggerRunId: string): P
       trigger_run_id: triggerRunId,
       started_at: new Date().toISOString(),
     })
-    .eq('build_id', buildId);
+    .eq('build_id', buildId)
+    .not('status', 'in', '(completed,failed,cancelled)');
   if (error) throw new Error(`[buildStore] markBuildRunning failed: ${error.message}`);
 }
 

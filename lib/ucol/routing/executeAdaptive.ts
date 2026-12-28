@@ -9,7 +9,7 @@ import { limitApiEndpoint } from '@/lib/security/rateLimit';
 import { createVideoPrediction, VideoCreditInsufficientError, VideoRequestInProgressError } from '@/lib/media/video';
 import { bindMusic, isDeliveryUrl, musicToken } from '@/lib/media/weaverMusic';
 import { restoreMedia } from './generation';
-import { saveGeneration } from './dispatchGeneration';
+import { saveGeneration } from '@/lib/media/saveGeneration';
 import { generationPricing } from './generationPolicy';
 import { planGeneration, type AdaptiveRequest, type GenerationPlan } from './adaptiveGeneration';
 
@@ -26,7 +26,7 @@ function configured(plan: GenerationPlan) {
 
 // The caller has already verified the plan and thread ownership. The quote
 // is a ceiling the user reviewed, never an instruction to debit that amount.
-export async function executeAdaptive(request: Request, owner: string, data: AdaptiveRequest) {
+export async function executeAdaptive(request: Request, owner: string, data: AdaptiveRequest, workspaceId: string) {
   const pricing = await generationPricing(owner);
   if (!pricing) return fail(503, 'Adaptive generation unavailable');
   const plan = planGeneration(data.task, pricing);
@@ -37,6 +37,29 @@ export async function executeAdaptive(request: Request, owner: string, data: Ada
   if (!configured(plan)) return fail(503, 'Provider unavailable');
   if (!(await limitApiEndpoint(owner, getClientIP(request), 'ai')).success) return fail(429, 'Too many requests');
 
+  if (plan.target === 'image') {
+    const { enqueueWeaverJob } = await import('@/lib/trigger/weaverJobs');
+    const requestId = await enqueueWeaverJob({ kind: 'weaver-image', userId: owner, workspaceId,
+      conversationId: data.conversationId, requestId: data.requestId, data });
+    if (!requestId) return fail(503, 'Image worker unavailable');
+    return Response.json({ requestId }, { status: 202, headers: { 'Cache-Control': 'private, no-store' } });
+  }
+  return executePlan(owner, data, plan, pricing.creditsPerDollar);
+}
+
+// Trigger has already verified the job identity and scope. Recheck the quote
+// using current worker settings before authorizing any spend.
+export async function executeQueuedImage(owner: string, data: AdaptiveRequest) {
+  const pricing = await generationPricing(owner);
+  if (!pricing || data.task.format !== 'image') return fail(503, 'Image worker unavailable');
+  const plan = planGeneration(data.task, pricing);
+  if (!configured(plan) || plan.quote.route !== data.quote.route || plan.quote.credits !== data.quote.credits ||
+      plan.quote.micros !== data.quote.micros) return fail(409, 'Review the current price');
+  return executePlan(owner, data, plan, pricing.creditsPerDollar);
+}
+
+async function executePlan(owner: string, data: AdaptiveRequest, plan: GenerationPlan, rate: number) {
+  const { quote } = plan;
   // Also protect included accounts which bypass the atomic spend ledger.
   // Never clear a reservation on ambiguous failures or transcript errors.
   const redis = Redis.fromEnv();
@@ -46,7 +69,7 @@ export async function executeAdaptive(request: Request, owner: string, data: Ada
   const started = Date.now();
   let status = 503;
   try {
-    const response = await submit(owner, key, data, plan, redis, pricing.creditsPerDollar);
+    const response = await submit(owner, key, data, plan, redis, rate);
     status = response.status;
     return response;
   } catch (error) {

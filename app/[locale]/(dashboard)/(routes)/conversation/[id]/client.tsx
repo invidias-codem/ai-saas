@@ -68,6 +68,7 @@ interface Message {
 }
 
 interface ConversationContext {
+  ownerId?: string;
   workspaceId: string | null;
   workspaceName: string | null;
   operatingProfileId: string | null;
@@ -259,7 +260,8 @@ function ConversationPage({
   const style = useNoteStyle(Boolean(weaverHome));
   const [draft, setDraft] = useState<Draft | null>(null);
   const [generating, setGenerating] = useState(false);
-  const { agentMode } = useModel(); // Use Agentic Mode Context
+  const { agentMode: manualMode } = useModel();
+  const agentMode = weaverHome ? undefined : manualMode;
   const [messages, setMessages] = useState<Message[]>(() => 
     initialMessages.map(msg => ({
       ...msg,
@@ -384,6 +386,9 @@ function ConversationPage({
   // --- Core streaming pipeline (T6): input + submit + stream parsing ---
   const {
     responseStyle,
+    progressNote,
+    offlineTurns,
+    clearOffline,
     userInput,
     setUserInput,
     loading,
@@ -401,7 +406,8 @@ function ConversationPage({
       return Boolean(format);
     } : undefined,
     conversationId,
-    userId,
+    userId: conversationContext.ownerId ?? userId,
+    workspaceId: conversationContext.workspaceId,
     agentMode,
     messages,
     setMessages,
@@ -512,7 +518,11 @@ function ConversationPage({
             <SheetTitle className="mb-4">Options</SheetTitle>
             <SheetDescription className="sr-only">Conversation mode, memory, and connections.</SheetDescription>
             <div className="space-y-4">
-              <ModelToggle disabled={loading || streaming} />
+              {weaverHome ? (
+                <p className="text-sm text-muted-foreground">Weaver picks a model automatically for each request.</p>
+              ) : (
+                <ModelToggle disabled={loading || streaming} />
+              )}
               <RuntimeStatusBar
                 agentMode={agentMode}
                 loading={loading}
@@ -825,7 +835,9 @@ function ConversationPage({
                         >
                           <span className="font-medium">Response interrupted</span>
                           <span className="text-warning">
-                            The provider stopped mid-answer ({msg.providerError.reason}). Partial output shown — try sending again.
+                            {msg.providerError.reason === 'token_limit'
+                              ? 'Weaver reached the reply length limit. Ask it to continue from the last sentence.'
+                              : 'Weaver couldn’t finish this reply. You can keep the partial answer and try again.'}
                           </span>
                         </div>
                       )}
@@ -877,7 +889,25 @@ function ConversationPage({
             </div>
           )}
 
-          {loading && !streamingContent && <TypingIndicator agentMode={agentMode} />}
+          {offlineTurns.length > 0 && (
+            <section className="mb-6 space-y-3 rounded-2xl border p-4" aria-label="Local conversation" aria-live="polite">
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <strong>On this device only · Cleared when you leave</strong>
+                <button type="button" className="underline" disabled={loading} onClick={clearOffline}>Clear</button>
+              </div>
+              {offlineTurns.map((turn, i) => (
+                <div className="whitespace-pre-wrap break-words" key={i}>
+                  <p className="font-medium">{turn.prompt}</p>
+                  <p className="my-1 text-xs text-muted-foreground">Weaver · {turn.revision}</p>
+                  <p>{turn.answer}</p>
+                </div>
+              ))}
+            </section>
+          )}
+
+          {loading && !streamingContent && (progressNote
+            ? <p role="status" aria-live="polite" className="mb-4 px-2 text-sm text-muted-foreground">{progressNote}</p>
+            : <TypingIndicator agentMode={agentMode} />)}
 
           {/* Error Message */}
           {error && (
