@@ -134,7 +134,7 @@ describe('streaming lifecycle — never error() a client stream mid-flight', () 
   it('NIM healthy stream: no marker, closes normally', async () => {
     const chunks = [
       'data: {"choices":[{"delta":{"content":"a"}}]}\n\n',
-      'data: {"choices":[{"delta":{"content":"b"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"b"},"finish_reason":"stop"}]}\n\n',
       'data: [DONE]\n\n',
     ];
     fetchMock.mockResolvedValueOnce(nimResponse(sseStreamFrom(chunks)));
@@ -238,7 +238,7 @@ describe('fallback router — first-chunk gate', () => {
     process.env.NIM_TOTAL_STREAM_BUDGET_MS = '5000';
     const chunks = [
       'data: {"choices":[{"delta":{"content":"a"}}]}\n\n',
-      'data: {"choices":[{"delta":{"content":"b"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"b"},"finish_reason":"stop"}]}\n\n',
       'data: [DONE]\n\n',
     ];
     const enc = new TextEncoder();

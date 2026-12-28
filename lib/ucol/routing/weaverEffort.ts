@@ -11,8 +11,37 @@ export interface WeaverRoute {
 
 // Reuse the World Model's complexity score locally. Routing must not spend
 // a token, wait for a second classifier or require a provider credential.
-export function assessWeaverEffort(prompt: string, files = 0, bytes = 0): WeaverEffort {
-  const text = prompt.trim().toLowerCase();
+type Turn = { role: string; text: string };
+
+// A short continuation can depend on a previous constraint-heavy problem.
+// History is a hint for text effort only. Never inherit a command or a worker.
+const continuation = /^(?:(?:please|and|now|ok|okay|então|agora)[, ]+)*(?:continue|go on|keep going|finish (?:it|that)|try again|recalculate|redo (?:it|that)|what (?:if|about)|how about|same (?:thing|plan|analysis)|use (?:that|those|the same)|do the same|compare (?:them|those)|make (?:it|that) cheaper|e se|refaça|recalcule|compare os dois|faça o mesmo)\b/i;
+
+function followsComplexRequest(history: readonly Turn[]): boolean {
+  if (!Array.isArray(history)) return false;
+  // Look through at most two prior continuations. A fresh request resets effort.
+  for (let i = history.length - 1; i >= Math.max(1, history.length - 6); i -= 2) {
+    const reply = history[i];
+    const previous = history[i - 1];
+    if (!['bot', 'assistant', 'model'].includes(reply?.role) || typeof reply.text !== 'string' ||
+        !reply.text.slice(0, 4096).trim() || previous?.role !== 'user' || typeof previous.text !== 'string') return false;
+    const text = previous.text.slice(0, 4096).trim();
+    if (baseEffort(text, 0, 0) !== 'quick') return true;
+    if (!continuation.test(text)) return false;
+  }
+  return false;
+}
+
+export function assessWeaverEffort(prompt: string, files = 0, bytes = 0, history: readonly Turn[] = []): WeaverEffort {
+  const text = prompt.trim();
+  const effort = baseEffort(text, files, bytes);
+  if (effort === 'quick' && !files && text.length <= 240 && continuation.test(text) &&
+      followsComplexRequest(history)) return 'complex';
+  return effort;
+}
+
+function baseEffort(prompt: string, files: number, bytes: number): WeaverEffort {
+  const text = prompt.toLowerCase();
   // Definitions and translations of task names are ordinary chat.
   if (/^(what (is|does)|define|translate|o que é|traduza)\s/i.test(text) && text.length < 90 &&
       !/\b(then|and|depois)\b/.test(text) && !files) return 'quick';
@@ -34,14 +63,15 @@ export function assessWeaverEffort(prompt: string, files = 0, bytes = 0): Weaver
 // but complexity by itself can never enable tools or increase the credit tier.
 export function routeWeaverTurn(input: {
   prompt: string; authorizedMode: AgentMode; profile?: RuntimeProfileSignals | null;
-  files?: number; bytes?: number;
+  files?: number; bytes?: number; history?: readonly Turn[];
 }): WeaverRoute {
   const { prompt, authorizedMode, profile, files = 0 } = input;
-  const effort = assessWeaverEffort(prompt, files, input.bytes);
+  const effort = assessWeaverEffort(prompt, files, input.bytes, input.history);
   const command = prompt.trim().replace(/^(?:(?:hey )?weaver[, ]+)?(?:(?:can|could|would|will) you |please |i need you to |i want you to )*/i, '');
+  const conversational = /^(?:call me (?!at\b|back\b|on\b|tomorrow\b|today\b)|book (?:reviews?|recommendations?|reports?|clubs?|summar(?:y|ies)|titles?)\b|search (?:algorithms?|engines?|terms?|results?)\b)/i.test(command);
   const toolRequest = /^(search|look up|schedule|book|call|pesquise|procure|agende|envie)\b/i.test(command) ||
     /^(check (my|the) (inbox|calendar|email|agenda)|find (my|the latest)|send (an? |the )?(email|message|invite)|update (my|the)|run (the |my )?(tests?|command|script|workflow)|use (the )?(browser|search|github|calendar))\b/i.test(command);
-  if (!files && authorizedMode === 'agentic' && profile?.allow_agentic_runs !== false &&
+  if (!files && !conversational && authorizedMode === 'agentic' && profile?.allow_agentic_runs !== false &&
       profile?.tool_use_level !== 'none' && toolRequest) {
     return { mode: 'agentic', effort: 'extended', worker: 'agent-loop' };
   }

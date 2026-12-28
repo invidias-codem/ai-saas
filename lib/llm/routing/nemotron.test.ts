@@ -120,3 +120,49 @@ test('complex turns request internal reasoning but do not expose thinking to use
   expect(await new Response(result.stream).text()).toBe('reply');
   expect(JSON.parse(String(http.mock.calls[0][1]?.body)).chat_template_kwargs.enable_thinking).toBe(true);
 });
+
+describe('provider completion evidence', () => {
+  test.each([
+    ['missing_stop', '{"choices":[{"delta":{}}]}'],
+    ['token_limit', '{"choices":[{"delta":{},"finish_reason":"length"}]}'],
+    ['invalid_frame', '{bad'],
+    ['unexpected_finish', '{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}'],
+  ])('a partial answer with %s stays visible, flagged and never replayed', async (reason, tail) => {
+    const body = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\ndata: ' + tail + '\n\ndata: [DONE]\n\n';
+    const http = jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(body));
+    const result = await executeWithFallback({ primary: primary(NIM_MODEL_LIGHTNING), messages });
+    const answer = await new Response(result.stream).text();
+    expect(answer).toContain('partial__PROVIDER_ERROR_EVENT__:');
+    expect(answer).toContain('"reason":"' + reason + '"');
+    expect(result.completion?.status).toBe('interrupted');
+    expect(http).toHaveBeenCalledTimes(1);
+  });
+
+  test('private-only output is a miss even with a stop, and falls back before display', async () => {
+    const body = 'data: {"choices":[{"delta":{"reasoning_content":"secret","content":"  "},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(body)).mockResolvedValueOnce(upstream('answer'));
+    const result = await executeWithFallback({ primary: primary(NIM_MODEL_LIGHTNING), messages });
+    const answer = await new Response(result.stream).text();
+    expect(answer).not.toContain('secret');
+    expect(answer).toContain('answer');
+    expect(result.actualModelId).toBe(NIM_MODEL_NEMOTRON_ULTRA);
+    expect(result.completion?.status).toBe('completed');
+  });
+
+  test.each([
+    ['STOP', true, 'empty_output'], ['MAX_TOKENS', false, 'token_limit'], [undefined, false, 'missing_stop'],
+  ] as const)('Gemini finish %s, hidden %s, yields %s', async (finishReason, thought, outcome) => {
+    const { logger } = await import('@/lib/logger');
+    mockSend.mockResolvedValueOnce({ stream: [{ candidates: [{ finishReason,
+      content: { parts: [{ text: 'private fixture', thought }] } }] }] });
+    const response = await new GeminiProvider('fixture').generateStream(messages);
+    const body = await new Response(response.stream).text();
+    if (thought) expect(body).toBe('');
+    else expect(body).toContain('__PROVIDER_ERROR_EVENT__:');
+    expect(response.completion?.status).toBe('interrupted');
+    expect(logger.info).toHaveBeenCalledWith('[LLM] reply outcome', expect.objectContaining({
+      outcome, firstVisibleMs: thought ? null : expect.any(Number), elapsedMs: expect.any(Number),
+    }));
+    expect(JSON.stringify((logger.info as jest.Mock).mock.calls)).not.toContain('private fixture');
+  });
+});

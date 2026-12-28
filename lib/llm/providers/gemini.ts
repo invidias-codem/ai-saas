@@ -2,12 +2,12 @@ import { addAbortSignal } from "node:stream";
 import { GEMINI_FALLBACK } from '../weaverModels';
 import { verifyGeminiAccess } from './geminiAccess';
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import { ChatMessage, CompletionOptions, LLMProvider, StreamResult, StreamCompletionState } from "../types";
+import { ChatMessage, CompletionOptions, LLMProvider, StreamResult } from "../types";
 import { sanitizeHistory } from "@/lib/gemini";
 import { logger } from "@/lib/logger";
 import { getStorageClient, getStorageProjectId } from '@/lib/gcp/storage';
 import { MAX_CHAT_IMAGE_BYTES } from '@/lib/types/attachments';
-import { encodeProviderErrorEvent } from '@/lib/media/envelope';
+import { replyProtocol } from './replyProtocol';
 
 // Lazy initialisation — validate at first use, not at module load.
 // Module-level throws break integration tests that import routes without setting env vars.
@@ -40,6 +40,7 @@ export class GeminiProvider implements LLMProvider {
         systemInstruction?: string,
         options: CompletionOptions = {}
     ): Promise<StreamResult> {
+        const started = Date.now();
         const modelId = options.model || DEFAULT_MODEL;
 
         logger.debug(`[Gemini] Generating with model: ${modelId}, messages: ${messages.length}`);
@@ -196,55 +197,38 @@ export class GeminiProvider implements LLMProvider {
         const result = await chat.sendMessageStream(lastMessage.parts, { signal: options.signal });
         // The SDK also aggregates an independent promise which rejects on malformed SSE.
         void result.response?.catch(() => {});
-        const textEncoder = new TextEncoder();
-        const providerId = this.id; // captured: `this` doesn't bind inside start()
-
+        const reply = replyProtocol(this.id, modelId, started, options.maxTokens);
+        const { completion } = reply;
         let capturedSignature: string | null = null;
         let resolveSignature!: (v: string | null) => void;
         const thoughtSignaturePromise = new Promise<string | null>(r => { resolveSignature = r; });
 
-        const completion: StreamCompletionState = { status: 'pending' };
-        const stream = new ReadableStream({
+        const stream = new ReadableStream<Uint8Array>({
             async start(controller) {
                 try {
-                    let stopped = false;
                     for await (const chunk of result.stream) {
-                        const reason = chunk.candidates?.[0]?.finishReason;
-                        if (reason === 'STOP') stopped = true;
-                        else if (reason) completion.status = 'interrupted';
-                        if (chunk.candidates && chunk.candidates[0]?.content?.parts) {
-                            for (const part of chunk.candidates[0].content.parts) {
-                                if ((part as any).thoughtSignature) {
-                                    // Capture silently — do not enqueue to the text stream
-                                    capturedSignature = (part as any).thoughtSignature;
-                                }
-                                if (!(part as any).thought && part.text) {
-                                    controller.enqueue(textEncoder.encode(part.text));
-                                }
+                        const candidate = chunk.candidates?.[0];
+                        const parts = candidate?.content?.parts;
+                        if (parts) {
+                            for (const part of parts) {
+                                if ((part as any).thoughtSignature) capturedSignature = (part as any).thoughtSignature;
+                                if (!(part as any).thought) reply.text(part.text, controller);
                             }
-                        } else {
-                            const chunkText = chunk.text();
-                            if (chunkText) {
-                                controller.enqueue(textEncoder.encode(chunkText));
-                            }
+                        } else if (typeof chunk.text === 'function') {
+                            reply.text(chunk.text(), controller);
                         }
+                        reply.stop(candidate?.finishReason, 'STOP');
                     }
-                    if (completion.status === 'pending') completion.status = stopped ? 'completed' : 'interrupted';
-                    controller.close();
-                } catch (err: any) {
-                    completion.status = 'interrupted';
-                    // Mid-stream death: marker + clean close, never error() —
-                    // that faults the client HTTP response (Vercel 500s).
-                    logger.error('[GeminiProvider] stream ended early');
-                    try {
-                        controller.enqueue(textEncoder.encode(encodeProviderErrorEvent({ provider: providerId, model: modelId, reason: 'stream_interrupted' })));
-                    } catch { /* client gone */ }
-                    try { controller.close(); } catch { /* already closed */ }
+                    reply.end(controller);
+                } catch {
+                    reply.end(controller, 'stream_interrupted');
+                } finally {
+                    resolveSignature(completion.status === 'completed' ? capturedSignature : null);
                 }
-                resolveSignature(capturedSignature); // Resolve only after stream fully drains
             },
             cancel() {
-                completion.status = 'interrupted';
+                reply.end(undefined, 'cancelled');
+                resolveSignature(null);
             },
         });
 

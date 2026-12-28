@@ -159,7 +159,7 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
         }), signal);
         if (scope && resolved.error) return NextResponse.json({ error: 'Context unavailable' }, { status: resolved.error.status });
         const weaverRoute = scope ? routeWeaverTurn({
-            prompt, authorizedMode: resolved.mode, profile: resolved.profile,
+            prompt, authorizedMode: resolved.mode, profile: resolved.profile, history: messages,
             files: (fileData ? 1 : 0) + (documentIds?.length ?? 0),
         }) : undefined;
         let effectiveMode = weaverRoute?.mode ?? resolved.mode;

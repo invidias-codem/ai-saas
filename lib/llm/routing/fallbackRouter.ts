@@ -1,6 +1,7 @@
 // Commit a provider only after its first visible output. Never replay a partial answer.
 import { googleInferenceKey } from '@/lib/env';
-import { alternateNemotron, GEMINI_FALLBACK } from '../weaverModels';
+import type { WeaverEffort } from '@/lib/ucol/routing/weaverEffort';
+import { alternateNemotron, GEMINI_FALLBACK, NIM_MODEL_LIGHTNING } from '../weaverModels';
 import type { ChatMessage, LLMProvider, StreamResult } from '@/lib/llm/types';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
 import { encodeModelSwitchEvent, encodeProviderErrorEvent, PROVIDER_ERROR_EVENT_PREFIX } from '@/lib/media/envelope';
@@ -175,7 +176,7 @@ export function gateStreamOnFirstChunk(stream: ReadableStream<Uint8Array>): {
           if (cancelled) return;
           if (done) {
             pending += decoder.decode();
-            if (pending && !pending.includes(PROVIDER_ERROR_EVENT_PREFIX)) {
+            if (pending.trim() && !pending.includes(PROVIDER_ERROR_EVENT_PREFIX)) {
               // Flush genuine output if EOF arrives during prefix detection.
               settleResolve();
               for (const chunk of pendingChunks) controller.enqueue(chunk);
@@ -192,7 +193,7 @@ export function gateStreamOnFirstChunk(stream: ReadableStream<Uint8Array>): {
             pendingChunks.push(value);
             pending += decoder.decode(value, { stream: true });
             if (pending.includes(PROVIDER_ERROR_EVENT_PREFIX)) {
-              settleReject(new Error(`provider failed before first token${pending.slice(0, 200)}`));
+              settleReject(new Error('provider failed before first token'));
               // Do NOT forward the marker — the router will try the next
               // hop; the client must not see a failure notice for a hop it
               // is being transparently retried past.
@@ -248,6 +249,7 @@ export interface FallbackParams {
   requestId?: string;
   /** Includes connection and first model output, across metadata-only frames. */
   firstTokenTimeoutMs?: number;
+  weaverEffort?: WeaverEffort;
   /** Shared across every hop and response-body consumption. */
   totalTimeoutMs?: number;
   /** Explicit local POSIX opt-in only. Hosted chat must never require a local checkpoint. */
@@ -280,6 +282,7 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
   const { primary, messages, systemInstruction, options, signal } = params;
   const chain = buildFallbackChain(primary, { googleKey: params.googleKey });
 
+  const routingStarted = Date.now();
   const perHopErrors: string[] = [];
   let previousModelId: string | undefined;
   let switched = false;
@@ -298,7 +301,11 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
       continue;
     }
 
-    const attempt = createDeadline(params.firstTokenTimeoutMs ?? 45_000, signal, 'first_token_timeout');
+    // Shorten only the first wait for ordinary text. A responding model is
+    // never raced or restarted. Vision, analysis and recovery keep their budget.
+    const quickPrimary = i === 0 && params.weaverEffort === 'quick' && hop.modelId === NIM_MODEL_LIGHTNING;
+    const waitForTextMs = params.firstTokenTimeoutMs ?? (quickPrimary ? 12_000 : 45_000);
+    const attempt = createDeadline(waitForTextMs, signal, 'first_token_timeout');
     let candidate: ReadableStream<Uint8Array> | undefined;
     let providerStarted = false;
     logger.info('[FallbackRouter] hop started', { requestId: params.requestId, provider: hop.providerId, model: hop.modelId, hop: i });
@@ -350,7 +357,11 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
       try {
         await withAbort(firstChunk, attempt.signal);
         attempt.clearTimer();
-        logger.info('[FallbackRouter] first token accepted', { requestId: params.requestId, provider: hop.providerId, model: hop.modelId, hop: i });
+        logger.info('[FallbackRouter] first token accepted', {
+          requestId: params.requestId, provider: hop.providerId, model: hop.modelId, hop: i,
+          requestedModel: primary.modelId, effort: params.weaverEffort, waitForTextMs,
+          routingToVisibleMs: Date.now() - routingStarted,
+        });
       } catch (gateErr: any) {
         attempt.abort(gateErr);
         attempt.dispose();

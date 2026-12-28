@@ -6,6 +6,7 @@ jest.mock('@/lib/context/handoff/lifecycle', () => ({
   onProviderFailure: jest.fn().mockResolvedValue({ handoff: { estimatedTokens: 1 }, resumePrompt: 'test resume', providerResumePrompt: 'test resume' }),
 }));
 jest.mock('@/lib/env', () => ({ googleInferenceKey: () => process.env.GOOGLE_API_KEY, nvidiaNimConfig: () => ({ apiKey: 'test', baseUrl: 'https://nim.test/v1' }) }));
+import { NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA } from '../weaverModels';
 import { executeWithFallback } from './fallbackRouter';
 import { recordCircuitFailure, recordCircuitSuccess } from './circuitBreaker';
 import type { LLMProvider, StreamResult } from '@/lib/llm/types';
@@ -137,7 +138,7 @@ describe('NIM parser and fallback integration', () => {
       const chunks = [
         'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n',
         'data: {"choices":[{"delta":',
-        '{"content":"answer"}}]}\n\n',
+        '{"content":"answer"},"finish_reason":"stop"}]}\n\n',
         'data: [DONE]\n\n',
       ];
       global.fetch = jest.fn().mockResolvedValue(new Response(new ReadableStream({
@@ -150,5 +151,31 @@ describe('NIM parser and fallback integration', () => {
       expect(await new Response(result.stream).text()).toBe('answer');
       expect(result.switched).toBe(false);
     } finally { global.fetch = originalFetch; }
+  });
+});
+
+describe('time to first visible answer by workload', () => {
+  beforeEach(() => { jest.clearAllMocks(); jest.useFakeTimers(); });
+  afterEach(() => jest.useRealTimers());
+
+  test.each(['quick', 'complex'] as const)('%s waits for text, then cancels a silent primary before fallback', async effort => {
+    const cancel = jest.fn();
+    const generateStream = jest.fn()
+      .mockResolvedValueOnce({ stream: new ReadableStream({ cancel }) })
+      .mockResolvedValueOnce({ stream: new Response('recovered').body });
+    const modelId = effort === 'quick' ? NIM_MODEL_LIGHTNING : NIM_MODEL_NEMOTRON_ULTRA;
+    const result = executeWithFallback({
+      primary: { providerId: 'nvidia-nim', modelId, provider: { generateStream } as unknown as LLMProvider },
+      messages: [], weaverEffort: effort,
+    });
+    await jest.advanceTimersByTimeAsync(effort === 'quick' ? 11999 : 44999);
+    expect(generateStream).toHaveBeenCalledTimes(1);
+    expect(cancel).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(2);
+    const recovered = await result;
+    expect(await new Response(recovered.stream).text()).toContain('recovered');
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(generateStream).toHaveBeenCalledTimes(2);
+    expect(recovered.actualModelId).not.toBe(modelId);
   });
 });

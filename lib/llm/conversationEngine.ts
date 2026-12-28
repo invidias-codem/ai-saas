@@ -937,6 +937,7 @@ export async function generateConversationReply(
       },
       messages: history,
       systemInstruction: enhancedSystemInstruction,
+      weaverEffort: options.weaverEffort,
       options: {
         temperature: 0.9,
         maxTokens: options.weaverEffort === 'extended' ? 12288 : options.weaverEffort === 'complex' ? 6144 : 2048,

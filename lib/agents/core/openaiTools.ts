@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import type { Tool } from "./types";
 import type { NimToolSpec, NimToolChoice } from "@/lib/llm/toolCallTypes";
@@ -15,28 +14,19 @@ import type { NimToolSpec, NimToolChoice } from "@/lib/llm/toolCallTypes";
 
 /** Convert one Tool into an OpenAI `tools[]` entry. */
 export function zodToOpenAIToolSpec(tool: Tool): NimToolSpec {
-  // zodToJsonSchema emits an object with $ref/$schema wrappers in some modes;
-  // force a clean, self-contained JSON Schema with no external refs.
+  // A named conversion emits a root $ref plus definitions. Removing those
+  // would erase all parameters. Emit the schema inline, including nested rules.
   const parameters = zodToJsonSchema(tool.schema, {
     target: "openApi3",
     $refStrategy: "none",
-    name: tool.name,
   }) as Record<string, unknown>;
-
-  // Strip top-level `$schema` / `title` noise some vLLM builds reject; keep a
-  // deterministic `type: object` shape.
-  const clean: Record<string, unknown> = {};
-  if (parameters.type) clean.type = parameters.type;
-  if (parameters.properties) clean.properties = parameters.properties;
-  if (Array.isArray(parameters.required)) clean.required = parameters.required;
-  if (parameters.additionalProperties !== undefined) clean.additionalProperties = parameters.additionalProperties;
 
   return {
     type: "function",
     function: {
       name: tool.name,
       description: tool.description,
-      parameters: clean,
+      parameters,
     },
   };
 }

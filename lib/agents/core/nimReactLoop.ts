@@ -24,25 +24,25 @@ export interface ReActResult {
 }
 
 function stripThinkingBlocks(text: string): string {
-  return text.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '').trim();
+  return text.replace(/<(think|thinking)>[\s\S]*?(?:<\/\1>|$)/gi, '').trim();
 }
 
-/** Parse (leniently) a tool-call arguments JSON string into an object. */
-function parseToolArgs(args: string): any {
-  const trimmed = (args || '').trim();
-  if (!trimmed) return {};
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    // Lenient repair: strip trailing commas, then retry.
-    const repaired = trimmed.replace(/,\s*([}\]])/g, '$1');
-    try {
-      return JSON.parse(repaired);
-    } catch {
-      logger.warn('[NimReActLoop] tool argument JSON unparseable, treating as {}');
-      return {};
+// Screen the whole proposed turn before the first sibling can run. This is
+// structural validation only. The registry still authorizes every invocation.
+function validateCalls(calls: NimToolCall[], registry: ToolRegistry, specs: NimToolSpec[], seen: Set<string>) {
+  return calls.map(call => {
+    const name = call.function.name;
+    const tool = registry.getTool(name);
+    if (!tool || !specs.some(spec => spec.function.name === name) || seen.has(call.id)) {
+      throw new Error('Invalid tool proposal');
     }
-  }
+    const args: unknown = JSON.parse(call.function.arguments);
+    if (!args || typeof args !== 'object' || Array.isArray(args) || !tool.schema.safeParse(args).success) {
+      throw new Error('Invalid tool input');
+    }
+    seen.add(call.id);
+    return { call, args };
+  });
 }
 
 /**
@@ -68,6 +68,7 @@ export async function runNimReactLoop(
   const toolSpecs: NimToolSpec[] = registry.getToolsForOpenAI();
 
   const trajectory: TrajectoryStep[] = [];
+  const seen = new Set<string>();
   let loopCount = 0;
   let consecutiveFailures = 0;
 
@@ -97,6 +98,7 @@ export async function runNimReactLoop(
 
     let content: string;
     let toolCalls: NimToolCall[];
+    let proposals: ReturnType<typeof validateCalls>;
 
     try {
       const res = await provider.chatWithTools(
@@ -109,15 +111,18 @@ export async function runNimReactLoop(
           maxTokens: 4096,
         },
       );
-      content = res.content;
+      content = stripThinkingBlocks(res.content);
       toolCalls = res.toolCalls;
-    } catch (err: any) {
-      logger.error('[NimReActLoop] Implementation error:', err);
+      if (!toolCalls.length && !content) throw new Error('No visible answer');
+      proposals = validateCalls(toolCalls, registry, toolSpecs, seen);
+    } catch {
+      // A JSON parser exception may contain sensitive argument values.
+      logger.error('[NimReActLoop] Agent response failed or did not pass validation');
       return { answer: 'An internal error occurred during the agent loop.', trajectory, status: 'error' };
     }
 
     const hasToolCalls = toolCalls.length > 0;
-    const thought = stripThinkingBlocks(content) || (hasToolCalls ? 'Calling tools…' : 'Processing…');
+    const thought = content || 'Calling tools…';
 
     trajectory.push({
       stepNumber: loopCount,
@@ -130,7 +135,7 @@ export async function runNimReactLoop(
 
     // No tool calls → final answer reached.
     if (!hasToolCalls) {
-      return { answer: stripThinkingBlocks(content), trajectory, status: 'success' };
+      return { answer: content, trajectory, status: 'success' };
     }
 
     // Append the assistant's tool_calls to history so the API round-trips correctly.
@@ -146,9 +151,8 @@ export async function runNimReactLoop(
 
     // Execute each tool call, appending a `role:"tool"` result per call.
     let anyApproval = false;
-    for (const tc of toolCalls) {
+    for (const { call: tc, args: toolArgs } of proposals) {
       const toolName = tc.function.name;
-      const toolArgs = parseToolArgs(tc.function.arguments);
 
       let childSpan = context.rootSpan ? context.rootSpan.startChild({ name: `tool:${toolName}` }) : undefined;
       const toolStart = Date.now();

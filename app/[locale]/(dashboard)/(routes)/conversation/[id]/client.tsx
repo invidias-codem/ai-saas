@@ -835,7 +835,9 @@ function ConversationPage({
                         >
                           <span className="font-medium">Response interrupted</span>
                           <span className="text-warning">
-                            The provider stopped mid-answer ({msg.providerError.reason}). Partial output shown — try sending again.
+                            {msg.providerError.reason === 'token_limit'
+                              ? 'Weaver reached the reply length limit. Ask it to continue from the last sentence.'
+                              : 'Weaver couldn’t finish this reply. You can keep the partial answer and try again.'}
                           </span>
                         </div>
                       )}

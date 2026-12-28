@@ -56,3 +56,33 @@ test('numbered tasks stay distinct across blank lines and indentation', () => {
   expect(assessWeaverEffort('Hi\n  1. Read\n\t2) Respond')).toBe('complex');
   expect(assessWeaverEffort('Hi\n  1. Read\n\t2) Analyze')).toBe('extended');
 });
+
+describe('paired continuation controls', () => {
+  const pair = (text: string) => [{ role: 'user', text }, { role: 'bot', text: 'Reviewed.' }];
+  const trip = pair('Plan a 10-day trip to Japan for $3500');
+  const ask = (prompt: string, history: typeof trip) =>
+    routeWeaverTurn({ prompt, history, authorizedMode: 'agentic' });
+
+  test.each(['What if we bring two children?', 'Make it cheaper', 'And do the same for Seoul', 'E se formos em julho?'])(
+    'the same follow-up depends on the last task, %s', prompt => {
+      expect(ask(prompt, trip)).toEqual({ effort: 'complex', mode: 'quality' });
+      expect(ask(prompt, pair('Suggest a snack'))).toEqual({ effort: 'quick', mode: 'fast' });
+    });
+  test('continuation preserves reasoning without replaying tools or the report queue', () => {
+    expect(ask('Continue', [...pair('Search for a comprehensive report'), ...pair('Keep going')]))
+      .toEqual({ effort: 'complex', mode: 'quality' });
+    expect(ask('Continue', [...trip, ...pair('Tell me a joke')]).mode).toBe('fast');
+    expect(ask('Continue', trip.slice(0, 1)).mode).toBe('fast');
+    expect(ask('Continue', [{ role: 'user', text: 'Hi' }, { role: 'bot', text: 'Search for a comprehensive report' }]).mode).toBe('fast');
+    expect(ask('Thanks!', trip).mode).toBe('fast');
+  });
+  test.each(['Call me JJ', 'Book recommendations for school', 'Search algorithms explained'])(
+    'a discussion is not a tool request, %s', prompt => {
+      expect(ask(prompt, trip)).toEqual({ effort: 'quick', mode: 'fast' });
+    });
+  test.each(['Book a room', 'Search for flight estimates', 'Call the insurance company'])(
+    'a new explicit command still needs a scoped agent, %s', prompt => {
+      expect(ask(prompt, trip).worker).toBe('agent-loop');
+      expect(routeWeaverTurn({ prompt, history: trip, authorizedMode: 'fast' }).worker).toBeUndefined();
+    });
+});

@@ -1,9 +1,9 @@
-import { ChatMessage, CompletionOptions, LLMProvider, StreamResult, StreamCompletionState } from "../types";
+import { ChatMessage, CompletionOptions, LLMProvider, StreamResult } from "../types";
 import { foldToolCallDeltas, type NimToolCall } from "../toolCallTypes";
 import { logger } from "@/lib/logger";
 import { nvidiaNimConfig } from "@/lib/env";
 import { withAbort } from "@/lib/runtime/abort";
-import { encodeProviderErrorEvent } from "@/lib/media/envelope";
+import { replyProtocol } from './replyProtocol';
 
 import { NIM_MODEL_CODE, NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_SUPER_VL, NIM_MODEL_OMNI, supportsNimImage } from '../weaverModels';
 export { NIM_MODEL_CODE, NIM_MODEL_NEMOTRON_ULTRA } from '../weaverModels';
@@ -123,18 +123,16 @@ export class NvidiaNimProvider implements LLMProvider {
     })();
     const message = json?.choices?.[0]?.message ?? {};
     const content: string = message.content ?? '';
-    const toolCalls: NimToolCall[] = Array.isArray(message.tool_calls)
-      ? message.tool_calls.map((tc: any) => ({
-          id: tc.id ?? '',
-          type: 'function',
-          function: { name: tc.function?.name ?? '', arguments: tc.function?.arguments ?? '{}' },
-        }))
-      : [];
-
+    const toolCalls: NimToolCall[] = message.tool_calls ?? [];
     const reason = json?.choices?.[0]?.finish_reason;
-    if (toolCalls.length
-      ? reason !== 'tool_calls' || toolCalls.some(call => !call.id || !call.function.name)
-      : reason !== 'stop' || typeof content !== 'string' || !content.trim()) {
+    // Never synthesize missing arguments or coerce a malformed call to a
+    // function. The loop validates the entire batch against the registry.
+    if (typeof content !== 'string' || !Array.isArray(toolCalls) ||
+        (toolCalls.length ? reason !== 'tool_calls' || toolCalls.some(call =>
+          call?.type !== 'function' || typeof call.id !== 'string' || !call.id.trim() ||
+          typeof call.function?.name !== 'string' || !call.function.name.trim() ||
+          typeof call.function.arguments !== 'string' || !call.function.arguments.trim())
+        : reason !== 'stop' || !content.trim())) {
       throw new Error('NVIDIA NIM returned an incomplete agent response');
     }
     return { content, toolCalls, model: modelId };
@@ -261,29 +259,18 @@ export class NvidiaNimProvider implements LLMProvider {
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    const encoder = new TextEncoder();
     let buffer = '';
-    let firstChunk = true;
     let terminal = false;
-    const completion: StreamCompletionState = { status: 'pending' };
-    let doneReceived = false;
+    const reply = replyProtocol(this.id, modelId, started, options.maxTokens ?? 4096);
+    const { completion } = reply;
     const toolCalls: NimToolCall[] = [];
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     const clearIdle = () => clearTimeout(idleTimer);
     const finish = (reason?: unknown) => {
       if (terminal) return;
       terminal = true;
-      if (completion.status === 'pending') {
-        // Only [DONE] with actual output produced establishes verified completion.
-        // An empty stream ending with [DONE] is interrupted — no billable output.
-        completion.status = doneReceived && reason === undefined && !firstChunk ? 'completed' : 'interrupted';
-      }
       clearIdle();
       clearTimeout(budgetTimer);
-      logger.info('[NvidiaNimProvider] stream finished', {
-        model: modelId, elapsedMs: Date.now() - started, producedOutput: !firstChunk,
-        reason: reason instanceof Error ? reason.message : reason === undefined ? 'complete' : String(reason),
-      });
       budgetController.abort(reason ?? new Error('stream_complete'));
       // Never await cancellation: a broken upstream must not block fallback.
       void reader.cancel(reason).catch(() => {}).finally(() => reader.releaseLock());
@@ -293,39 +280,27 @@ export class NvidiaNimProvider implements LLMProvider {
       if (!line.startsWith('data:')) return 0;
       const payload = line.slice(5).trim();
       if (payload === '[DONE]') {
-        doneReceived = true;
         finish();
-        controller.close();
+        reply.end(controller);
         return 0;
       }
-      let json;
-      try { json = JSON.parse(payload); } catch { completion.status = 'interrupted'; return 0; }
+      const json = JSON.parse(payload);
       if (json.error) throw new Error('NIM stream error');
-      const delta = json.choices?.[0]?.delta ?? {};
-      // NVIDIA places finish_reason at the choice level alongside delta,
-      // not inside delta. Token-limit truncation is interrupted, never
-      // verified completion — even if [DONE] follows.
-      const reason = json.choices?.[0]?.finish_reason;
-      if (reason != null && reason !== 'stop') {
-        completion.status = 'interrupted';
+      const choice = json.choices?.[0];
+      if (!choice && json.usage) return 0;
+      if (!choice || (choice.index != null && choice.index !== 0)) {
+        reply.reject('invalid_frame');
+        return 0;
       }
-      if (firstChunk && typeof delta.content === 'string' && delta.content.trim()) {
-        firstChunk = false;
-        logger.info(`[NvidiaNimProvider] TTFT ${Date.now() - started}ms`, {
-          model: modelId, ttft: Date.now() - started, upstreamLatencyMs,
-        });
-      }
-      let emitted = 0;
-      // Private reasoning and empty deltas cannot commit a fallback hop.
-      if (typeof delta.content === 'string' && delta.content && !firstChunk) {
-        controller.enqueue(encoder.encode(delta.content));
-        emitted++;
-      }
+      const delta = choice.delta ?? {};
+      // Reasoning and usage frames are not visible answer bytes.
+      const emitted = reply.text(delta.content, controller);
+      reply.stop(choice.finish_reason, 'stop');
       if (delta.tool_calls) {
         const folded = foldToolCallDeltas(toolCalls, delta.tool_calls);
         toolCalls.splice(0, toolCalls.length, ...folded);
       }
-      return emitted;
+      return emitted ? 1 : 0;
     };
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
@@ -347,19 +322,16 @@ export class NvidiaNimProvider implements LLMProvider {
             }
             if (done && !terminal) {
               if (buffer.trim()) parseLine(buffer, controller);
-              if (!terminal) { finish(); controller.close(); }
+              if (!terminal) { finish(); reply.end(controller, 'missing_done'); }
             }
           }
         } catch (err: unknown) {
           if (terminal) return;
           finish(err);
-          const reason = streamSignal.aborted ? 'stream_aborted' : 'stream_interrupted';
-          logger.error(`[NvidiaNimProvider] stream ended early: ${reason}`);
-          controller.enqueue(encoder.encode(encodeProviderErrorEvent({ provider: 'nvidia-nim', model: modelId, reason })));
-          controller.close();
+          reply.end(controller, err instanceof SyntaxError ? 'invalid_frame' : 'stream_interrupted');
         }
       },
-      cancel(reason) { completion.status = 'interrupted'; finish(reason); },
+      cancel(reason) { finish(reason); reply.end(undefined, 'cancelled'); },
     });
 
     return {

@@ -3,7 +3,7 @@
 import { resolveStyle, type Style } from "@/lib/ucol/routing/weaverStyle";
 import { awaitWeaverResult, conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
 import { assessWeaverEffort } from '@/lib/ucol/routing/weaverEffort';
-import { answerOffline, type OfflineTurn } from '@/lib/native/offlineWeaver';
+import { answerOffline, offlineHistoryFor, type OfflineTurn } from '@/lib/native/offlineWeaver';
 import { useEffect, useRef, useState } from "react";
 import { Source } from "@/components/chat/SourceDisplay";
 import type { SelectedFile, FilePayload } from "./useFileUpload";
@@ -116,7 +116,9 @@ export function useChatStream({
 
   // Local turns stay outside messages, including cloud history, session sync,
   // generation context, reactions, rendering of links and approval envelopes.
-  const [offlineTurns, setOfflineTurns] = useState<OfflineTurn[]>([]);
+  const [localTranscript, setOfflineTurns] = useState<OfflineTurn[]>([]);
+  const offlineScope = { userId, workspaceId: workspaceId ?? "", conversationId };
+  const offlineTurns = offlineHistoryFor(offlineScope, localTranscript);
   const active = useRef<AbortController | null>(null);
   const submission = useRef<{ key: string; id: string } | null>(null);
   useEffect(() => () => active.current?.abort(), [conversationId, userId, workspaceId]);
@@ -141,10 +143,9 @@ export function useChatStream({
       setLoading(true);
       setError(null);
       try {
-        const turn = await answerOffline({ userId, workspaceId: workspaceId ?? "", conversationId },
-          trimmedInput, offlineTurns, local.signal);
+        const turn = await answerOffline(offlineScope, trimmedInput, offlineTurns, local.signal);
         if (local.signal.aborted) return;
-        setOfflineTurns(previous => [...previous, turn]);
+        setOfflineTurns(previous => [...offlineHistoryFor(offlineScope, previous), turn]);
         setUserInput(previous => previous === userInput ? "" : previous);
         setShowGreeting(false);
       } catch (error) {
@@ -187,7 +188,7 @@ export function useChatStream({
     // This local estimate is only for feedback during the initial request.
     // The server independently resolves permissions, route and credit cost.
     const effort = weaver ? assessWeaverEffort(trimmedInput, selectedFiles.length + uploadedDocs.length,
-      selectedFiles.reduce((sum, entry) => sum + entry.file.size, 0)) : 'quick';
+      selectedFiles.reduce((sum, entry) => sum + entry.file.size, 0), messages) : 'quick';
     setProgressNote(effort === 'quick' ? "" : "This takes a few steps. I’ll need a little longer than usual.");
     const delay = weaver && effort === 'quick' ? setTimeout(() => {
       setProgressNote("This is taking a little longer than usual. I’m still working on it.");

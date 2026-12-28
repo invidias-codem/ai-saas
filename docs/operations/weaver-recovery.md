@@ -12,11 +12,24 @@ The client estimates complexity for an immediate progress notice. It displays a 
 
 For staging, compare time to first visible text and total duration for greetings, constraint-heavy comparisons, research reports and visual questions. Track p50 and p95 separately by actual provider, plus 429s, fallbacks, incomplete streams and credit receipts. Do not collect the prompts for this measurement.
 
+## Qualifying routing and completion
+
+The validation approach follows Matt Suiche’s *Model Internals* (December 25, 2026), chapters 20, 26–28, 31 and 35, and appendix C. The checks here apply to observable API behavior. The hosted service does not expose the checkpoint, recurrent state or internal expert dispatch.
+
+- Compare the same short continuation after a constrained trip plan and after an ordinary request. The former preserves reasoning effort. Only a new, authorized command can start a tool run. The client and server use at most three recent turn pairs to estimate effort. History never grants authority.
+- For the first quick Lightning attempt, the initial staging limit is 12 seconds to visible text. Recovery, visual and complex attempts retain the 45-second default. Both fit inside the existing shared deadline. No retry follows visible output. Calibrate these limits against real staging latency before production.
+- Compare the values of `routingToVisibleMs` across matched requests. The router includes time spent on earlier attempts. Each provider stream separately records `firstVisibleMs`, `elapsedMs`, its model, token budget and terminal outcome. A missing first-visible time counts as a miss. These timings exclude application work before the router and do not measure client rendering.
+- Require visible output and an explicit stop. NVIDIA also needs the final transport marker. A token cap, malformed frame, missing stop or missing marker keeps partial text unbillable. Reasoning-only output cannot establish a completed answer. Check the answer against the task separately.
+- With synthetic tools, inspect the outgoing parameter schema, submit a malformed second proposal and verify zero executions. Then test approval, a valid read followed by a visible answer and an interrupted final turn. A valid call alone proves neither authorization nor task completion.
+- For offline testing, switch account, workspace, thread and runtime installation one at a time. Only turns produced by the same installation in the same scope can enter a local prompt. Replacing the runtime invalidates outstanding results even when the revision string is unchanged.
+
+For staging comparisons use the same synthetic cases, history, modalities, style and generation settings. Keep a record for every scheduled attempt, including failures. Compare completion rate and task correctness alongside latency before promoting a change. Never export private prompts or hidden reasoning for this test.
+
 ## Request paths
 
 | User action | Execution | What counts as success |
 | --- | --- | --- |
-| Fast conversation | Nemotron 3.5 Lightning, then 3 Ultra | Visible content and a terminal stream marker without a truncation or error |
+| Fast conversation | Nemotron 3.5 Lightning, then 3 Ultra | Visible content, explicit stop and a terminal stream marker without a truncation or error |
 | Quality and reasoning | Nemotron 3 Ultra, then 3.5 Lightning | Same stream check |
 | JPEG, PNG or WebP | Nemotron 3.5 Super VL, then 3 Nano Omni | Same ordered images delivered to a visual model |
 | Gemini fallback | Gemini 3.8 Flash after a metadata access check with the selected key | Nonempty visible text with STOP. No failover after visible output |
