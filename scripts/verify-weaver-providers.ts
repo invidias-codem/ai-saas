@@ -2,6 +2,7 @@
 // Read-only checks. Do not log keys, headers, API responses, account IDs or errors.
 // Never create predictions, run a task, send prompts or download user records.
 import { z } from 'zod';
+import { compatiblePlans, mediaPlans } from './replicateContract';
 import { models } from '../lib/ucol/routing/adaptiveGeneration';
 import { GEMINI_FALLBACK, GEMINI_FAST, type GeminiFallback, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA,
   NIM_MODEL_SUPER_VL, NIM_MODEL_OMNI } from '../lib/llm/weaverModels';
@@ -9,7 +10,6 @@ import { verifyGeminiAccess } from '../lib/llm/providers/geminiAccess';
 
 const key = z.string().trim().transform(value => value || undefined).optional();
 const settings = z.object({
-  VERCEL_ENV: key,
   NVIDIA_API_KEY: key, GOOGLE_API_KEY: key, REPLICATE_API_TOKEN: key,
   REPLICATE_API_TOKEN_MUSIC: key, REPLICATE_API_TOKEN_VIDEO: key,
   TRIGGER_SECRET_KEY: key, UPSTASH_REDIS_REST_URL: key, UPSTASH_REDIS_REST_TOKEN: key,
@@ -45,20 +45,16 @@ async function checkGoogle(model: GeminiFallback) {
     return 'UNVERIFIED';
   }
 }
-async function checkGoogleModels(preview = false) {
+async function checkGoogleModels() {
   const modelsToCheck: GeminiFallback[] = [GEMINI_FAST, GEMINI_FALLBACK];
   await Promise.all(modelsToCheck.map(async model => {
     const outcome = await checkGoogle(model);
     console.log(model, 'model metadata', outcome);
-    if (!preview && outcome !== 'ACCESS_OK') process.exitCode = 1;
+    if (outcome !== 'ACCESS_OK') process.exitCode = 1;
   }));
 }
 async function verify() {
-  const preview = process.argv.includes('--preview');
-  if (preview && settings.VERCEL_ENV !== 'preview') return;
-  if (preview || process.argv.includes('--gemini-only')) {
-    return checkGoogleModels(preview);
-  }
+  if (process.argv.includes('--gemini-only')) return checkGoogleModels();
   const catalog = await metadata('https://integrate.api.nvidia.com/v1/models').catch(() => null);
   const ids = new Set(z.object({ data: z.array(z.object({ id: z.string() })) })
     .safeParse(catalog).data?.data.map(item => item.id));
@@ -74,13 +70,17 @@ async function verify() {
   if (!worker || settings.GOOGLE_API_KEY) {
     await checkGoogleModels();
   }
+  const plans = mediaPlans();
   for (const [route, { id }] of Object.entries(models)) {
     if (worker && route === 'music') continue;
     const override = route === 'music' ? settings.REPLICATE_API_TOKEN_MUSIC
       : route === 'reaction' || route === 'clip' ? settings.REPLICATE_API_TOKEN_VIDEO : undefined;
     const token = override ?? settings.REPLICATE_API_TOKEN;
     const result = token && await metadata('https://api.replicate.com/v1/models/' + id, token).catch(() => null);
-    check(id, !!result && result.owner + '/' + result.name === id && !!result.latest_version?.openapi_schema);
+    const cases = plans.filter(plan => plan.route === route && plan.model === id);
+    const schemas = result?.latest_version?.openapi_schema?.components?.schemas;
+    check(id, !!result && result.owner + '/' + result.name === id && compatiblePlans(schemas, cases),
+      cases.length + ' schema cases');
   }
 }
 verify().catch(() => { console.error('Provider preflight could not finish.'); process.exitCode = 1; });

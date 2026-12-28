@@ -32,7 +32,7 @@ For staging comparisons use the same synthetic cases, history, modalities, style
 | Fast conversation | Nemotron 3.5 Lightning, then 3 Ultra | Visible content, explicit stop and a terminal stream marker without a truncation or error |
 | Quality and reasoning | Nemotron 3 Ultra, then 3.5 Lightning | Same stream check |
 | JPEG, PNG or WebP | Nemotron 3.5 Super VL, then 3 Nano Omni | Same ordered images delivered to a visual model |
-| Gemini fallback | Gemini 3.8 Flash after a metadata access check with the selected key | Nonempty visible text with STOP. No failover after visible output |
+| Gemini fallback | Gemini 3.5 Flash-Lite for Lightning-first chat, 3.8 Flash for other routes. Verify access to the selected model before sending content | Nonempty visible text with STOP. No failover after visible output |
 | Text documents, Office, text PDFs | Extract bounded text before ordinary inference | Reject empty, oversized or unreadable files |
 | Scanned PDF, native HEIC/HEIF and supported audio or video | Checked Gemini path | No silent conversion to a text-only request |
 | Extended analysis | Trigger task `weaver-analysis` with Ultra and ordinary conversation fallback | Verified text persisted once, without agent tools |
@@ -66,18 +66,32 @@ For signed uploads, configure the GCS signer and reader on the web server, for e
 
 ## Verification and release
 
-1. Run `node --import tsx scripts/verify-weaver-providers.ts --catalog-only` for public NVIDIA model discovery. Omit the flag in a provisioned web environment, or use `--worker` in the worker environment. The checks use metadata only. NVIDIA, Trigger and Redis credentials are checked for presence only. No provider calls are made with user prompts.
+1. Run `node --import tsx scripts/verify-weaver-providers.ts --catalog-only` for public NVIDIA model discovery. Omit the flag in a provisioned web environment, or use `--worker` in the worker environment. The checks use metadata only. NVIDIA, Trigger and Redis credentials are checked for presence only. The script sends no prompts or prediction requests. Use `--gemini-only` for a separate check of both Google model IDs. An `ACCESS_OK` result means that Google returned the expected model and listed generation support. A separate completed reply is needed to verify inference. Run per environment without copying keys across environments. The Replicate check compares 109 local adapter examples against required inputs, scalar types, ranges, enumerations and URL output shapes. The worker skips the music example.
 2. Confirm the schema and permissions for messages, workspaces, conversations, workspace documents, credit RPCs, `code_builder_builds` with checkpoint columns, and `video_generation_jobs`. Check the actual worker version and deployment logs. Drain queued old agent payloads before switching to the strict schema.
 3. Use a test account with Premium access to send two synthetic turns, force a primary failure in a test double and verify one fallback. A revoked Gemini key must never receive a prompt. Disconnect mid-answer and verify that an incomplete stream does not debit.
 4. Test small text with an unfamiliar suffix, extensionless UTF-8, Office text, normal and scanned PDFs, multiple photos, a signed upload, a foreign object, a malformed archive and unsupported binary data. The picker accepts arbitrary extensions. One document up to 12 MiB or up to ten prepared images at 10 MiB each and 40 MiB combined are supported. The document text limit is 120,000 characters. Office XML is bounded to 4 MiB. The extractor reads text and cached values only. Encrypted archives, arbitrary binaries, macros, layouts and formula evaluation are outside its capabilities.
 5. With an approved staging budget, test one confirmed example per media route, an interrupted job, a repeat with the same request ID, a full build and an approval pause. Verify the output, owner isolation, persisted conversation, billing and refunds. A 202 response only confirms submission. A worker start, delivered answer and successful settlement are separate checks.
 6. Release only after review and live validation. Roll back both runtimes together, preserving the Redis bindings and worker version needed by active jobs. Review orphaned runs before resubmitting. A Redis claim lasts 24 hours and prevents duplicate entry during that window. It cannot atomically commit a provider call, database write and debit. Review `WEAVER_AGENT_SETTLEMENT_PENDING` and `WEAVER_REFUND_PENDING` against the ledger. The separate execution-kernel migrations are not a prerequisite for these routes.
 
+### Reading the conversation evaluation
+
+The workflow supplies a Google credential for the conversation evaluation. Without NVIDIA credentials the two local NVIDIA attempts can fail immediately. Inspect the actual serving model and completion status. A metadata response, HTTP 200, switch notice or error message cannot pass by itself. A nonempty run without any verified answer exits with an error. The existing content score is a simple heuristic. Inspect task correctness separately.
+
 ## Offline and Charm boundaries
 
 An already open, authenticated thread can use a device runtime registered through `registerOfflineWeaver`. The app bundle must verify the Weaver checkpoint and supply an in-process, network-disabled text generator with a revision, completion state and cancellation support. No checkpoint or replacement model ships here. No cold offline launch is claimed. The browser offline signal is a hint. An online request that fails ambiguously must not be resubmitted automatically.
 
 Local turns stay in a separate in-memory transcript. They do not enter cloud history, memory, tool execution, billing or the next online prompt. Clear them explicitly or leave the thread. Keep the draft if the model is missing. Test airplane mode on an actual device with the trained artifact, then reconnect and inspect network traffic before claiming offline readiness.
+
+### Proposed offline qualification
+
+1. Identify a licensed conversational checkpoint, tokenizer and runtime revision. Verify hashes, load with networking blocked and record the zero-update baseline before budgeting training. A next-intent classifier or synthetic arithmetic loss cannot establish conversational competence.
+2. Keep a development set separate from a sealed 250-case release set. Use 50 cases each for multi-turn notes and lessons, comparisons of supplied shopping data, trip planning from saved information, organization of supplied account or insurance records, and offline boundaries. Include ambiguous follow-ups and requests that depend on current information. Use synthetic records. Split by scenario family to avoid near-duplicate leakage.
+3. If the baseline needs adaptation, test one separately approved supervised pilot of up to one million non-padding training tokens, saving and evaluating every 250,000 tokens on the development set. Record examples, useful tokens per update, training time, device results and validation changes. Stop on safety regression or two checkpoints without improvement. This is a measurement budget for a conversational base. Pretraining from scratch needs a separate scaling study.
+4. Freeze a candidate before opening the release set. As initial targets, require at least 90% task success overall and 85% per capability, zero invented live lookups or completed external actions, zero network calls from local inference, and zero cross-account or cross-workspace leaks. Score against written rubrics and compare the same synthetic cases to the cloud baseline. Preserve failures and reserve fresh cases after tuning.
+5. On the slowest supported device, measure open-thread use and cold launch separately. Record p50 and p95 time to first visible text and completion, peak memory, battery use and thermal behavior across repeated runs. Test cancellation, device restart, account switches and reconnect without automatic submission. The current API returns a complete local answer, so time to first visible text includes the whole generation. Require a signed, recoverable bundle and a tested rollback before a device rollout.
+
+### Charm approvals
 
 For a future Charm integration, bind the paired device to the same account, workspace and conversation. A voice request may start research. External actions require a separate review on the paired phone, with an action-specific, expiring approval and a receipt. These are product requirements for future connectors.
 
