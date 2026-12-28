@@ -300,13 +300,14 @@ export class NvidiaNimProvider implements LLMProvider {
         return 0;
       }
       let json;
-      try { json = JSON.parse(payload); } catch { return 0; }
+      try { json = JSON.parse(payload); } catch { completion.status = 'interrupted'; return 0; }
       if (json.error) throw new Error(`NIM stream error: ${JSON.stringify(json.error).slice(0, 300)}`);
       const delta = json.choices?.[0]?.delta ?? {};
       // NVIDIA places finish_reason at the choice level alongside delta,
       // not inside delta. Token-limit truncation is interrupted, never
       // verified completion — even if [DONE] follows.
-      if (json.choices?.[0]?.finish_reason === 'length') {
+      const reason = json.choices?.[0]?.finish_reason;
+      if (reason != null && reason !== 'stop') {
         completion.status = 'interrupted';
       }
       if (firstChunk && (delta.content || delta.reasoning_content || delta.thinking)) {

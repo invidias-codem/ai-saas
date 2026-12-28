@@ -185,6 +185,7 @@ export async function POST(req: Request) {
         : body;
 
       return await runRuntimeBridge({
+        signal: req.signal,
         surface: 'code',
         session,
         requestId,
@@ -214,6 +215,7 @@ export async function POST(req: Request) {
 
             const {
               responseText,
+              completion,
               modelConfig: finalModelConfig,
               routingDecision,
               intelligentFacts,
@@ -242,7 +244,7 @@ export async function POST(req: Request) {
               throw new Error('Provider returned an empty or reasoning-only response. Please try again.');
             }
 
-            return { text: visible, modelId: finalModelConfig.modelId, routingDecision, intelligentFacts, userContext };
+            return { text: visible, completion, modelId: finalModelConfig.modelId, routingDecision, intelligentFacts, userContext };
           } catch (engineErr: any) {
             console.error('[code] engine execution failed', engineErr);
             throw new Error(`Code engine failed: ${engineErr?.message || String(engineErr)}`);

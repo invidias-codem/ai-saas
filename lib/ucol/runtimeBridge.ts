@@ -18,6 +18,7 @@ import { startUcolSpan, type UcolSpan } from '@/lib/ucol/observability/span';
 import { emitInteractionAudit } from '@/lib/telemetry/emit';
 import { deriveContextRole } from '@/lib/telemetry/governance';
 import { logRoutingTelemetry } from '@/lib/ucol/routing/telemetryLogger';
+import { hasVerifiedOutput } from '@/lib/llm/verifiedOutput';
 import type { StreamCompletionState } from '@/lib/llm/types';
 
 export interface ExecuteRuntimeFnInput {
@@ -50,6 +51,7 @@ export interface ExecuteRuntimeFnResult {
 export type ExecuteRuntimeFn = (input: ExecuteRuntimeFnInput) => Promise<ExecuteRuntimeFnResult>;
 
 export interface RuntimeBridgeOptions {
+  signal?: AbortSignal;
   surface: 'chat' | 'code' | string;
   session: SessionSetupResult;
   requestId: string;
@@ -112,7 +114,7 @@ async function drainStreamForPostGen(
     .replace(/__MODEL_SWITCH_EVENT__:[^\n]*\n?/g, '')
     .replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, '');
 
-  const completed = Boolean(fullText.trim()) && (!completion || completion.status === 'completed');
+  const completed = hasVerifiedOutput(fullText, completion);
   const thoughtSignature = completed ? await thoughtSignatureSource().catch(() => null) : null;
   return { text: fullText, thoughtSignature, completed };
 }
@@ -235,7 +237,7 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
         execResult.completion,
       ).then(({ text, thoughtSignature, completed }) => {
         const resultSpan = execResult.span || span;
-        if (!completed) {
+        if (!completed || options.signal?.aborted) {
           resultSpan.fail('stream_interrupted_or_empty');
           return logRoutingTelemetry({
             decision: execResult.routingDecision,
@@ -319,6 +321,16 @@ export async function runRuntimeBridge(options: RuntimeBridgeOptions): Promise<N
         'x-telemetry-provider': execResult.systemProvider || 'unknown',
         ...buildTraceHeaders(span),
       } as Record<string, string>,
+    });
+  }
+
+  if (options.signal?.aborted || effectiveStream || !hasVerifiedOutput(execResult.text, execResult.completion)) {
+    span.fail('json_interrupted_or_empty');
+    waitUntil(logRoutingTelemetry({
+      decision: execResult.routingDecision, outcome: 'failed', notes: ['json_interrupted_or_empty'],
+    }).catch(() => undefined));
+    return NextResponse.json({ error: 'Incomplete response' }, {
+      status: 502, headers: { ...buildTraceHeaders(span), 'Cache-Control': 'no-store' },
     });
   }
 

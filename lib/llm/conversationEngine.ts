@@ -12,6 +12,7 @@ import { ExtractedFact } from '../intelligentMemory';
 import { SearchResult } from '../integrations/anyCrawl';
 import { GraphNode } from '../memory/graphStore';
 import { PromotableMemory } from '../memoryPromotion';
+import { hasVerifiedOutput } from '@/lib/llm/verifiedOutput';
 import { Source } from '../ragMemory';
 import { env } from "@/lib/env";
 import { resolveConversationAttachment } from './conversationAttachment';
@@ -1181,7 +1182,7 @@ export async function generateConversationReply(
       fullText += textDecoder.decode();
       // A clean HTTP close is not proof of provider completion. The provider
       // owns this receipt independently of prose and transport sentinels.
-      if (completion && completion.status !== 'completed') {
+      if (options.signal?.aborted || !hasVerifiedOutput(fullText, completion)) {
         updateTrace({ metadata: { completionStatus: 'interrupted' } });
         if (!options.disableSideEffects) {
           const partialText = fullText.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, '').replace(/__MODEL_SWITCH_EVENT__:[^\n]*\n?/g, '');
