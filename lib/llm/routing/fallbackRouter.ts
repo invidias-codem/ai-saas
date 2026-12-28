@@ -82,7 +82,7 @@ export function buildFallbackChain(
   });
   const key = googleInferenceKey(opts.googleKey);
   if (primary.providerId !== 'gemini' && primary.modelId !== GEMINI_FALLBACK && primary.modelId !== GEMINI_FAST) {
-    const modelId = geminiFallbackFor(primary.modelId);
+    const modelId = geminiFallbackFor(primary.modelId) ?? GEMINI_FALLBACK;
     chain.push({
       key: 'primary:' + modelId, providerId: 'gemini', modelId,
       provider: () => new GeminiProvider(key, true), gatedByKey: 'GOOGLE_API_KEY',
