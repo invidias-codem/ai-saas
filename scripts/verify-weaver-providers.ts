@@ -3,7 +3,7 @@
 // Never create predictions, run a task, send prompts or download user records.
 import { z } from 'zod';
 import { models } from '../lib/ucol/routing/adaptiveGeneration';
-import { GEMINI_FALLBACK, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA,
+import { GEMINI_FALLBACK, GEMINI_FAST, type GeminiFallback, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA,
   NIM_MODEL_SUPER_VL, NIM_MODEL_OMNI } from '../lib/llm/weaverModels';
 import { verifyGeminiAccess } from '../lib/llm/providers/geminiAccess';
 
@@ -30,11 +30,11 @@ async function metadata(url: string, token?: string) {
   }
   return response.json();
 }
-async function checkGoogle() {
+async function checkGoogle(model: GeminiFallback) {
   const google = settings.GOOGLE_API_KEY;
   if (!google) return 'MISSING';
   try {
-    await verifyGeminiAccess(google);
+    await verifyGeminiAccess(google, undefined, model);
     return 'ACCESS_OK';
   } catch (error) {
     const status = (error as { status?: number })?.status;
@@ -45,14 +45,19 @@ async function checkGoogle() {
     return 'UNVERIFIED';
   }
 }
+async function checkGoogleModels(preview = false) {
+  const modelsToCheck: GeminiFallback[] = [GEMINI_FAST, GEMINI_FALLBACK];
+  await Promise.all(modelsToCheck.map(async model => {
+    const outcome = await checkGoogle(model);
+    console.log(model, 'model metadata', outcome);
+    if (!preview && outcome !== 'ACCESS_OK') process.exitCode = 1;
+  }));
+}
 async function verify() {
   const preview = process.argv.includes('--preview');
   if (preview && settings.VERCEL_ENV !== 'preview') return;
   if (preview || process.argv.includes('--gemini-only')) {
-    const outcome = await checkGoogle();
-    console.log(GEMINI_FALLBACK, 'model metadata', outcome);
-    if (!preview && outcome !== 'ACCESS_OK') process.exitCode = 1;
-    return;
+    return checkGoogleModels(preview);
   }
   const catalog = await metadata('https://integrate.api.nvidia.com/v1/models').catch(() => null);
   const ids = new Set(z.object({ data: z.array(z.object({ id: z.string() })) })
@@ -67,8 +72,7 @@ async function verify() {
   check('Adaptive media', settings.WEAVER_ADAPTIVE_GENERATION === 'true' &&
     /^[1-9]\d{0,5}$/.test(settings.WEAVER_GENERATION_CREDITS_PER_USD ?? ''), 'flag and rate');
   if (!worker || settings.GOOGLE_API_KEY) {
-    const outcome = await checkGoogle();
-    check(GEMINI_FALLBACK, outcome === 'ACCESS_OK', 'model metadata ' + outcome);
+    await checkGoogleModels();
   }
   for (const [route, { id }] of Object.entries(models)) {
     if (worker && route === 'music') continue;

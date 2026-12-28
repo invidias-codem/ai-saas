@@ -1,5 +1,5 @@
 import { addAbortSignal } from "node:stream";
-import { GEMINI_FALLBACK } from '../weaverModels';
+import { GEMINI_FALLBACK, GEMINI_FAST } from '../weaverModels';
 import { verifyGeminiAccess } from './geminiAccess';
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { ChatMessage, CompletionOptions, LLMProvider, StreamResult } from "../types";
@@ -46,8 +46,8 @@ export class GeminiProvider implements LLMProvider {
         logger.debug(`[Gemini] Generating with model: ${modelId}, messages: ${messages.length}`);
 
         if (this.verifyAccess) {
-            if (!this.apiKey || modelId !== GEMINI_FALLBACK) throw new Error('Gemini is unavailable');
-            await verifyGeminiAccess(this.apiKey, options.signal);
+            if (!this.apiKey || (modelId !== GEMINI_FALLBACK && modelId !== GEMINI_FAST)) throw new Error('Gemini is unavailable');
+            await verifyGeminiAccess(this.apiKey, options.signal, modelId);
             logger.info('[Gemini] Model metadata verified', { model: modelId });
         }
         // Convert internal message format to Gemini format
@@ -187,10 +187,11 @@ export class GeminiProvider implements LLMProvider {
             history: sanitizedHistory,
             generationConfig: {
                 maxOutputTokens: options.maxTokens,
-                // Flash 3.8 uses thinking levels. Sampling fields are deprecated
-                // and the "minimal" level is unsupported on this endpoint.
-                ...(modelId === GEMINI_FALLBACK
-                    ? { thinkingConfig: { thinkingLevel: options.enableThinking ? 'MEDIUM' : 'LOW' } }
+                // Both routes omit deprecated sampling fields. Only Flash-Lite
+                // supports minimal thinking for everyday text.
+                ...(modelId === GEMINI_FALLBACK || modelId === GEMINI_FAST
+                    ? { thinkingConfig: { thinkingLevel: options.enableThinking ? 'MEDIUM'
+                        : modelId === GEMINI_FAST ? 'MINIMAL' : 'LOW' } }
                     : { temperature: options.temperature ?? 0.7, topP: options.topP, topK: options.topK }),
                 ...(options.responseMimeType ? { responseMimeType: options.responseMimeType } : {}),
             }
@@ -198,6 +199,7 @@ export class GeminiProvider implements LLMProvider {
 
         options.signal?.throwIfAborted();
         const result = await chat.sendMessageStream(lastMessage.parts, { signal: options.signal });
+        logger.info('[Gemini] Stream opened', { model: modelId, elapsedMs: Date.now() - started });
         // The SDK also aggregates an independent promise which rejects on malformed SSE.
         void result.response?.catch(() => {});
         const reply = replyProtocol(this.id, modelId, started, options.maxTokens);

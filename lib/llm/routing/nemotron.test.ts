@@ -1,5 +1,5 @@
 import { resolveProviderForMode } from '@/lib/ucol/routing/providerResolver';
-import { GEMINI_FALLBACK, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_OMNI, NIM_MODEL_SUPER_VL } from '../weaverModels';
+import { GEMINI_FALLBACK, GEMINI_FAST, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_OMNI, NIM_MODEL_SUPER_VL } from '../weaverModels';
 import { executeWithFallback, buildFallbackChain } from './fallbackRouter';
 import { verifyGeminiAccess } from '../providers/geminiAccess';
 import { NvidiaNimProvider } from '../providers/nvidiaNim';
@@ -168,15 +168,20 @@ describe('provider completion evidence', () => {
   });
 });
 
-test.each([false, true])('Gemini 3.8 fallback maps reasoning=%s without legacy sampling fields', async enableThinking => {
-  jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('', { status: 401 }))
-    .mockResolvedValueOnce(Response.json({ name: 'models/' + GEMINI_FALLBACK, supportedGenerationMethods: ['generateContent'] }));
+test.each([
+  [NIM_MODEL_LIGHTNING, false, GEMINI_FAST, 'MINIMAL'],
+  [NIM_MODEL_SUPER_VL, false, GEMINI_FALLBACK, 'LOW'],
+  [NIM_MODEL_NEMOTRON_ULTRA, true, GEMINI_FALLBACK, 'MEDIUM'],
+] as const)('%s verifies the right Gemini fallback and thinking level', async (id, enableThinking, expected, thinkingLevel) => {
+  const http = jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('', { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ name: 'models/' + expected, supportedGenerationMethods: ['generateContent'] }));
   mockSend.mockResolvedValueOnce({ stream: [{ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'Done' }] } }] }] });
-  const result = await executeWithFallback({ primary: primary(NIM_MODEL_LIGHTNING), messages,
+  const result = await executeWithFallback({ primary: primary(id), messages,
     googleKey: 'fixture', options: { enableThinking, temperature: 0.9, maxTokens: 2048 } });
   expect(await new Response(result.stream).text()).toContain('Done');
+  expect(result.actualModelId).toBe(expected);
+  expect(http.mock.calls[1][0]).toBe('https://generativelanguage.googleapis.com/v1beta/models/' + expected);
   expect(mockStart).toHaveBeenCalledWith({
-    history: [],
-    generationConfig: { maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: enableThinking ? 'MEDIUM' : 'LOW' } },
+    history: [], generationConfig: { maxOutputTokens: 2048, thinkingConfig: { thinkingLevel } },
   });
 });

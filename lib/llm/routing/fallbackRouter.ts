@@ -1,7 +1,7 @@
 // Commit a provider only after its first visible output. Never replay a partial answer.
 import { googleInferenceKey } from '@/lib/env';
 import type { WeaverEffort } from '@/lib/ucol/routing/weaverEffort';
-import { alternateNemotron, GEMINI_FALLBACK, NIM_MODEL_LIGHTNING } from '../weaverModels';
+import { alternateNemotron, GEMINI_FALLBACK, GEMINI_FAST, geminiFallbackFor, NIM_MODEL_LIGHTNING } from '../weaverModels';
 import type { ChatMessage, LLMProvider, StreamResult } from '@/lib/llm/types';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
 import { encodeModelSwitchEvent, encodeProviderErrorEvent, PROVIDER_ERROR_EVENT_PREFIX } from '@/lib/media/envelope';
@@ -81,9 +81,10 @@ export function buildFallbackChain(
     provider: () => primary.provider, isAvailable: true,
   });
   const key = googleInferenceKey(opts.googleKey);
-  if (primary.providerId !== 'gemini' && primary.modelId !== GEMINI_FALLBACK) {
+  if (primary.providerId !== 'gemini' && primary.modelId !== GEMINI_FALLBACK && primary.modelId !== GEMINI_FAST) {
+    const modelId = geminiFallbackFor(primary.modelId);
     chain.push({
-      key: 'fallback:gemini', providerId: 'gemini', modelId: GEMINI_FALLBACK,
+      key: 'primary:' + modelId, providerId: 'gemini', modelId,
       provider: () => new GeminiProvider(key, true), gatedByKey: 'GOOGLE_API_KEY',
       isAvailable: Boolean(key),
     });
@@ -464,7 +465,9 @@ async function executeFallbackChain(params: FallbackParams): Promise<FallbackStr
       replacementError = err instanceof Error ? err : new Error(String(err));
       const errMsg = `[${hop.providerId}] ${Number(err?.status) || 'unavailable'}`;
       perHopErrors.push(errMsg);
-      logger.warn(`[FallbackRouter] hop failed: ${errMsg}`);
+      logger.warn(`[FallbackRouter] hop failed: ${errMsg}`, {
+        model: hop.modelId, firstTokenTimeout: err?.message === 'first_token_timeout',
+      });
 
       // A second model on the same account cannot repair an invalid key.
       if (credentialFailure) {

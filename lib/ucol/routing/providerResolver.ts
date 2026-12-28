@@ -1,7 +1,7 @@
 import type { AgentMode, LLMProvider } from '@/lib/llm/types';
 import { GeminiProvider } from '@/lib/llm/providers/gemini';
 import { NvidiaNimProvider } from '@/lib/llm/providers/nvidiaNim';
-import { GEMINI_FALLBACK, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_SUPER_VL, alternateNemotron } from '@/lib/llm/weaverModels';
+import { GEMINI_FALLBACK, geminiFallbackFor, NIM_MODEL_LIGHTNING, NIM_MODEL_NEMOTRON_ULTRA, NIM_MODEL_SUPER_VL, alternateNemotron } from '@/lib/llm/weaverModels';
 import { googleInferenceKey } from '@/lib/env';
 import type { UcolProviderPlan } from './types';
 import type { ProviderApiKeys } from '@/lib/userProviderKeys';
@@ -99,7 +99,7 @@ function resolveBaseProvider(
       preferredModelRefs: [modelId],
       fallbackModelRefs: [
         ...(alternate ? [alternate] : []),
-        ...(!requiresGemini && googleKey ? [GEMINI_FALLBACK] : []),
+        ...(!requiresGemini && googleKey ? [geminiFallbackFor(modelId)] : []),
       ],
       embeddingLanePreference: ['primary_768', 'secondary_3072'],
     },

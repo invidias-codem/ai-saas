@@ -151,7 +151,7 @@ test('qualifies consecutive failures without accumulating prompts or duplicate o
 });
 
 test('circuit-open primary still requires handoff before fallback construction', async () => {
-  (checkCircuit as jest.Mock).mockImplementation((key: string) => Promise.resolve(!key.startsWith('primary:')));
+  (checkCircuit as jest.Mock).mockResolvedValueOnce(false);
   let handoffPresentAtConstruction = false;
   const generateReplacement = jest.fn().mockResolvedValue(stream('fallback'));
   (GeminiProvider as jest.Mock).mockImplementation(() => {
@@ -207,7 +207,8 @@ test('checkpoint corruption blocks replacement before provider execution', async
     handoff: handoff(),
   })).rejects.toThrow();
   expect(generateReplacement).not.toHaveBeenCalled();
-  expect(recordCircuitFailure).not.toHaveBeenCalledWith('fallback:gemini');
+  expect(recordCircuitFailure).toHaveBeenCalledTimes(1);
+  expect(recordCircuitFailure).toHaveBeenCalledWith('primary:primary-model');
 });
 
 test('ordinary hosted fallback works without touching the local handoff store', async () => {
