@@ -28,6 +28,7 @@ export class AuthorizationError extends Error {
  */
 export interface AuthenticatedUser {
     userId: string;
+    sessionClaims?: Record<string, unknown>;
 }
 
 /**
@@ -45,13 +46,26 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
         return { userId: process.env.MOCK_USER_ID };
     }
 
-    const { userId } = await auth();
+    const { userId, sessionClaims } = await auth();
 
     if (!userId) {
         throw new AuthenticationError('Authentication required');
     }
 
-    return { userId };
+    return { userId, sessionClaims };
+}
+
+/**
+ * Require admin privileges for sensitive operations (e.g., global persona
+ * state mutation). Checks sessionClaims.publicMetadata.role === 'admin'.
+ * Throws AuthorizationError if the caller is not an admin.
+ */
+export async function requireAdmin(user: AuthenticatedUser): Promise<void> {
+    const publicMetadata = user.sessionClaims?.publicMetadata as Record<string, unknown> | undefined;
+    const role = publicMetadata?.role;
+    if (role !== 'admin') {
+        throw new AuthorizationError('Admin privileges required');
+    }
 }
 
 /**

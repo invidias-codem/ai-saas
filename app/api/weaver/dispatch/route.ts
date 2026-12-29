@@ -14,7 +14,9 @@ import { UnifiedContextOrchestrator, TaskType, TierFloor } from "@/lib/consultan
 import { ProviderHealthChecker } from "@/lib/consultant/persona-state/provider-health";
 import { canonicalPersonaBytes } from "@/lib/consultant/persona-state/canonicalize";
 import type { SupabaseKV } from "@/lib/state/kv";
-import { timingSafeCompare } from "@/lib/auth";
+import { requireAuth, handleAuthError, getClientIP, requireAdmin } from "@/lib/security/apiAuth";
+import { limitApiEndpoint } from "@/lib/security/rateLimit";
+import { requireCreationPlan } from "@/lib/security/creationPlan";
 
 const DispatchRequestSchema = z.object({
   taskType: TaskType,
@@ -179,15 +181,52 @@ async function appendAudit(
 // ── Route ───────────────────────────────────────────────────────────
 
 export async function POST(request: Request) {
-  // TEMP: bypass auth for local PH dry-run
-  // const authHeader = request.headers.get("authorization");
-  // const secret = process.env.AGENTMEMORY_SECRET;
-  // const expected = `Bearer ${secret ?? ""}`;
-  // const authOk = authHeader ? timingSafeCompare(authHeader, expected) : false;
-  // if (!authOk) {
-  //   console.error("[Weaver] Auth failed", { received: authHeader, expected });
-  //   return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  // }
+  // B.0 — Authorization boundary: Clerk identity, rate limiting, and
+  // spending authorization must be established before any provider execution.
+  // Fails closed with 401/403/429 before reaching dispatchProviderCall.
+  const ip = getClientIP(request);
+
+  // IP-based rate limit (applies before auth, protects against anonymous abuse)
+  const ipRateLimit = await limitApiEndpoint(null, ip, 'ai');
+  if (!ipRateLimit.success) {
+    return NextResponse.json(
+      { error: 'Too Many Requests', message: 'Rate limit exceeded. Please try again later.' },
+      { status: 429 },
+    );
+  }
+
+  let user;
+  try {
+    user = await requireAuth();
+  } catch (error) {
+    return handleAuthError(error);
+  }
+
+  // Per-user rate limit (applies after auth, protects against authenticated abuse)
+  const userRateLimit = await limitApiEndpoint(user.userId, ip, 'ai');
+  if (!userRateLimit.success) {
+    return NextResponse.json(
+      { error: 'Too Many Requests', message: 'Rate limit exceeded. Please try again later.' },
+      { status: 429 },
+    );
+  }
+
+  // Entitlement / spending authorization: Pro subscription required before
+  // provider execution. Unauthorized requests cannot incur provider expenses.
+  try {
+    await requireCreationPlan(user.userId);
+  } catch (error) {
+    if (error instanceof Error && error.name === 'PlanAuthorizationError') {
+      return NextResponse.json(
+        { error: 'Forbidden', message: 'Pro subscription required for Weaver dispatch.' },
+        { status: 403 },
+      );
+    }
+    return NextResponse.json(
+      { error: 'Forbidden', message: 'Authorization service unavailable.' },
+      { status: 403 },
+    );
+  }
 
   let body: unknown;
   try {
@@ -285,7 +324,10 @@ export async function POST(request: Request) {
   });
 
   if (criticResult.decision === "HARD_BLOCK") {
+    // Global persona state mutations require admin privileges. Ordinary
+    // users cannot modify the shared persona row for all tenants.
     try {
+      await requireAdmin(user);
       const next = await personaMachine.transition(
         "HALTED",
         "BOUNDARY_VIOLATION",
@@ -293,7 +335,8 @@ export async function POST(request: Request) {
       );
       await persistTransition(kv, next, "CONSULTING_TO_HALTED");
     } catch {
-      // HALTED transition failed — log but return the block
+      // Non-admin users cannot mutate global persona state; the HARD_BLOCK
+      // response is still enforced, but global state is left unchanged.
     }
 
     return NextResponse.json(
