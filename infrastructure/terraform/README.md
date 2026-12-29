@@ -40,3 +40,7 @@ do not add a second GCS state implementation. The earlier TF-1A/TF-1A.1 local
 packages used Terraform 1.12.2; the repository fixture uses 1.16.7. Revalidate
 ported roots with the repository-pinned CLI and their reviewed lockfiles. No
 live apply or credential changes are authorized by this reconciliation.
+
+## TF-1A OCI qualification
+
+The isolated `qualification/oci` root pins `oracle/oci` `9.15.0` and performs read-only tenancy/compartment discovery. `qualification/oci-state` holds the partial HCP Terraform remote-backend contract. See [TF-1A OCI foundation qualification](../../docs/architecture/oci-foundation.md) for evidence, IAM/cost governance and remaining blockers. These roots remain separate from the provider-neutral fixture and the open GCS candidate.
