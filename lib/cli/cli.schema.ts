@@ -1,7 +1,7 @@
 export const CLI_PROVIDER_SCHEMA = {
-  command: ['prompt', 'doctor'],
+  command: ['resume', 'doctor'],
   requiredEnvForCommand: {
-    prompt: ['LATTICE_API_URL', 'LATTICE_CLI_TOKEN_OR_TOKEN', 'LATTICE_USER_ID'],
+    resume: ['LATTICE_API_URL', 'LATTICE_CLI_TOKEN_OR_TOKEN'],
     doctor: ['LATTICE_API_URL', 'LATTICE_CLI_TOKEN_OR_TOKEN'],
   },
 };
