@@ -1,6 +1,5 @@
 import { auth } from '@clerk/nextjs/server';
 import { getOwnedVideoJob, toVideoPrediction } from '@/lib/media/videoStore';
-import { dispatchVideoCompletion } from '@/lib/media/videoDispatch';
 import { limitVideoRead } from '@/lib/media/videoReadAuth';
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -12,9 +11,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const { id } = await params;
     const job = await getOwnedVideoJob(userId, id);
     if (!job) return Response.json({ error: 'Video not found' }, { status: 404 });
-    if (!['succeeded', 'failed', 'canceled'].includes(job.status)) {
-      await dispatchVideoCompletion(job);
-    }
+    // Read-only: never dispatch from a status read. Dispatch is handled
+    // exclusively by the submission path and the durable recovery worker.
     return Response.json(toVideoPrediction(job), {
       headers: { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' },
     });
