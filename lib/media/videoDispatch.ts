@@ -2,17 +2,66 @@ import { tasks } from '@trigger.dev/sdk';
 import { env } from '@/lib/env';
 import { recordVideoDispatch, type VideoJob } from './videoStore';
 
-export async function dispatchVideoCompletion(job: VideoJob): Promise<boolean> {
-  if (job.trigger_run_id) return true;
-  if (!env.TRIGGER_SECRET_KEY) return false;
+export type DispatchResult = {
+  dispatched: boolean;
+  runId?: string;
+  errorClass?: string;
+  errorMessage?: string;
+};
+
+const DISPATCH_ERROR_CLASSES = [
+  'TRIGGER_NOT_CONFIGURED',
+  'TRIGGER_UNAVAILABLE',
+  'NETWORK_ERROR',
+  'DISPATCH_REJECTED',
+  'UNKNOWN_ERROR',
+] as const;
+
+function sanitizeDispatchError(error: unknown): { errorClass: string; errorMessage: string } {
+  if (error instanceof Error) {
+    const message = error.message
+      .replace(/[A-Za-z0-9_\-\.]{20,}/g, '[redacted]')
+      // Redact hostnames and service names that may contain identifying info.
+      .replace(/trigger\.dev/gi, '[service]')
+      .replace(/api\.[a-z0-9.\-]+\.[a-z]+/gi, '[api-host]');
+    const className = error.constructor.name
+      .replace(/Error$/, '')
+      .toUpperCase()
+      .replace(/[^A-Z_]/g, '_') || 'ERROR';
+    let errorClass: string = DISPATCH_ERROR_CLASSES.includes(
+      className as (typeof DISPATCH_ERROR_CLASSES)[number]
+    )
+      ? className
+      : 'UNKNOWN_ERROR';
+    // Message-based classification for common Trigger.dev failure modes.
+    const lower = message.toLowerCase();
+    if (lower.includes('network') || lower.includes('timeout') || lower.includes('econn')) {
+      errorClass = 'NETWORK_ERROR';
+    } else if (lower.includes('trigger') && (lower.includes('unavailable') || lower.includes('not found'))) {
+      errorClass = 'TRIGGER_UNAVAILABLE';
+    } else if (lower.includes('reject') || lower.includes('forbidden') || lower.includes('unauthorized')) {
+      errorClass = 'DISPATCH_REJECTED';
+    }
+    return { errorClass, errorMessage: message || 'Dispatch failed without a message' };
+  }
+  return { errorClass: 'UNKNOWN_ERROR', errorMessage: 'Dispatch failed with a non-Error value' };
+}
+
+export async function dispatchVideoCompletion(job: VideoJob): Promise<DispatchResult> {
+  // Already dispatched — no duplicate work.
+  if (job.trigger_run_id) return { dispatched: true, runId: job.trigger_run_id };
+  if (!env.TRIGGER_SECRET_KEY) {
+    return { dispatched: false, errorClass: 'TRIGGER_NOT_CONFIGURED', errorMessage: 'Trigger.dev worker is not configured' };
+  }
   try {
     const handle = await tasks.trigger('video-completion', { jobId: job.id, userId: job.user_id }, {
       idempotencyKey: `video-completion:${job.id}`,
     });
     await recordVideoDispatch(job, handle.id);
-    return true;
-  } catch {
-    console.warn('[VIDEO_COMPLETION_DISPATCH_FAILED]', job.id);
-    return false; // Owner polling retries the same durable dispatch.
+    return { dispatched: true, runId: handle.id };
+  } catch (error) {
+    const { errorClass, errorMessage } = sanitizeDispatchError(error);
+    console.warn('[VIDEO_COMPLETION_DISPATCH_FAILED]', { jobId: job.id, errorClass, errorMessage });
+    return { dispatched: false, errorClass, errorMessage };
   }
 }

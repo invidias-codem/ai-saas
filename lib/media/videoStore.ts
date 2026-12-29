@@ -17,6 +17,12 @@ export interface VideoJob {
   input_hash?: string;
   reaction_credential?: ReactionCredential | null;
   lease_token?: string | null;
+  dispatch_attempts?: number;
+  last_dispatch_at?: string;
+  dispatch_error_class?: string;
+  dispatch_error_message?: string;
+  dispatch_lease_token?: string | null;
+  dispatch_lease_expires_at?: string;
 }
 
 export function videoDb() {
@@ -71,11 +77,57 @@ export async function recordVideoDispatch(job: VideoJob, runId: string) {
   if (error) throw error;
 }
 
+/** Atomic claim: only one worker may attempt dispatch for a given job. */
+export async function claimVideoDispatch(job: VideoJob, ttlSeconds = 120): Promise<string | null> {
+  const now = new Date();
+  const leaseToken = randomUUID();
+  const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
+  const { data, error } = await videoDb().from('video_generation_jobs').update({
+    dispatch_lease_token: leaseToken,
+    dispatch_lease_expires_at: expiresAt.toISOString(),
+    dispatch_attempts: (job.dispatch_attempts ?? 0) + 1,
+    last_dispatch_at: now.toISOString(),
+    updated_at: now.toISOString(),
+  }).eq('id', job.id).eq('user_id', job.user_id)
+    .or(`dispatch_lease_token.is.null,dispatch_lease_expires_at.lt.${now.toISOString()}`)
+    .select('id').maybeSingle();
+  if (error) throw error;
+  return data ? leaseToken : null;
+}
+
+export async function releaseVideoDispatch(job: VideoJob, leaseToken: string) {
+  const { error } = await videoDb().from('video_generation_jobs').update({
+    dispatch_lease_token: null,
+    dispatch_lease_expires_at: null,
+    updated_at: new Date().toISOString(),
+  }).eq('id', job.id).eq('user_id', job.user_id).eq('dispatch_lease_token', leaseToken);
+  if (error) throw error;
+}
+
+export async function recordDispatchFailure(
+  job: VideoJob,
+  leaseToken: string,
+  errorClass: string,
+  errorMessage: string,
+) {
+  const now = new Date();
+  const { error } = await videoDb().from('video_generation_jobs').update({
+    dispatch_error_class: errorClass,
+    dispatch_error_message: errorMessage,
+    dispatch_lease_token: null,
+    dispatch_lease_expires_at: null,
+    updated_at: now.toISOString(),
+  }).eq('id', job.id).eq('user_id', job.user_id).eq('dispatch_lease_token', leaseToken);
+  if (error) throw error;
+}
+
 /** Trusted scheduled worker reads this bounded outbox, then rechecks ownership. */
 export async function listUndispatchedVideoJobs(): Promise<VideoJob[]> {
   const { data, error } = await videoDb().from('video_generation_jobs').select('*')
     .is('trigger_run_id', null).not('prediction_id', 'is', null)
-    .in('status', ['starting', 'processing', 'persisting']).order('created_at').limit(100);
+    .in('status', ['starting', 'processing', 'persisting'])
+    .lte('dispatch_attempts', 9)
+    .order('created_at').limit(100);
   if (error) throw error;
   return data as VideoJob[];
 }
