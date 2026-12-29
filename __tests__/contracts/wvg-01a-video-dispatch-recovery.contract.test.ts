@@ -95,6 +95,18 @@ describe('WVG-01A dispatchVideoCompletion', () => {
     );
   });
 
+  test('a lost acknowledgement response reuses the matching stored run', async () => {
+    mockTrigger.mockResolvedValue({ id: 'tr-123' });
+    mockChain(
+      { data: { dispatch_attempts: 9 }, error: null },
+      { data: { id: baseJob.id }, error: null },
+      { data: null, error: new Error('write response lost') },
+      { data: { ...baseJob, trigger_run_id: 'tr-123' }, error: null },
+    );
+    await expect(dispatchVideoCompletion(baseJob)).resolves.toEqual({ dispatched: true, runId: 'tr-123' });
+    expect(mockTrigger).toHaveBeenCalledTimes(1);
+  });
+
   test('returns dispatched=false with TRIGGER_NOT_CONFIGURED when key missing', async () => {
     (env as any).TRIGGER_SECRET_KEY = '';
     mockChain({ data: { dispatch_attempts: 0 }, error: null }, { data: { id: baseJob.id }, error: null });

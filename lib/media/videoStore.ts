@@ -175,11 +175,18 @@ export async function listInterruptedVideoUploads(): Promise<VideoJob[]> {
 }
 
 /** Find jobs whose dispatch attempts are exhausted but still stuck in non-terminal status. */
+// A worker that returned a handle may be queued even when its ID write failed.
+// Let it finish through the existing job deadline. Recheck in the final UPDATE.
+function canFinalizeDispatch(now: Date) {
+  const cutoff = new Date(now.getTime() - 45 * 60_000).toISOString();
+  return `dispatch_error_class.is.null,dispatch_error_class.neq.ACKNOWLEDGEMENT_FAILED,created_at.lt.${cutoff}`;
+}
+
 export async function listDispatchExhaustedJobs(): Promise<VideoJob[]> {
   const { data, error } = await videoDb().from('video_generation_jobs').select('*')
     .is('trigger_run_id', null).not('prediction_id', 'is', null)
     .in('status', ['starting', 'processing'])
-    .gt('dispatch_attempts', 9)
+    .gt('dispatch_attempts', 9).or(canFinalizeDispatch(new Date()))
     .order('created_at').limit(100);
   if (error) throw error;
   return data as VideoJob[];
@@ -200,6 +207,7 @@ export async function markDispatchExhausted(job: VideoJob) {
     .in('status', ['starting', 'processing'])
     .is('trigger_run_id', null).not('prediction_id', 'is', null)
     .gt('dispatch_attempts', 9).is('lease_token', null)
+    .or(canFinalizeDispatch(now))
     // An expired lease (even non-null) means the owning worker is gone —
     // recovery may reclaim the job. Only an unexpired live lease blocks failure.
     .or(`dispatch_lease_expires_at.is.null,dispatch_lease_expires_at.lt.${now.toISOString()}`).select('id').maybeSingle();

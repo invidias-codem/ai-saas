@@ -2,6 +2,7 @@ import { tasks } from '@trigger.dev/sdk';
 import { env } from '@/lib/env';
 import {
   claimVideoDispatch,
+  getOwnedVideoJob,
   recordDispatchFailure,
   recordVideoDispatch,
   releaseVideoDispatch,
@@ -97,8 +98,17 @@ export async function dispatchVideoCompletion(job: VideoJob): Promise<DispatchRe
       idempotencyKey: `video-completion:${job.id}`,
     });
     accepted = true;
-    // Record run ID only while holding the current lease (R4).
-    await recordVideoDispatch(job, handle.id, leaseToken);
+    // Retry only the guarded database write. A lost response may have committed.
+    try {
+      await recordVideoDispatch(job, handle.id, leaseToken);
+    } catch (cause) {
+      const current = await getOwnedVideoJob(job.user_id, job.id, 'id');
+      if (current?.trigger_run_id === handle.id) return { dispatched: true, runId: handle.id };
+      if (!current || current.trigger_run_id || current.dispatch_lease_token !== leaseToken ||
+          !current.dispatch_lease_expires_at || !(Date.parse(current.dispatch_lease_expires_at) > Date.now()) ||
+          !['starting', 'processing', 'persisting'].includes(current.status)) throw cause;
+      await recordVideoDispatch(job, handle.id, leaseToken);
+    }
     return { dispatched: true, runId: handle.id };
   } catch (error) {
     const { errorClass, errorMessage } = accepted
