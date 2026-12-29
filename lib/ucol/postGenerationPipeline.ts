@@ -159,6 +159,8 @@ export async function runPostGenerationPipeline(params: PostGenerationPipelinePa
       { role: 'assistant', content: responseText }
     ]);
 
+    // The bridge receives prior messages only. Unlike conversationEngine,
+    // this path must append the current user turn, even for repeated prompts.
     const rawHistory = history.map(msg => ({
       role: (msg.role === 'bot' || msg.role === 'model' || msg.role === 'assistant' ? 'assistant' : 'user') as "user" | "assistant" | "system",
       content: msg.text,
@@ -278,40 +280,35 @@ export async function runPostGenerationPipeline(params: PostGenerationPipelinePa
 
     if (conversationId && supabaseAdmin) {
       try {
+        // One PostgREST insert is one transaction. Do not commit an orphan
+        // assistant message when the paired user insert fails.
+        const rows = [];
         if (persistUserMessage) {
-          const { error: persistUserError } = await supabaseAdmin
-            .from('messages')
-            .insert({
-              conversation_id: conversationId,
-              role: 'user',
-              content: userQuery.trim() || (fileData ? `[Analysing File: ${fileData?.name || 'attached file'}]` : ''),
-              metadata: {
-                fileData: toPersistedFileData(fileData),
-                featureType,
-              },
-            });
-
-          if (persistUserError) logger.error('[API] Failed to persist user message:', persistUserError);
-        }
-
-        const { error: persistAssistantError } = await supabaseAdmin
-          .from('messages')
-          .insert({
+          rows.push({
             conversation_id: conversationId,
-            role: 'bot',
-            content: responseText,
-            metadata: {
-              featureType,
-              ...wmrtMeta,
-              // Episodic reasoning state — used to resume Gemini's scratchpad on the next turn.
-              // Stored here only; never written to memory_bank (long-term semantic store).
-              last_thought_signature: thoughtSignature ?? null,
-            },
+            role: 'user',
+            content: userQuery.trim() || (fileData ? `[Analysing File: ${fileData?.name || 'attached file'}]` : ''),
+            metadata: { fileData: toPersistedFileData(fileData), featureType },
           });
-
-        if (persistAssistantError) logger.error('[API] Failed to persist assistant message:', persistAssistantError);
+        }
+        rows.push({
+          conversation_id: conversationId,
+          role: 'bot',
+          content: responseText,
+          metadata: {
+            featureType, ...wmrtMeta,
+            // Episodic only. Never copy the provider signature to memory_bank.
+            last_thought_signature: thoughtSignature ?? null,
+          },
+        });
+        const { error } = await supabaseAdmin.from('messages').insert(rows);
+        if (error) {
+          logger.error('[API] Failed to persist conversation turn', { requestId });
+          return;
+        }
       } catch (persistErr) {
-        logger.error('[API] Exception persisting messages:', persistErr);
+        logger.error('[API] Exception persisting messages', { requestId });
+        return;
       }
     }
 
