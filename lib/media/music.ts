@@ -11,8 +11,8 @@ import {
 } from "@/lib/credits";
 import { trackAIGeneration, trackCreditsDeducted } from "@/lib/analytics/track";
 
-const MUSICGEN_VERSION =
-  "671ac645ce5e552cc63a54a2bbff63fcf798043055d2dac5fc9e36a837eedcfb";
+import { Redis } from '@upstash/redis';
+import { bindMusic, MUSICGEN_VERSION } from './weaverMusic';
 
 const replicate = new Replicate({
   auth: env.REPLICATE_API_TOKEN_MUSIC,
@@ -30,8 +30,7 @@ export interface MusicPredictionResult {
   predictionId: string;
   status: string;
   pollUrl: string;
-  /** Full Replicate prediction object — preserved for the /api/music response contract. */
-  prediction: any;
+  prediction: { id: string; status: string };
 }
 
 /**
@@ -44,11 +43,14 @@ export async function createMusicPrediction(
   userId: string,
   idempotencyKey: string | null
 ): Promise<MusicPredictionResult> {
+  const redis = Redis.fromEnv();
   const cost = CREDIT_COSTS.MUSIC_GENERATION;
 
   const spendResult = await spendCreditsAtomic(userId, cost, idempotencyKey, "Music generation");
 
-  if (!spendResult.success && !spendResult.duplicate) {
+  if (spendResult.duplicate) throw new Error('Music request already submitted');
+  if (spendResult.error && spendResult.error !== 'Insufficient funds') throw new Error('Credit service unavailable');
+  if (!spendResult.success) {
     throw new CreditInsufficientError(
       `You need ${cost} credits for this request.`,
       spendResult.remaining
@@ -56,6 +58,7 @@ export async function createMusicPrediction(
   }
 
   let prediction;
+  let handle: string;
   try {
     prediction = await replicate.predictions.create({
       version: MUSICGEN_VERSION,
@@ -67,8 +70,12 @@ export async function createMusicPrediction(
         normalization_strategy: input.normalization_strategy ?? "peak",
       },
     });
+    if (!prediction.id || prediction.status === 'failed' || prediction.status === 'canceled') {
+      throw new Error('Music submission rejected');
+    }
+    handle = await bindMusic(redis, userId, prediction.id, 'musicgen');
   } catch (error) {
-    if (!spendResult.duplicate) {
+    if (!spendResult.bypassed) {
       await refundCredits(userId, cost, "Refund for failed music generation start");
     }
     throw error;
@@ -78,10 +85,10 @@ export async function createMusicPrediction(
   void trackCreditsDeducted({ tool: "music", credits: cost, userId });
 
   return {
-    predictionId: prediction.id,
+    predictionId: handle,
     status: prediction.status,
-    pollUrl: `/api/music/predictions/${prediction.id}`,
-    prediction,
+    pollUrl: `/api/music/predictions/${handle}`,
+    prediction: { id: handle, status: prediction.status },
   };
 }
 
