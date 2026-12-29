@@ -25,16 +25,6 @@ const DISPATCH_ERROR_CLASSES = [
 
 function sanitizeDispatchError(error: unknown): { errorClass: string; errorMessage: string } {
   if (error instanceof Error) {
-    let message = error.message
-      // Redact short bearer/API key patterns (sk-, rk-, pk-, etc.) BEFORE long-token redaction
-      .replace(/\b(sk|rk|pk|rk_live|sk_live|replicate|trigger)[A-Za-z0-9_\-\.]{8,}/gi, '[key-redacted]')
-      // Redact Authorization header values
-      .replace(/Bearer\s+[A-Za-z0-9_\-\.]{8,}/gi, 'Bearer [redacted]')
-      // Redact long tokens/hostnames (20+ chars)
-      .replace(/[A-Za-z0-9_\-\.]{20,}/g, '[redacted]')
-      // Redact hostnames and service names
-      .replace(/trigger\.dev/gi, '[service]')
-      .replace(/api\.[a-z0-9.\-]+\.[a-z]+/gi, '[api-host]');
     const className = error.constructor.name
       .replace(/Error$/, '')
       .toUpperCase()
@@ -45,7 +35,7 @@ function sanitizeDispatchError(error: unknown): { errorClass: string; errorMessa
       ? className
       : 'UNKNOWN_ERROR';
     // Message-based classification for common Trigger.dev failure modes.
-    const lower = message.toLowerCase();
+    const lower = error.message.toLowerCase();
     if (lower.includes('network') || lower.includes('timeout') || lower.includes('econn')) {
       errorClass = 'NETWORK_ERROR';
     } else if (lower.includes('trigger') && (lower.includes('unavailable') || lower.includes('not found'))) {
@@ -53,7 +43,16 @@ function sanitizeDispatchError(error: unknown): { errorClass: string; errorMessa
     } else if (lower.includes('reject') || lower.includes('forbidden') || lower.includes('unauthorized')) {
       errorClass = 'DISPATCH_REJECTED';
     }
-    return { errorClass, errorMessage: message || 'Dispatch failed without a message' };
+    // Never copy error.message — short credential markers can survive redaction.
+    // Use fixed, allowlisted messages keyed to the classified error class.
+    const fixedMessages: Record<string, string> = {
+      TRIGGER_NOT_CONFIGURED: 'Trigger.dev worker is not configured',
+      TRIGGER_UNAVAILABLE: 'Trigger.dev worker is unavailable',
+      NETWORK_ERROR: 'Network error contacting the completion worker',
+      DISPATCH_REJECTED: 'Dispatch was rejected by the completion worker',
+      UNKNOWN_ERROR: 'Dispatch failed without a classified error',
+    };
+    return { errorClass, errorMessage: fixedMessages[errorClass] ?? fixedMessages.UNKNOWN_ERROR };
   }
   return { errorClass: 'UNKNOWN_ERROR', errorMessage: 'Dispatch failed with a non-Error value' };
 }

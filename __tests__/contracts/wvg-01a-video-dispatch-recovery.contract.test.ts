@@ -80,7 +80,7 @@ describe('WVG-01A dispatchVideoCompletion', () => {
     mockTrigger.mockResolvedValue({ id: 'tr-123' });
     mockChain(
       { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch result
-      { error: null }, // recordVideoDispatch result
+      { data: { id: 'job-1' }, error: null }, // recordVideoDispatch result
     );
 
     const result = await dispatchVideoCompletion(baseJob);
@@ -108,30 +108,30 @@ describe('WVG-01A dispatchVideoCompletion', () => {
     mockTrigger.mockRejectedValue(new Error('network timeout connecting to trigger.dev'));
     mockChain(
       { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch result
-      { error: null }, // recordDispatchFailure result
+      { data: { id: 'job-1' }, error: null }, // recordDispatchFailure result
     );
 
     const result = await dispatchVideoCompletion(baseJob);
 
     expect(result.dispatched).toBe(false);
     expect(result.errorClass).toBe('NETWORK_ERROR');
-    // Secret values must not leak into the error message
+    // No provider hostnames or secrets leak into the error message
     expect(result.errorMessage).not.toContain('trigger.dev');
-    expect(result.errorMessage).toContain('[service]');
+    expect(result.errorMessage).toContain('Network error contacting the completion worker');
   });
 
   test('short credential values are redacted (R6)', async () => {
     mockTrigger.mockRejectedValue(new Error('invalid key rk_live_abc123def456'));
     mockChain(
       { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch result
-      { error: null }, // recordDispatchFailure result
+      { data: { id: 'job-1' }, error: null }, // recordDispatchFailure result
     );
 
     const result = await dispatchVideoCompletion(baseJob);
 
     expect(result.dispatched).toBe(false);
     expect(result.errorMessage).not.toContain('rk_live');
-    expect(result.errorMessage).toContain('[key-redacted]');
+    expect(result.errorMessage).toContain('Dispatch failed without a classified error');
   });
 
   test('already dispatched returns true without calling Trigger.dev', async () => {
@@ -190,7 +190,7 @@ describe('WVG-01A atomic dispatch claim', () => {
   });
 
   test('recordDispatchFailure completes without throwing', async () => {
-    mockChain({ error: null });
+    mockChain({ data: { id: 'job-1' }, error: null });
 
     await expect(
       recordDispatchFailure(baseJob, 'lease-token', 'TRIGGER_UNAVAILABLE', 'service unreachable'),
@@ -198,13 +198,13 @@ describe('WVG-01A atomic dispatch claim', () => {
   });
 
   test('releaseVideoDispatch completes without throwing', async () => {
-    mockChain({ error: null });
+    mockChain({ data: { id: 'job-1' }, error: null });
 
     await expect(releaseVideoDispatch(baseJob, 'lease-token')).resolves.toBeUndefined();
   });
 
   test('recordVideoDispatch records run id under lease (R4)', async () => {
-    mockChain({ error: null });
+    mockChain({ data: { id: 'job-1' }, error: null });
 
     await expect(
       recordVideoDispatch(baseJob, 'tr-123', 'lease-token'),
@@ -212,7 +212,7 @@ describe('WVG-01A atomic dispatch claim', () => {
   });
 
   test('recordVideoDispatch records run id without lease (submission path)', async () => {
-    mockChain({ error: null });
+    mockChain({ data: { id: 'job-1' }, error: null });
 
     await expect(
       recordVideoDispatch(baseJob, 'tr-123'),

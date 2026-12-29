@@ -71,38 +71,46 @@ export async function attachVideoPrediction(job: VideoJob, predictionId: string)
 }
 
 export async function recordVideoDispatch(job: VideoJob, runId: string, leaseToken?: string) {
+  const now = new Date();
   const updates: Record<string, unknown> = {
     trigger_run_id: runId,
-    updated_at: new Date().toISOString(),
+    updated_at: now.toISOString(),
   };
   let query = videoDb().from('video_generation_jobs').update(updates)
     .eq('id', job.id).eq('user_id', job.user_id).is('trigger_run_id', null);
   if (leaseToken) {
-    query = query.eq('dispatch_lease_token', leaseToken);
+    query = query.is('dispatch_lease_token', leaseToken)
+      .or(`dispatch_lease_expires_at.is.null,dispatch_lease_expires_at.gt.${now.toISOString()}`);
   }
-  const { error } = await query;
+  const { data, error } = await query.select('id').maybeSingle();
   if (error) throw error;
+  // Zero rows means the lease was already released or expired — do not report success.
+  if (!data) throw new Error('Dispatch acknowledgement rejected: lease not held');
 }
 
-/** Atomic claim: only one worker may attempt dispatch for a given job. */
+/** Atomic claim: only one worker may attempt dispatch for a given job.
+ *
+ * Re-reads the persisted counter from the row (never trusts a stale snapshot)
+ * and performs a conditional increment with a cap in a single statement.
+ * Returns null when attempts are exhausted or another worker holds a live lease.
+ */
 export async function claimVideoDispatch(job: VideoJob, ttlSeconds = 120): Promise<string | null> {
   const now = new Date();
   const leaseToken = randomUUID();
   const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
-  const currentAttempts = job.dispatch_attempts ?? 0;
 
-  // Ceiling exceeded: abandon this job, do not retry dispatch.
-  if (currentAttempts >= 10) return null;
-
-  const { data, error } = await videoDb().from('video_generation_jobs').update({
-    dispatch_lease_token: leaseToken,
-    dispatch_lease_expires_at: expiresAt.toISOString(),
-    dispatch_attempts: currentAttempts + 1,
-    last_dispatch_at: now.toISOString(),
-    updated_at: now.toISOString(),
-  }).eq('id', job.id).eq('user_id', job.user_id)
+  const { data, error } = await videoDb().from('video_generation_jobs')
+    .update({
+      dispatch_lease_token: leaseToken,
+      dispatch_lease_expires_at: expiresAt.toISOString(),
+      dispatch_attempts: (job.dispatch_attempts ?? 0) + 1,
+      last_dispatch_at: now.toISOString(),
+      updated_at: now.toISOString(),
+    })
+    .eq('id', job.id).eq('user_id', job.user_id)
+    .lte('dispatch_attempts', 9)
     .or(`dispatch_lease_token.is.null,dispatch_lease_expires_at.lt.${now.toISOString()}`)
-    .select('id').maybeSingle();
+    .select('id, dispatch_attempts').maybeSingle();
   if (error) throw error;
   return data ? leaseToken : null;
 }
@@ -155,14 +163,21 @@ export async function listDispatchExhaustedJobs(): Promise<VideoJob[]> {
   return data as VideoJob[];
 }
 
-/** Mark a job whose dispatch attempts are exhausted as terminally failed. */
+/** Mark a job whose dispatch attempts are exhausted as terminally failed.
+ *
+ * Guards against failing a job while a dispatch lease is still live — a
+ * worker may be mid-acknowledgement with a successful Trigger run ID.
+ */
 export async function markDispatchExhausted(job: VideoJob) {
+  const now = new Date();
   const { error } = await videoDb().from('video_generation_jobs').update({
     status: 'failed',
     error_message: 'Dispatch attempts exhausted. Generation could not be started. Please try again.',
-    updated_at: new Date().toISOString(),
+    updated_at: now.toISOString(),
   }).eq('id', job.id).eq('user_id', job.user_id)
-    .in('status', ['starting', 'processing', 'persisting']);
+    .in('status', ['starting', 'processing', 'persisting'])
+    .is('dispatch_lease_token', null)
+    .or(`dispatch_lease_expires_at.is.null,dispatch_lease_expires_at.lt.${now.toISOString()}`);
   if (error) throw error;
 }
 
@@ -183,9 +198,13 @@ export async function getLatestVideoPrediction(userId: string): Promise<Replicat
 }
 
 export async function failVideoJob(job: VideoJob, message: string, status: 'failed' | 'canceled' = 'failed') {
+  const now = new Date();
   const { error } = await videoDb().from('video_generation_jobs')
-    .update({ status, error_message: message, updated_at: new Date().toISOString() })
-    .eq('id', job.id).eq('user_id', job.user_id).not('status', 'in', '(succeeded,failed,canceled)');
+    .update({ status, error_message: message, updated_at: now.toISOString() })
+    .eq('id', job.id).eq('user_id', job.user_id)
+    .not('status', 'in', '(succeeded,failed,canceled)')
+    .is('lease_token', null)
+    .or(`lease_expires_at.is.null,lease_expires_at.lt.${now.toISOString()}`);
   if (error) throw error;
 }
 

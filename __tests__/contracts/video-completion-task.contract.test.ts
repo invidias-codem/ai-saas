@@ -5,6 +5,7 @@ jest.mock('@trigger.dev/sdk', () => ({
 }));
 jest.mock('@/lib/media/videoStore', () => ({
   getOwnedVideoJob: jest.fn(), failVideoJob: jest.fn(), listUndispatchedVideoJobs: jest.fn(),
+  listDispatchExhaustedJobs: jest.fn(), markDispatchExhausted: jest.fn(),
 }));
 jest.mock('@/lib/media/videoArtifact', () => ({ advanceVideoJob: jest.fn() }));
 jest.mock('@/lib/media/videoDispatch', () => ({ dispatchVideoCompletion: jest.fn() }));
@@ -29,8 +30,21 @@ describe('Video completion without a browser', () => {
   });
   test('scheduled outbox recovery dispatches recorded jobs after an initial outage', async () => {
     const job = { id: payload.jobId, user_id: 'owner', prediction_id: 'pred1' };
-    store.listUndispatchedVideoJobs.mockResolvedValue([job]);
-    expect(await recovery.run()).toEqual({ checked: 1 });
+    store.listDispatchExhaustedJobs.mockResolvedValueOnce([]);
+    store.listUndispatchedVideoJobs.mockResolvedValueOnce([job]);
+    dispatchVideoCompletion.mockResolvedValueOnce({ dispatched: true, runId: 'mock-run' });
+    expect(await recovery.run()).toEqual({ checked: 1, dispatched: 1, exhausted: 0 });
+    expect(store.markDispatchExhausted).not.toHaveBeenCalled();
+    expect(dispatchVideoCompletion).toHaveBeenCalledTimes(1);
     expect(dispatchVideoCompletion).toHaveBeenCalledWith(job);
+  });
+  test('a rejected handoff does not count as an acknowledged dispatch', async () => {
+    const job = { id: payload.jobId, user_id: 'owner', prediction_id: 'pred1' };
+    store.listDispatchExhaustedJobs.mockResolvedValueOnce([]);
+    store.listUndispatchedVideoJobs.mockResolvedValueOnce([job]);
+    dispatchVideoCompletion.mockResolvedValueOnce({ dispatched: false, errorClass: 'NETWORK_ERROR' });
+    expect(await recovery.run()).toEqual({ checked: 1, dispatched: 0, exhausted: 0 });
+    expect(dispatchVideoCompletion).toHaveBeenCalledWith(job);
+    expect(store.markDispatchExhausted).not.toHaveBeenCalled();
   });
 });

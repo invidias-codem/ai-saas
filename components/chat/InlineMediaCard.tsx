@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import Image from "next/image";
 import { MediaEnvelope } from "@/lib/media/envelope";
 import { GenerationLoading, GenerationError, GenerationEmpty } from "@/components/media/GenerationStates";
@@ -32,7 +32,7 @@ export function InlineMediaCard({ envelope, allowGif }: { envelope: MediaEnvelop
     return <ImageGrid urls={envelope.urls ?? []} />;
   }
 
-  return <AsyncMedia allowGif={allowGif} envelope={envelope} />;
+  return <AsyncMedia key={envelope.pollUrl} allowGif={allowGif} envelope={envelope} />;
 }
 
 function ImageGrid({ urls }: { urls: string[] }) {
@@ -61,67 +61,84 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
   const [error, setError] = useState<string | null>(
     envelope.pollUrl ? null : "Missing poll URL for media generation."
   );
-  const [pollCount, setPollCount] = useState(0);
-  // Effect-local ref counter — updating it does NOT restart the effect,
-  // so a pending fetch/response is never invalidated by a counter change.
-  const pollCountRef = useRef(0);
-
-  const MAX_POLL_ATTEMPTS = 80; // ~4 minutes at 3s intervals
 
   useEffect(() => {
-    if (!envelope.pollUrl) return;
-    pollCountRef.current = 0; // reset on new poll URL
+    const urlToCheck = envelope.pollUrl;
+    if (!urlToCheck) return;
 
-    let cancelled = false;
-    const interval = setInterval(async () => {
-      if (cancelled) return;
+    // Keep the original four-minute UI budget even when a request hangs.
+    const controller = new AbortController();
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let attempts = 0;
+    let transientFailures = 0;
+    const deadline = setTimeout(delay, 240_000);
 
-      // Stop polling if we've exceeded the maximum attempts
-      pollCountRef.current += 1;
-      if (pollCountRef.current > MAX_POLL_ATTEMPTS) {
-        if (cancelled) return;
-        setStatus("delayed");
-        setError("Generation is taking longer than expected. You can close this page and return later — your result will be ready when complete.");
-        clearInterval(interval);
-        return;
-      }
+    function stop() {
+      closed = true;
+      clearTimeout(timer);
+      clearTimeout(deadline);
+      controller.abort();
+    }
 
+    function delay() {
+      if (closed) return;
+      stop();
+      setError("This is taking longer than expected. Reopen this note to check the same request.");
+      setStatus("delayed");
+    }
+
+    async function poll() {
+      if (closed || !urlToCheck) return;
+      attempts += 1;
+      let retryable = true;
       try {
-        const res = await fetch(envelope.pollUrl!);
-        if (!res.ok) throw new Error('Media status unavailable');
+        const res = await fetch(urlToCheck, { signal: controller.signal });
+        retryable = res.status === 429 || res.status >= 500;
+        if (!res.ok) throw new Error("Media status unavailable");
         const prediction: PolledPrediction = await res.json();
 
+        if (closed) return;
+        transientFailures = 0;
         switch (prediction.status) {
-          case "succeeded":
-            if (cancelled) return;
-            setUrl(singleOutput(prediction));
+          case "succeeded": {
+            const output = singleOutput(prediction);
+            if (!output) throw new Error("Missing media output");
+            stop();
+            setUrl(output);
             setDownloadUrl(prediction.downloadUrl ?? null);
             setStatus("succeeded");
-            clearInterval(interval);
-            break;
+            return;
+          }
           case "failed":
           case "canceled":
-            if (cancelled) return;
+            stop();
             setError(prediction.error?.detail || "Generation failed.");
             setStatus("failed");
-            clearInterval(interval);
-            break;
+            return;
           case "starting":
           case "processing":
-            break;
+            if (attempts >= 80) return delay();
+            timer = setTimeout(poll, Math.min(12_000, 3_000 * (1 + Math.floor(attempts / 5))));
+            return;
+          default:
+            throw new Error("Unknown media status");
         }
-      } catch (e: any) {
-        if (cancelled) return;
-        setError("Failed to check generation status.");
+      } catch {
+        if (closed) return;
+        if (retryable && attempts < 80 && transientFailures < 2) {
+          transientFailures += 1;
+          timer = setTimeout(poll, 3_000 * 2 ** transientFailures);
+          return;
+        }
+        stop();
+        setError("Failed to check generation status. Reopen this note to check again.");
         setStatus("failed");
-        clearInterval(interval);
       }
-    }, 3000);
+    }
 
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
+    timer = setTimeout(poll, 3_000);
+    return stop;
   }, [envelope.pollUrl]);
 
   if (status === "failed") {
