@@ -38,7 +38,7 @@ function request(path: string) {
   return runProxy(auth, req);
 }
 
-it.each(['/api/admin', '/trpc/private', '/api/code-builder/stream', '/api/memory/private', '/api/webhooks/apify-admin', '/api/webhooks/apify/private'])(
+it.each(['/api/admin', '/api/code', '/trpc/private', '/api/code-builder/stream', '/api/memory/private', '/api/webhooks/apify-admin', '/api/webhooks/apify/private'])(
   'rejects unauthenticated protected endpoint %s with JSON, not a redirect', async path => {
     const response = await request(path);
     expect(response.status).toBe(401);
@@ -71,7 +71,7 @@ it('passes an authenticated protected page to locale middleware', async () => {
   expect(redirectToSignIn).not.toHaveBeenCalled();
 });
 
-it.each(['/api/guest-chat', '/api/v1/models', '/api/code', '/en/docs', '/api/webhooks/apify']) (
+it.each(['/api/guest-chat', '/api/v1/models', '/api/guest/code', '/en/docs', '/api/webhooks/apify']) (
   'passes public route %s without requiring Clerk identity', async path => {
     const response = await request(path);
     expect(response.headers.get('x-middleware-next')).toBe('1');
@@ -111,13 +111,11 @@ it('fails closed when the Clerk boundary throws', async () => {
   await expect(request('/api/admin')).rejects.toBe(failure);
 });
 
-// Known production defects: expected-failure assertions keep the desired security
-// contract visible and fail on an unexpected pass, requiring removal after repair.
 it('requires authentication for non-English protected pages', async () => {
   expect((await request('/fr/settings')).status).toBe(307);
   expect(auth).toHaveBeenCalledTimes(1);
 });
-it.failing('never lets the desktop flag bypass protected APIs in production', async () => {
+it('never lets the desktop flag bypass protected APIs in production', async () => {
   process.env.NEXT_PUBLIC_IS_DESKTOP = 'true';
   expect((await request('/api/admin')).status).toBe(401);
   expect(auth).toHaveBeenCalledTimes(1);

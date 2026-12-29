@@ -1,95 +1,31 @@
 // app/api/code/route.ts
 //
 // Phase 2 refactor: atomic thin transport.
-// Route now owns ONLY: custom file validation + direct execution sandbox.
+// Route now owns ONLY: authenticated generation transport and file validation.
 // Everything else (auth, rate-limit, context, billing, execution, post-gen, response) is delegated.
 import { NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { runCodeEngine } from '@/lib/llm/codeEngine';
-import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold, Part } from "@google/generative-ai";
-import { validateRequestSize, ValidationError, fileUploadSchema } from '@/lib/security/inputValidation';
+import type { Part } from "@google/generative-ai";
+import { ValidationError, fileUploadSchema } from '@/lib/security/inputValidation';
 import { CODE_MODELS } from '@/lib/llm/codeModels';
 import { setupUcolSession } from '@/lib/ucol/sessionHandler';
 import { runRuntimeBridge } from '@/lib/ucol/runtimeBridge';
-import { isolatedRunner } from '@/lib/execution/isolatedRunner';
+import { AuthenticationError, AuthorizationError, handleAuthError } from '@/lib/security/apiAuth';
 import type { FileAttachmentInput } from '@/lib/types/attachments';
 
 export const runtime = 'nodejs';
 
 export async function POST(req: Request) {
   try {
-    // --- Direct execution path (before auth) --------------------------
-    const bypassToken = process.env.LATTICE_CODE_BYPASS_TOKEN;
-    const isDevBypass = !!bypassToken && process.env.NODE_ENV !== 'production';
-
-    const contentType = req.headers.get('content-type') || '';
-    let executeBody: { code?: string; language?: string; timeoutMs?: number; workflow?: boolean } | null = null;
-    if (contentType.includes('application/json')) {
-      try {
-        executeBody = await req.json();
-      } catch {
-        executeBody = null;
-      }
+    // Generation only. No bearer, development token or user session grants
+    // authority to execute a submitted program on this host.
+    const payload: unknown = await req.json().catch(() => null);
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return NextResponse.json({ error: 'Expected a JSON object' }, { status: 400 });
     }
-
-    if (executeBody && executeBody.code && typeof executeBody.code === 'string') {
-      if (isDevBypass) {
-        const provided = req.headers.get('x-lattice-bypass');
-        if (!provided || provided !== bypassToken) {
-          return new Response(JSON.stringify({ error: 'Missing bypass token' }), { status: 401 });
-        }
-      }
-
-      const language = (executeBody.language === 'python' || executeBody.language === 'javascript' || executeBody.language === 'typescript' || executeBody.language === 'sh')
-        ? executeBody.language
-        : 'typescript';
-      const timeoutMs = typeof executeBody.timeoutMs === 'number' ? executeBody.timeoutMs : 10_000;
-
-      const traceId = req.headers.get('x-lattice-trace-id') || randomUUID();
-
-      let executionResult: { executionId: string; exitCode: number | null; stdout: string; stderr: string; timedOut: boolean; durationMs: number } | null = null;
-
-      executionResult = await isolatedRunner.execute({
-        code: executeBody.code as string,
-        language,
-        timeoutMs,
-        traceId,
-        env: {
-          LATTICE_WORKSPACE_ID: 'direct',
-          LATTICE_USER_ID: 'direct',
-        },
-      });
-
-      const responseBody: any = { ...executionResult };
-
-      if (executeBody.workflow) {
-        const { durableEngine } = await import('@/lib/ucol/runtime/durableEngine');
-        const context = await durableEngine.startWorkflow('execute', {
-          code: executeBody.code as string,
-          language,
-          timeoutMs,
-        });
-
-        await durableEngine.executeStep(context, async () => {
-          return executionResult;
-        });
-
-        return new Response(JSON.stringify({ workflowId: context.workflowId, ...responseBody }), {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Lattice-Trace-Id': traceId,
-          },
-        });
-      }
-
-      return new Response(JSON.stringify(responseBody), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Lattice-Trace-Id': traceId,
-        },
-      });
+    if ('code' in payload || 'workflow' in payload) {
+      return NextResponse.json({ error: 'Direct execution is disabled' }, { status: 403 });
     }
 
     // --- Phase 2: session bootstrap ----------------------------------
@@ -100,12 +36,16 @@ export async function POST(req: Request) {
         maxRequestSizeBytes: 10 * 1024 * 1024,
         surface: 'api',
         strictValidation: true,
-        requestBody: executeBody ?? undefined,
+        requestBody: payload,
       });
-    } catch (sessionErr: any) {
+    } catch (sessionErr) {
+      if (sessionErr instanceof AuthenticationError || sessionErr instanceof AuthorizationError) {
+        return handleAuthError(sessionErr);
+      }
+      if (sessionErr instanceof ValidationError) throw sessionErr;
       console.error('[code] session bootstrap failed', sessionErr);
       return NextResponse.json(
-        { error: 'Session setup failed', details: sessionErr?.message || String(sessionErr) },
+        { error: 'Session setup failed' },
         { status: 500 }
       );
     }
@@ -120,7 +60,7 @@ export async function POST(req: Request) {
       activeRepo,
     } = body;
 
-    let modelConfig = CODE_MODELS[model] || CODE_MODELS.fast;
+    const modelConfig = CODE_MODELS[model] || CODE_MODELS.fast;
 
     // --- Custom file validation (code-specific) -----------------------
     if (fileData) {
