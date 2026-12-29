@@ -79,7 +79,7 @@ export async function recordVideoDispatch(job: VideoJob, runId: string, leaseTok
   let query = videoDb().from('video_generation_jobs').update(updates)
     .eq('id', job.id).eq('user_id', job.user_id).is('trigger_run_id', null);
   if (leaseToken) {
-    query = query.is('dispatch_lease_token', leaseToken)
+    query = query.eq('dispatch_lease_token', leaseToken)
       .or(`dispatch_lease_expires_at.is.null,dispatch_lease_expires_at.gt.${now.toISOString()}`);
   }
   const { data, error } = await query.select('id').maybeSingle();
@@ -99,11 +99,18 @@ export async function claimVideoDispatch(job: VideoJob, ttlSeconds = 120): Promi
   const leaseToken = randomUUID();
   const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
 
+  // Read the persisted counter fresh — never trust a stale caller snapshot.
+  const { data: current } = await videoDb().from('video_generation_jobs')
+    .select('dispatch_attempts')
+    .eq('id', job.id).eq('user_id', job.user_id).maybeSingle();
+  const attempts = current?.dispatch_attempts ?? 0;
+  if (attempts >= 10) return null;
+
   const { data, error } = await videoDb().from('video_generation_jobs')
     .update({
       dispatch_lease_token: leaseToken,
       dispatch_lease_expires_at: expiresAt.toISOString(),
-      dispatch_attempts: (job.dispatch_attempts ?? 0) + 1,
+      dispatch_attempts: attempts + 1,
       last_dispatch_at: now.toISOString(),
       updated_at: now.toISOString(),
     })
@@ -176,7 +183,8 @@ export async function markDispatchExhausted(job: VideoJob) {
     updated_at: now.toISOString(),
   }).eq('id', job.id).eq('user_id', job.user_id)
     .in('status', ['starting', 'processing', 'persisting'])
-    .is('dispatch_lease_token', null)
+    // An expired lease (even non-null) means the owning worker is gone —
+    // recovery may reclaim the job. Only an unexpired live lease blocks failure.
     .or(`dispatch_lease_expires_at.is.null,dispatch_lease_expires_at.lt.${now.toISOString()}`);
   if (error) throw error;
 }

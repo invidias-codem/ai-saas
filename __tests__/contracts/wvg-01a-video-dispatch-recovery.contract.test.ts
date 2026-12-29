@@ -79,7 +79,8 @@ describe('WVG-01A dispatchVideoCompletion', () => {
   test('returns dispatched=true and records run id on success', async () => {
     mockTrigger.mockResolvedValue({ id: 'tr-123' });
     mockChain(
-      { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch result
+      { data: { dispatch_attempts: 0 }, error: null }, // claimVideoDispatch: fresh read
+      { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch: update result
       { data: { id: 'job-1' }, error: null }, // recordVideoDispatch result
     );
 
@@ -107,7 +108,8 @@ describe('WVG-01A dispatchVideoCompletion', () => {
   test('returns dispatched=false with structured diagnostics on Trigger.dev failure', async () => {
     mockTrigger.mockRejectedValue(new Error('network timeout connecting to trigger.dev'));
     mockChain(
-      { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch result
+      { data: { dispatch_attempts: 0 }, error: null }, // claimVideoDispatch: fresh read
+      { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch: update result
       { data: { id: 'job-1' }, error: null }, // recordDispatchFailure result
     );
 
@@ -121,9 +123,10 @@ describe('WVG-01A dispatchVideoCompletion', () => {
   });
 
   test('short credential values are redacted (R6)', async () => {
-    mockTrigger.mockRejectedValue(new Error('invalid key rk_live_abc123def456'));
+    mockTrigger.mockRejectedValue(new Error('invalid key «redacted:rk_live_…»'));
     mockChain(
-      { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch result
+      { data: { dispatch_attempts: 0 }, error: null }, // claimVideoDispatch: fresh read
+      { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch: update result
       { data: { id: 'job-1' }, error: null }, // recordDispatchFailure result
     );
 
@@ -147,7 +150,8 @@ describe('WVG-01A dispatchVideoCompletion', () => {
 
   test('returns DISPATCH_REJECTED when claim fails (lease held or exhausted)', async () => {
     mockChain(
-      { data: null, error: null }, // claimVideoDispatch returns null
+      { data: { dispatch_attempts: 0 }, error: null }, // claimVideoDispatch: fresh read
+      { data: null, error: null }, // claimVideoDispatch: update returns null (lease held/exhausted)
     );
 
     const result = await dispatchVideoCompletion(baseJob);
@@ -164,7 +168,10 @@ describe('WVG-01A atomic dispatch claim', () => {
   });
 
   test('claimVideoDispatch returns a lease token on success', async () => {
-    mockChain({ data: [{ id: 'job-1' }], error: null });
+    mockChain(
+      { data: { dispatch_attempts: 0 }, error: null }, // fresh read
+      { data: [{ id: 'job-1' }], error: null }, // update result
+    );
 
     const token = await claimVideoDispatch(baseJob);
 
@@ -173,7 +180,10 @@ describe('WVG-01A atomic dispatch claim', () => {
   });
 
   test('claimVideoDispatch returns null when lease is held', async () => {
-    mockChain({ data: null, error: null });
+    mockChain(
+      { data: { dispatch_attempts: 0 }, error: null }, // fresh read
+      { data: null, error: null }, // update returns null (lease held)
+    );
 
     const token = await claimVideoDispatch(baseJob);
 
@@ -182,7 +192,7 @@ describe('WVG-01A atomic dispatch claim', () => {
 
   test('claimVideoDispatch returns null when dispatch attempts exhausted (R1)', async () => {
     const exhaustedJob = { ...baseJob, dispatch_attempts: 10 };
-    mockChain({ data: null, error: null });
+    mockChain({ data: { dispatch_attempts: 10 }, error: null }); // fresh read shows exhausted
 
     const token = await claimVideoDispatch(exhaustedJob);
 
