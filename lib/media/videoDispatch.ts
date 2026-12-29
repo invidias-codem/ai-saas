@@ -19,9 +19,14 @@ const DISPATCH_ERROR_CLASSES = [
 
 function sanitizeDispatchError(error: unknown): { errorClass: string; errorMessage: string } {
   if (error instanceof Error) {
-    const message = error.message
+    let message = error.message
+      // Redact short bearer/API key patterns (sk-, rk-, pk-, etc.) BEFORE long-token redaction
+      .replace(/\b(sk|rk|pk|rk_live|sk_live|replicate|trigger)[A-Za-z0-9_\-\.]{8,}/gi, '[key-redacted]')
+      // Redact Authorization header values
+      .replace(/Bearer\s+[A-Za-z0-9_\-\.]{8,}/gi, 'Bearer [redacted]')
+      // Redact long tokens/hostnames (20+ chars)
       .replace(/[A-Za-z0-9_\-\.]{20,}/g, '[redacted]')
-      // Redact hostnames and service names that may contain identifying info.
+      // Redact hostnames and service names
       .replace(/trigger\.dev/gi, '[service]')
       .replace(/api\.[a-z0-9.\-]+\.[a-z]+/gi, '[api-host]');
     const className = error.constructor.name

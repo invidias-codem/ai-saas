@@ -51,7 +51,7 @@ function ImageGrid({ urls }: { urls: string[] }) {
 }
 
 function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?: boolean }) {
-  const [status, setStatus] = useState<"processing" | "succeeded" | "failed">(
+  const [status, setStatus] = useState<"processing" | "succeeded" | "failed" | "delayed">(
     envelope.pollUrl ? "processing" : "failed"
   );
   const [url, setUrl] = useState<string | null>(null);
@@ -61,6 +61,9 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
   const [error, setError] = useState<string | null>(
     envelope.pollUrl ? null : "Missing poll URL for media generation."
   );
+  const [pollCount, setPollCount] = useState(0);
+
+  const MAX_POLL_ATTEMPTS = 80; // ~4 minutes at 3s intervals
 
   useEffect(() => {
     if (!envelope.pollUrl) return;
@@ -68,6 +71,16 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
     let cancelled = false;
     const interval = setInterval(async () => {
       try {
+        // Stop polling if we've exceeded the maximum attempts
+        if (pollCount >= MAX_POLL_ATTEMPTS) {
+          if (cancelled) return;
+          setStatus("delayed");
+          setError("Generation is taking longer than expected. You can close this page and return later — your result will be ready when complete.");
+          clearInterval(interval);
+          return;
+        }
+        setPollCount((c) => c + 1);
+
         const res = await fetch(envelope.pollUrl!);
         if (!res.ok) throw new Error('Media status unavailable');
         const prediction: PolledPrediction = await res.json();
@@ -103,10 +116,14 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
       cancelled = true;
       clearInterval(interval);
     };
-  }, [envelope.pollUrl]);
+  }, [envelope.pollUrl, pollCount]);
 
   if (status === "failed") {
     return <GenerationError message={error ?? "Generation failed."} />;
+  }
+
+  if (status === "delayed") {
+    return <GenerationLoading accent={envelope.type === "video" ? "pink" : "emerald"} title={envelope.type === "video" ? "Creating your video..." : "Composing your track..."} subtitle={error ?? "Generation is delayed. You can close this page and return later."} />;
   }
 
   if (status === "succeeded" && url) {

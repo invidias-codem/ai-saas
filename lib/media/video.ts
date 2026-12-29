@@ -87,6 +87,11 @@ export async function createVideoPrediction(
     }
     const prediction = toVideoPrediction(reservation.job);
     if (!['succeeded', 'failed', 'canceled'].includes(reservation.job.status)) {
+      // Duplicate replay: respect dispatch ceiling and lease — never bypass retry limits.
+      if ((reservation.job.dispatch_attempts ?? 0) >= 10 || reservation.job.dispatch_lease_token) {
+        return { predictionId: prediction.id, status: prediction.status,
+          pollUrl: `/api/video/predictions/${prediction.id}`, prediction };
+      }
       await dispatchVideoCompletion(reservation.job);
     }
     return { predictionId: prediction.id, status: prediction.status,

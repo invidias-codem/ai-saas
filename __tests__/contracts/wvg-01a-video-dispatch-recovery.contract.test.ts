@@ -1,6 +1,7 @@
 // WVG-01A regression tests — video completion pipeline recovery.
 // Covers: dispatch diagnostics, atomic claim/lease, idempotent recovery,
-// bounded dispatch attempts, read-only status endpoint.
+// bounded dispatch attempts, exhausted dispatch transition, read-only status
+// endpoint, short-credential redaction.
 jest.mock('@/lib/supabaseClient', () => ({
   supabaseAdmin: {
     from: jest.fn(),
@@ -26,9 +27,12 @@ import {
 } from '@/lib/media/videoDispatch';
 import {
   claimVideoDispatch,
-  releaseVideoDispatch,
-  recordDispatchFailure,
+  listDispatchExhaustedJobs,
   listUndispatchedVideoJobs,
+  markDispatchExhausted,
+  recordDispatchFailure,
+  recordVideoDispatch,
+  releaseVideoDispatch,
   type VideoJob,
 } from '@/lib/media/videoStore';
 
@@ -51,11 +55,13 @@ const baseJob: VideoJob = {
 // Build a fluent mock chain: from() -> method() -> method() -> ... -> resolve
 function mockChain(finalResult: any) {
   const chain: any = {};
-  const methods = ['select', 'update', 'insert', 'upsert', 'eq', 'neq', 'is', 'not', 'in', 'lte', 'gte', 'or', 'order', 'limit', 'maybeSingle', 'single', 'delete'];
+  const methods = ['select', 'update', 'insert', 'upsert', 'eq', 'neq', 'is', 'not', 'in', 'lte', 'gte', 'gt', 'or', 'order', 'limit', 'maybeSingle', 'single', 'delete'];
   let current = chain;
   methods.forEach((m) => {
     current[m] = jest.fn().mockReturnValue(current);
   });
+  // Make the chain thenable so `await chain` resolves like a Supabase query
+  chain.then = (onFulfilled: (result: any) => void) => onFulfilled(finalResult);
   current.resolve = jest.fn().mockResolvedValue(finalResult);
   // Alias .resolve as the terminal call used by Supabase JS v2
   current.maybeSingle = current.resolve;
@@ -108,6 +114,17 @@ describe('WVG-01A dispatchVideoCompletion', () => {
     expect(result.errorMessage).toContain('[service]');
   });
 
+  test('short credential values are redacted (R6)', async () => {
+    mockTrigger.mockRejectedValue(new Error('invalid key rk_live_abc123def456'));
+    mockChain({ error: null });
+
+    const result = await dispatchVideoCompletion(baseJob);
+
+    expect(result.dispatched).toBe(false);
+    expect(result.errorMessage).not.toContain('rk_live');
+    expect(result.errorMessage).toContain('[key-redacted]');
+  });
+
   test('already dispatched returns true without calling Trigger.dev', async () => {
     const alreadyDispatched = { ...baseJob, trigger_run_id: 'tr-existing' };
     const result = await dispatchVideoCompletion(alreadyDispatched);
@@ -140,6 +157,15 @@ describe('WVG-01A atomic dispatch claim', () => {
     expect(token).toBeNull();
   });
 
+  test('claimVideoDispatch returns null when dispatch attempts exhausted (R1)', async () => {
+    const exhaustedJob = { ...baseJob, dispatch_attempts: 10 };
+    mockChain({ data: null, error: null });
+
+    const token = await claimVideoDispatch(exhaustedJob);
+
+    expect(token).toBeNull();
+  });
+
   test('recordDispatchFailure completes without throwing', async () => {
     mockChain({ error: null });
 
@@ -152,6 +178,46 @@ describe('WVG-01A atomic dispatch claim', () => {
     mockChain({ error: null });
 
     await expect(releaseVideoDispatch(baseJob, 'lease-token')).resolves.toBeUndefined();
+  });
+
+  test('recordVideoDispatch records run id under lease (R4)', async () => {
+    mockChain({ error: null });
+
+    await expect(
+      recordVideoDispatch(baseJob, 'tr-123', 'lease-token'),
+    ).resolves.toBeUndefined();
+  });
+
+  test('recordVideoDispatch records run id without lease (submission path)', async () => {
+    mockChain({ error: null });
+
+    await expect(
+      recordVideoDispatch(baseJob, 'tr-123'),
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe('WVG-01A exhausted dispatch handling (R1)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test('listDispatchExhaustedJobs returns jobs above ceiling', async () => {
+    mockChain({ data: [{ ...baseJob, dispatch_attempts: 11 }], error: null });
+
+    const jobs = await listDispatchExhaustedJobs();
+
+    expect(jobs.length).toBe(1);
+    expect(jobs[0].dispatch_attempts).toBe(11);
+
+    const gtCalls = (mockFrom().gt as jest.Mock).mock.calls;
+    expect(gtCalls.some((call) => call[0] === 'dispatch_attempts' && call[1] === 9)).toBe(true);
+  });
+
+  test('markDispatchExhausted transitions job to failed', async () => {
+    mockChain({ error: null });
+
+    await expect(markDispatchExhausted(baseJob)).resolves.toBeUndefined();
   });
 });
 

@@ -70,10 +70,17 @@ export async function attachVideoPrediction(job: VideoJob, predictionId: string)
   return existing;
 }
 
-export async function recordVideoDispatch(job: VideoJob, runId: string) {
-  const { error } = await videoDb().from('video_generation_jobs')
-    .update({ trigger_run_id: runId, updated_at: new Date().toISOString() })
+export async function recordVideoDispatch(job: VideoJob, runId: string, leaseToken?: string) {
+  const updates: Record<string, unknown> = {
+    trigger_run_id: runId,
+    updated_at: new Date().toISOString(),
+  };
+  let query = videoDb().from('video_generation_jobs').update(updates)
     .eq('id', job.id).eq('user_id', job.user_id).is('trigger_run_id', null);
+  if (leaseToken) {
+    query = query.eq('dispatch_lease_token', leaseToken);
+  }
+  const { error } = await query;
   if (error) throw error;
 }
 
@@ -82,10 +89,15 @@ export async function claimVideoDispatch(job: VideoJob, ttlSeconds = 120): Promi
   const now = new Date();
   const leaseToken = randomUUID();
   const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
+  const currentAttempts = job.dispatch_attempts ?? 0;
+
+  // Ceiling exceeded: abandon this job, do not retry dispatch.
+  if (currentAttempts >= 10) return null;
+
   const { data, error } = await videoDb().from('video_generation_jobs').update({
     dispatch_lease_token: leaseToken,
     dispatch_lease_expires_at: expiresAt.toISOString(),
-    dispatch_attempts: (job.dispatch_attempts ?? 0) + 1,
+    dispatch_attempts: currentAttempts + 1,
     last_dispatch_at: now.toISOString(),
     updated_at: now.toISOString(),
   }).eq('id', job.id).eq('user_id', job.user_id)
@@ -132,6 +144,28 @@ export async function listUndispatchedVideoJobs(): Promise<VideoJob[]> {
   return data as VideoJob[];
 }
 
+/** Find jobs whose dispatch attempts are exhausted but still stuck in non-terminal status. */
+export async function listDispatchExhaustedJobs(): Promise<VideoJob[]> {
+  const { data, error } = await videoDb().from('video_generation_jobs').select('*')
+    .is('trigger_run_id', null).not('prediction_id', 'is', null)
+    .in('status', ['starting', 'processing', 'persisting'])
+    .gt('dispatch_attempts', 9)
+    .order('created_at').limit(100);
+  if (error) throw error;
+  return data as VideoJob[];
+}
+
+/** Mark a job whose dispatch attempts are exhausted as terminally failed. */
+export async function markDispatchExhausted(job: VideoJob) {
+  const { error } = await videoDb().from('video_generation_jobs').update({
+    status: 'failed',
+    error_message: 'Dispatch attempts exhausted. Generation could not be started. Please try again.',
+    updated_at: new Date().toISOString(),
+  }).eq('id', job.id).eq('user_id', job.user_id)
+    .in('status', ['starting', 'processing', 'persisting']);
+  if (error) throw error;
+}
+
 // Service-role reads ALWAYS carry the authenticated owner, even though RLS is bypassed.
 export async function getOwnedVideoJob(userId: string, key: string, by: 'id' | 'prediction_id' = 'prediction_id') {
   const { data, error } = await videoDb().from('video_generation_jobs')
@@ -159,9 +193,10 @@ export async function failVideoJob(job: VideoJob, message: string, status: 'fail
 export async function claimVideoPersistence(job: VideoJob) {
   const now = new Date();
   const leaseToken = randomUUID();
+  // Storage lease must not exceed completion polling budget (240s).
   const { data, error } = await videoDb().from('video_generation_jobs').update({
     status: 'persisting', lease_token: leaseToken,
-    lease_expires_at: new Date(now.getTime() + 300_000).toISOString(), updated_at: now.toISOString(),
+    lease_expires_at: new Date(now.getTime() + 240_000).toISOString(), updated_at: now.toISOString(),
   }).eq('id', job.id).eq('user_id', job.user_id).not('status', 'in', '(succeeded,failed,canceled)')
     .or(`lease_expires_at.is.null,lease_expires_at.lt.${now.toISOString()}`).select('id').maybeSingle();
   if (error) throw error;

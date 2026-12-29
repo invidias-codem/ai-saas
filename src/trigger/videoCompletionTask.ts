@@ -4,8 +4,11 @@ import {
   claimVideoDispatch,
   failVideoJob,
   getOwnedVideoJob,
+  listDispatchExhaustedJobs,
   listUndispatchedVideoJobs,
+  markDispatchExhausted,
   recordDispatchFailure,
+  recordVideoDispatch,
   releaseVideoDispatch,
   type VideoJob,
 } from '@/lib/media/videoStore';
@@ -15,6 +18,7 @@ import { dispatchVideoCompletion } from '@/lib/media/videoDispatch';
 const payloadSchema = z.object({ jobId: z.string().uuid(), userId: z.string().min(1) }).strict();
 
 const MAX_COMPLETION_ATTEMPTS = 24; // bounded: ~4 minutes of polling at 10s intervals
+const STORAGE_LEASE_TTL_MS = 240_000; // must not exceed completion polling budget
 
 export const videoCompletionTask = task({
   id: 'video-completion',
@@ -53,6 +57,13 @@ export const videoCompletionRecoveryTask = schedules.task({
   id: 'video-completion-recovery',
   cron: '*/2 * * * *',
   run: async () => {
+    // First, terminally fail any jobs whose dispatch attempts are exhausted.
+    const exhausted = await listDispatchExhaustedJobs();
+    for (const job of exhausted) {
+      await markDispatchExhausted(job);
+    }
+
+    // Then attempt dispatch for remaining undispatched jobs.
     const jobs = await listUndispatchedVideoJobs();
     const results = await Promise.allSettled(jobs.map(async (job) => {
       const leaseToken = await claimVideoDispatch(job);
@@ -62,6 +73,9 @@ export const videoCompletionRecoveryTask = schedules.task({
         if (!result.dispatched && result.errorClass && result.errorMessage) {
           await recordDispatchFailure(job, leaseToken, result.errorClass, result.errorMessage);
         }
+        if (result.dispatched) {
+          await recordVideoDispatch(job, result.runId!, leaseToken);
+        }
         return { jobId: job.id, dispatched: result.dispatched, runId: result.runId };
       } finally {
         await releaseVideoDispatch(job, leaseToken);
@@ -70,6 +84,6 @@ export const videoCompletionRecoveryTask = schedules.task({
     const dispatched = results.filter(
       (r) => r.status === 'fulfilled' && (r.value as { dispatched?: boolean }).dispatched === true,
     ).length;
-    return { checked: jobs.length, dispatched };
+    return { checked: jobs.length, dispatched, exhausted: exhausted.length };
   },
 });
