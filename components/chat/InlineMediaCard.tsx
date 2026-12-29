@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { MediaEnvelope } from "@/lib/media/envelope";
 import { GenerationLoading, GenerationError, GenerationEmpty } from "@/components/media/GenerationStates";
@@ -62,25 +62,31 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
     envelope.pollUrl ? null : "Missing poll URL for media generation."
   );
   const [pollCount, setPollCount] = useState(0);
+  // Effect-local ref counter — updating it does NOT restart the effect,
+  // so a pending fetch/response is never invalidated by a counter change.
+  const pollCountRef = useRef(0);
 
   const MAX_POLL_ATTEMPTS = 80; // ~4 minutes at 3s intervals
 
   useEffect(() => {
     if (!envelope.pollUrl) return;
+    pollCountRef.current = 0; // reset on new poll URL
 
     let cancelled = false;
     const interval = setInterval(async () => {
-      try {
-        // Stop polling if we've exceeded the maximum attempts
-        if (pollCount >= MAX_POLL_ATTEMPTS) {
-          if (cancelled) return;
-          setStatus("delayed");
-          setError("Generation is taking longer than expected. You can close this page and return later — your result will be ready when complete.");
-          clearInterval(interval);
-          return;
-        }
-        setPollCount((c) => c + 1);
+      if (cancelled) return;
 
+      // Stop polling if we've exceeded the maximum attempts
+      pollCountRef.current += 1;
+      if (pollCountRef.current > MAX_POLL_ATTEMPTS) {
+        if (cancelled) return;
+        setStatus("delayed");
+        setError("Generation is taking longer than expected. You can close this page and return later — your result will be ready when complete.");
+        clearInterval(interval);
+        return;
+      }
+
+      try {
         const res = await fetch(envelope.pollUrl!);
         if (!res.ok) throw new Error('Media status unavailable');
         const prediction: PolledPrediction = await res.json();
@@ -116,7 +122,7 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
       cancelled = true;
       clearInterval(interval);
     };
-  }, [envelope.pollUrl, pollCount]);
+  }, [envelope.pollUrl]);
 
   if (status === "failed") {
     return <GenerationError message={error ?? "Generation failed."} />;

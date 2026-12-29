@@ -52,20 +52,20 @@ const baseJob: VideoJob = {
   dispatch_attempts: 0,
 };
 
-// Build a fluent mock chain: from() -> method() -> method() -> ... -> resolve
-function mockChain(finalResult: any) {
+// Build a fluent mock chain with sequential results: from() -> method() -> ... -> maybeSingle()
+// Each call to mockChain replaces mockFrom, and results are returned in order via mockResolvedValueOnce.
+function mockChain(...results: any[]) {
   const chain: any = {};
-  const methods = ['select', 'update', 'insert', 'upsert', 'eq', 'neq', 'is', 'not', 'in', 'lte', 'gte', 'gt', 'or', 'order', 'limit', 'maybeSingle', 'single', 'delete'];
+  const methods = ['select', 'update', 'insert', 'upsert', 'eq', 'neq', 'is', 'not', 'in', 'lte', 'gte', 'gt', 'or', 'order', 'limit', 'delete'];
   let current = chain;
   methods.forEach((m) => {
     current[m] = jest.fn().mockReturnValue(current);
   });
-  // Make the chain thenable so `await chain` resolves like a Supabase query
-  chain.then = (onFulfilled: (result: any) => void) => onFulfilled(finalResult);
-  current.resolve = jest.fn().mockResolvedValue(finalResult);
-  // Alias .resolve as the terminal call used by Supabase JS v2
-  current.maybeSingle = current.resolve;
-  current.single = current.resolve;
+  chain.maybeSingle = jest.fn();
+  results.forEach((r) => chain.maybeSingle.mockResolvedValueOnce(r));
+  chain.single = chain.maybeSingle;
+  // Make the chain thenable for Supabase v2 query execution
+  chain.then = (onFulfilled: (result: any) => void) => onFulfilled(results[0]);
   mockFrom.mockReturnValue(chain);
   return chain;
 }
@@ -78,7 +78,10 @@ describe('WVG-01A dispatchVideoCompletion', () => {
 
   test('returns dispatched=true and records run id on success', async () => {
     mockTrigger.mockResolvedValue({ id: 'tr-123' });
-    mockChain({ error: null });
+    mockChain(
+      { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch result
+      { error: null }, // recordVideoDispatch result
+    );
 
     const result = await dispatchVideoCompletion(baseJob);
 
@@ -103,7 +106,10 @@ describe('WVG-01A dispatchVideoCompletion', () => {
 
   test('returns dispatched=false with structured diagnostics on Trigger.dev failure', async () => {
     mockTrigger.mockRejectedValue(new Error('network timeout connecting to trigger.dev'));
-    mockChain({ error: null });
+    mockChain(
+      { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch result
+      { error: null }, // recordDispatchFailure result
+    );
 
     const result = await dispatchVideoCompletion(baseJob);
 
@@ -116,7 +122,10 @@ describe('WVG-01A dispatchVideoCompletion', () => {
 
   test('short credential values are redacted (R6)', async () => {
     mockTrigger.mockRejectedValue(new Error('invalid key rk_live_abc123def456'));
-    mockChain({ error: null });
+    mockChain(
+      { data: [{ id: 'job-1' }], error: null }, // claimVideoDispatch result
+      { error: null }, // recordDispatchFailure result
+    );
 
     const result = await dispatchVideoCompletion(baseJob);
 
@@ -131,6 +140,20 @@ describe('WVG-01A dispatchVideoCompletion', () => {
 
     expect(result.dispatched).toBe(true);
     expect(result.runId).toBe('tr-existing');
+    expect(mockTrigger).not.toHaveBeenCalled();
+    // No claim attempted when already dispatched
+    expect(mockFrom().update).not.toHaveBeenCalled();
+  });
+
+  test('returns DISPATCH_REJECTED when claim fails (lease held or exhausted)', async () => {
+    mockChain(
+      { data: null, error: null }, // claimVideoDispatch returns null
+    );
+
+    const result = await dispatchVideoCompletion(baseJob);
+
+    expect(result.dispatched).toBe(false);
+    expect(result.errorClass).toBe('DISPATCH_REJECTED');
     expect(mockTrigger).not.toHaveBeenCalled();
   });
 });

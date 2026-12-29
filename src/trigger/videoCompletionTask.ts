@@ -1,15 +1,11 @@
 import { task, schedules, wait } from '@trigger.dev/sdk';
 import { z } from 'zod';
 import {
-  claimVideoDispatch,
   failVideoJob,
   getOwnedVideoJob,
   listDispatchExhaustedJobs,
   listUndispatchedVideoJobs,
   markDispatchExhausted,
-  recordDispatchFailure,
-  recordVideoDispatch,
-  releaseVideoDispatch,
   type VideoJob,
 } from '@/lib/media/videoStore';
 import { advanceVideoJob } from '@/lib/media/videoArtifact';
@@ -64,22 +60,12 @@ export const videoCompletionRecoveryTask = schedules.task({
     }
 
     // Then attempt dispatch for remaining undispatched jobs.
+    // dispatchVideoCompletion manages its own dispatch lease — single
+    // authoritative path, no separate claim/release needed here.
     const jobs = await listUndispatchedVideoJobs();
     const results = await Promise.allSettled(jobs.map(async (job) => {
-      const leaseToken = await claimVideoDispatch(job);
-      if (!leaseToken) return { jobId: job.id, dispatched: false, reason: 'lease_held' };
-      try {
-        const result = await dispatchVideoCompletion(job);
-        if (!result.dispatched && result.errorClass && result.errorMessage) {
-          await recordDispatchFailure(job, leaseToken, result.errorClass, result.errorMessage);
-        }
-        if (result.dispatched) {
-          await recordVideoDispatch(job, result.runId!, leaseToken);
-        }
-        return { jobId: job.id, dispatched: result.dispatched, runId: result.runId };
-      } finally {
-        await releaseVideoDispatch(job, leaseToken);
-      }
+      const result = await dispatchVideoCompletion(job);
+      return { jobId: job.id, dispatched: result.dispatched, runId: result.runId };
     }));
     const dispatched = results.filter(
       (r) => r.status === 'fulfilled' && (r.value as { dispatched?: boolean }).dispatched === true,
