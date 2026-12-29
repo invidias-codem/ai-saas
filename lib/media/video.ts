@@ -86,14 +86,7 @@ export async function createVideoPrediction(
       throw new VideoRequestInProgressError('This video request was already submitted. Do not resubmit it with a new key.');
     }
     const prediction = toVideoPrediction(reservation.job);
-    if (!['succeeded', 'failed', 'canceled'].includes(reservation.job.status)) {
-      // Duplicate replay: respect dispatch ceiling and lease — never bypass retry limits.
-      if ((reservation.job.dispatch_attempts ?? 0) >= 10 || reservation.job.dispatch_lease_token) {
-        return { predictionId: prediction.id, status: prediction.status,
-          pollUrl: `/api/video/predictions/${prediction.id}`, prediction };
-      }
-      await dispatchVideoCompletion(reservation.job);
-    }
+    // The recovery task owns retries. A replay only reads the original job.
     return { predictionId: prediction.id, status: prediction.status,
       pollUrl: `/api/video/predictions/${prediction.id}`, prediction };
   }

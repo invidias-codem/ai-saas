@@ -4,6 +4,7 @@ import {
   failVideoJob,
   getOwnedVideoJob,
   listDispatchExhaustedJobs,
+  listInterruptedVideoUploads,
   listUndispatchedVideoJobs,
   markDispatchExhausted,
   type VideoJob,
@@ -14,7 +15,27 @@ import { dispatchVideoCompletion } from '@/lib/media/videoDispatch';
 const payloadSchema = z.object({ jobId: z.string().uuid(), userId: z.string().min(1) }).strict();
 
 const MAX_COMPLETION_ATTEMPTS = 24; // bounded: ~4 minutes of polling at 10s intervals
-const STORAGE_LEASE_TTL_MS = 240_000; // must not exceed completion polling budget
+const MAX_JOB_AGE_MS = 45 * 60_000;
+
+async function timeoutResult(job: VideoJob, message: string) {
+  // A competing uploader may still complete, or its object may need recovery.
+  if (job.status !== 'persisting') await failVideoJob(job, message);
+  const current = await getOwnedVideoJob(job.user_id, job.id, 'id');
+  if (!current) throw new Error('Video job not found after timeout');
+  return { status: current.status };
+}
+
+async function recoverUpload(job: VideoJob) {
+  try {
+    // The existing persisting path claims a lease and checks the bucket first.
+    await advanceVideoJob(job);
+  } catch {
+    console.warn('[VIDEO_STORAGE_RECOVERY_FAILED]', { jobId: job.id });
+    if (Date.now() - Date.parse(job.created_at) >= MAX_JOB_AGE_MS) {
+      await failVideoJob(job, 'The video could not be saved before the recovery deadline.');
+    }
+  }
+}
 
 export const videoCompletionTask = task({
   id: 'video-completion',
@@ -27,13 +48,11 @@ export const videoCompletionTask = task({
       const job = await getOwnedVideoJob(payload.userId, payload.jobId, 'id');
       if (!job) throw new Error('Video job not found');
       if (['succeeded', 'failed', 'canceled'].includes(job.status)) return { status: job.status };
-      if (Date.now() - new Date(job.created_at).getTime() > 45 * 60_000) {
-        await failVideoJob(job, 'Video completion timed out. Please try again.');
-        return { status: 'failed' };
+      if (Date.now() - new Date(job.created_at).getTime() > MAX_JOB_AGE_MS) {
+        return timeoutResult(job, 'Video completion timed out. Please try again.');
       }
       if (attempts >= MAX_COMPLETION_ATTEMPTS) {
-        await failVideoJob(job, 'Video completion exceeded the maximum number of polling attempts.');
-        return { status: 'failed' };
+        return timeoutResult(job, 'Video completion exceeded the maximum number of polling attempts.');
       }
       await advanceVideoJob(job);
       attempts += 1;
@@ -43,7 +62,7 @@ export const videoCompletionTask = task({
   onFailure: async ({ payload: input }) => {
     const payload = payloadSchema.parse(input);
     const job = await getOwnedVideoJob(payload.userId, payload.jobId, 'id');
-    if (job) await failVideoJob(job, 'The video could not be completed and saved. Please try again.');
+    if (job && job.status !== 'persisting') await failVideoJob(job, 'The video could not be completed and saved. Please try again.');
   },
 });
 
@@ -55,8 +74,9 @@ export const videoCompletionRecoveryTask = schedules.task({
   run: async () => {
     // First, terminally fail any jobs whose dispatch attempts are exhausted.
     const exhausted = await listDispatchExhaustedJobs();
+    let failed = 0;
     for (const job of exhausted) {
-      await markDispatchExhausted(job);
+      if (await markDispatchExhausted(job)) failed += 1;
     }
 
     // Then attempt dispatch for remaining undispatched jobs.
@@ -70,6 +90,8 @@ export const videoCompletionRecoveryTask = schedules.task({
     const dispatched = results.filter(
       (r) => r.status === 'fulfilled' && (r.value as { dispatched?: boolean }).dispatched === true,
     ).length;
-    return { checked: jobs.length, dispatched, exhausted: exhausted.length };
+    const uploads = await listInterruptedVideoUploads();
+    await Promise.all(uploads.map(recoverUpload));
+    return { checked: jobs.length, dispatched, exhausted: failed };
   },
 });

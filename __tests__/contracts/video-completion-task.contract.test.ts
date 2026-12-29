@@ -5,6 +5,7 @@ jest.mock('@trigger.dev/sdk', () => ({
 }));
 jest.mock('@/lib/media/videoStore', () => ({
   getOwnedVideoJob: jest.fn(), failVideoJob: jest.fn(), listUndispatchedVideoJobs: jest.fn(),
+  listInterruptedVideoUploads: jest.fn().mockResolvedValue([]),
   listDispatchExhaustedJobs: jest.fn(), markDispatchExhausted: jest.fn(),
 }));
 jest.mock('@/lib/media/videoArtifact', () => ({ advanceVideoJob: jest.fn() }));
@@ -27,6 +28,15 @@ describe('Video completion without a browser', () => {
     expect(store.getOwnedVideoJob).toHaveBeenCalledTimes(2);
     expect(store.getOwnedVideoJob).toHaveBeenCalledWith('owner', payload.jobId, 'id');
     expect(advanceVideoJob).toHaveBeenCalledTimes(1);
+  });
+  test('a recorded run with interrupted persistence uses the existing artifact path', async () => {
+    const job = { id: payload.jobId, user_id: payload.userId, status: 'persisting', trigger_run_id: 'run' };
+    store.listDispatchExhaustedJobs.mockResolvedValueOnce([]);
+    store.listUndispatchedVideoJobs.mockResolvedValueOnce([]);
+    store.listInterruptedVideoUploads.mockResolvedValueOnce([job]);
+    await recovery.run();
+    expect(advanceVideoJob).toHaveBeenCalledWith(job);
+    expect(dispatchVideoCompletion).not.toHaveBeenCalled();
   });
   test('scheduled outbox recovery dispatches recorded jobs after an initial outage', async () => {
     const job = { id: payload.jobId, user_id: 'owner', prediction_id: 'pred1' };

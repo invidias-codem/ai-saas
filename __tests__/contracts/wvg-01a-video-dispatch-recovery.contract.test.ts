@@ -97,6 +97,7 @@ describe('WVG-01A dispatchVideoCompletion', () => {
 
   test('returns dispatched=false with TRIGGER_NOT_CONFIGURED when key missing', async () => {
     (env as any).TRIGGER_SECRET_KEY = '';
+    mockChain({ data: { dispatch_attempts: 0 }, error: null }, { data: { id: baseJob.id }, error: null });
     const result = await dispatchVideoCompletion(baseJob);
 
     expect(result.dispatched).toBe(false);
@@ -199,6 +200,21 @@ describe('WVG-01A atomic dispatch claim', () => {
     expect(token).toBeNull();
   });
 
+  test('the claim is conditional on the count that was actually read', async () => {
+    const chain = mockChain({ data: { dispatch_attempts: 8 }, error: null }, { data: null, error: null });
+    await expect(claimVideoDispatch(baseJob)).resolves.toBeNull();
+    expect(chain.eq).toHaveBeenCalledWith('dispatch_attempts', 8);
+    expect(chain.is).toHaveBeenCalledWith('trigger_run_id', null);
+    expect(chain.in).toHaveBeenCalledWith('status', ['starting', 'processing']);
+  });
+
+  test('a failed counter read never resets the budget or contacts the worker', async () => {
+    const chain = mockChain({ data: null, error: new Error('read failed') });
+    await expect(dispatchVideoCompletion(baseJob)).resolves.toMatchObject({ dispatched: false, errorClass: 'CLAIM_FAILED' });
+    expect(chain.update).not.toHaveBeenCalled();
+    expect(mockTrigger).not.toHaveBeenCalled();
+  });
+
   test('recordDispatchFailure completes without throwing', async () => {
     mockChain({ data: { id: 'job-1' }, error: null });
 
@@ -248,9 +264,16 @@ describe('WVG-01A exhausted dispatch handling (R1)', () => {
   });
 
   test('markDispatchExhausted transitions job to failed', async () => {
-    mockChain({ error: null });
+    const chain = mockChain({ data: { id: baseJob.id }, error: null });
+    await expect(markDispatchExhausted({ ...baseJob, dispatch_attempts: 10 })).resolves.toBe(true);
+    expect(chain.is).toHaveBeenCalledWith('trigger_run_id', null);
+    expect(chain.gt).toHaveBeenCalledWith('dispatch_attempts', 9);
+    expect(chain.in).toHaveBeenCalledWith('status', ['starting', 'processing']);
+  });
 
-    await expect(markDispatchExhausted(baseJob)).resolves.toBeUndefined();
+  test('a stale recovery scan does not count as a terminal transition', async () => {
+    mockChain({ data: null, error: null });
+    await expect(markDispatchExhausted(baseJob)).resolves.toBe(false);
   });
 });
 

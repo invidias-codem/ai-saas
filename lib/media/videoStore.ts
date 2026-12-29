@@ -100,10 +100,12 @@ export async function claimVideoDispatch(job: VideoJob, ttlSeconds = 120): Promi
   const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
 
   // Read the persisted counter fresh — never trust a stale caller snapshot.
-  const { data: current } = await videoDb().from('video_generation_jobs')
+  const { data: current, error: readError } = await videoDb().from('video_generation_jobs')
     .select('dispatch_attempts')
     .eq('id', job.id).eq('user_id', job.user_id).maybeSingle();
-  const attempts = current?.dispatch_attempts ?? 0;
+  if (readError) throw readError;
+  if (!current || !Number.isInteger(current.dispatch_attempts)) return null;
+  const attempts = current.dispatch_attempts;
   if (attempts >= 10) return null;
 
   const { data, error } = await videoDb().from('video_generation_jobs')
@@ -115,7 +117,9 @@ export async function claimVideoDispatch(job: VideoJob, ttlSeconds = 120): Promi
       updated_at: now.toISOString(),
     })
     .eq('id', job.id).eq('user_id', job.user_id)
-    .lte('dispatch_attempts', 9)
+    .is('trigger_run_id', null).not('prediction_id', 'is', null)
+    .in('status', ['starting', 'processing'])
+    .eq('dispatch_attempts', attempts).lte('dispatch_attempts', 9)
     .or(`dispatch_lease_token.is.null,dispatch_lease_expires_at.lt.${now.toISOString()}`)
     .select('id, dispatch_attempts').maybeSingle();
   if (error) throw error;
@@ -152,9 +156,20 @@ export async function recordDispatchFailure(
 export async function listUndispatchedVideoJobs(): Promise<VideoJob[]> {
   const { data, error } = await videoDb().from('video_generation_jobs').select('*')
     .is('trigger_run_id', null).not('prediction_id', 'is', null)
-    .in('status', ['starting', 'processing', 'persisting'])
+    .in('status', ['starting', 'processing'])
     .lte('dispatch_attempts', 9)
     .order('created_at').limit(100);
+  if (error) throw error;
+  return data as VideoJob[];
+}
+
+/** Recovery for uploads is independent of dispatch eligibility and run ID. */
+export async function listInterruptedVideoUploads(): Promise<VideoJob[]> {
+  const now = new Date().toISOString();
+  const { data, error } = await videoDb().from('video_generation_jobs').select('*')
+    .eq('status', 'persisting').not('prediction_id', 'is', null)
+    .or(`lease_expires_at.is.null,lease_expires_at.lt.${now}`)
+    .order('updated_at').limit(5);
   if (error) throw error;
   return data as VideoJob[];
 }
@@ -163,7 +178,7 @@ export async function listUndispatchedVideoJobs(): Promise<VideoJob[]> {
 export async function listDispatchExhaustedJobs(): Promise<VideoJob[]> {
   const { data, error } = await videoDb().from('video_generation_jobs').select('*')
     .is('trigger_run_id', null).not('prediction_id', 'is', null)
-    .in('status', ['starting', 'processing', 'persisting'])
+    .in('status', ['starting', 'processing'])
     .gt('dispatch_attempts', 9)
     .order('created_at').limit(100);
   if (error) throw error;
@@ -177,16 +192,19 @@ export async function listDispatchExhaustedJobs(): Promise<VideoJob[]> {
  */
 export async function markDispatchExhausted(job: VideoJob) {
   const now = new Date();
-  const { error } = await videoDb().from('video_generation_jobs').update({
-    status: 'failed',
+  const { data, error } = await videoDb().from('video_generation_jobs').update({
+    status: 'failed', dispatch_lease_token: null, dispatch_lease_expires_at: null,
     error_message: 'Dispatch attempts exhausted. Generation could not be started. Please try again.',
     updated_at: now.toISOString(),
   }).eq('id', job.id).eq('user_id', job.user_id)
-    .in('status', ['starting', 'processing', 'persisting'])
+    .in('status', ['starting', 'processing'])
+    .is('trigger_run_id', null).not('prediction_id', 'is', null)
+    .gt('dispatch_attempts', 9).is('lease_token', null)
     // An expired lease (even non-null) means the owning worker is gone —
     // recovery may reclaim the job. Only an unexpired live lease blocks failure.
-    .or(`dispatch_lease_expires_at.is.null,dispatch_lease_expires_at.lt.${now.toISOString()}`);
+    .or(`dispatch_lease_expires_at.is.null,dispatch_lease_expires_at.lt.${now.toISOString()}`).select('id').maybeSingle();
   if (error) throw error;
+  return !!data;
 }
 
 // Service-role reads ALWAYS carry the authenticated owner, even though RLS is bypassed.
@@ -231,11 +249,13 @@ export async function claimVideoPersistence(job: VideoJob) {
 }
 
 export async function finishVideoPersistence(job: VideoJob, leaseToken: string, path: string, size: number) {
-  const { error } = await videoDb().from('video_generation_jobs').update({
+  const { data, error } = await videoDb().from('video_generation_jobs').update({
     status: 'succeeded', object_path: path, byte_size: size, error_message: null,
     lease_token: null, lease_expires_at: null, updated_at: new Date().toISOString(),
-  }).eq('id', job.id).eq('user_id', job.user_id).eq('lease_token', leaseToken).eq('status', 'persisting');
+  }).eq('id', job.id).eq('user_id', job.user_id).eq('lease_token', leaseToken).eq('status', 'persisting')
+    .gt('lease_expires_at', new Date().toISOString()).select('id').maybeSingle();
   if (error) throw error;
+  if (!data) throw new Error('Storage lease lost before upload commit');
 }
 
 export async function releaseVideoPersistence(job: VideoJob, leaseToken: string) {

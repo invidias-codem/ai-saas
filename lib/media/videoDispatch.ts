@@ -58,21 +58,24 @@ function sanitizeDispatchError(error: unknown): { errorClass: string; errorMessa
 }
 
 /**
- * Single authoritative dispatch path. Every caller (submission, recovery,
- * duplicate replay) routes through this function. It claims an atomic
+ * Single authoritative dispatch path. Submission and scheduled recovery
+ * both call this function. It claims an atomic
  * dispatch lease before contacting Trigger.dev, records the run ID only
  * while holding the lease, and releases the lease in a finally block.
  */
 export async function dispatchVideoCompletion(job: VideoJob): Promise<DispatchResult> {
   // Already dispatched — no duplicate work.
   if (job.trigger_run_id) return { dispatched: true, runId: job.trigger_run_id };
-  if (!env.TRIGGER_SECRET_KEY) {
-    return { dispatched: false, errorClass: 'TRIGGER_NOT_CONFIGURED', errorMessage: 'Trigger.dev worker is not configured' };
-  }
 
   // Claim atomic lease before dispatching — prevents concurrent duplicate
   // submissions and expired workers from recording stale run IDs.
-  const leaseToken = await claimVideoDispatch(job);
+  let leaseToken: string | null;
+  try {
+    leaseToken = await claimVideoDispatch(job);
+  } catch {
+    console.warn('[VIDEO_COMPLETION_CLAIM_FAILED]', { jobId: job.id });
+    return { dispatched: false, errorClass: 'CLAIM_FAILED', errorMessage: 'Could not claim the completion job.' };
+  }
   if (!leaseToken) {
     return {
       dispatched: false,
@@ -81,15 +84,26 @@ export async function dispatchVideoCompletion(job: VideoJob): Promise<DispatchRe
     };
   }
 
+  let accepted = false;
   try {
+    if (!env.TRIGGER_SECRET_KEY) {
+      // Already-admitted jobs must still consume their bounded recovery budget.
+      const errorClass = 'TRIGGER_NOT_CONFIGURED';
+      const errorMessage = 'Trigger.dev worker is not configured';
+      await recordDispatchFailure(job, leaseToken, errorClass, errorMessage);
+      return { dispatched: false, errorClass, errorMessage };
+    }
     const handle = await tasks.trigger('video-completion', { jobId: job.id, userId: job.user_id }, {
       idempotencyKey: `video-completion:${job.id}`,
     });
+    accepted = true;
     // Record run ID only while holding the current lease (R4).
     await recordVideoDispatch(job, handle.id, leaseToken);
     return { dispatched: true, runId: handle.id };
   } catch (error) {
-    const { errorClass, errorMessage } = sanitizeDispatchError(error);
+    const { errorClass, errorMessage } = accepted
+      ? { errorClass: 'ACKNOWLEDGEMENT_FAILED', errorMessage: 'A run was returned but its ID could not be confirmed.' }
+      : sanitizeDispatchError(error);
     // Record the failure under lease protection so recovery can act on it.
     await recordDispatchFailure(job, leaseToken, errorClass, errorMessage);
     console.warn('[VIDEO_COMPLETION_DISPATCH_FAILED]', { jobId: job.id, errorClass, errorMessage });
