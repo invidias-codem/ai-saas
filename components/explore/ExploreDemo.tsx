@@ -1,185 +1,140 @@
-"use client";
+'use client';
 
-import Link from "next/link";
-import { ArrowRight, Lock, Sparkles } from "lucide-react";
-import {
-    SAMPLE_CONVERSATION,
-    SAMPLE_MEMORY_EDGES,
-    SAMPLE_MEMORY_NODES,
-    SAMPLE_CODE_LOOP,
-    SAMPLE_EXPERT,
-    SAMPLE_MEDIA,
-    SAMPLE_TELEMETRY,
-    type ExploreFeature,
-} from "./explore-config";
+import { useState } from 'react';
+import { Check, ChevronDown, Moon, Orbit, Star } from 'lucide-react';
+import { Signature } from '@/components/marketing/weaver/identity';
+import { StarPoster } from '@/components/marketing/weaver/StarPoster';
+import { eventDetails, type ExploreFeature, type Venue } from './explore-config';
+import s from './tour.module.css';
 
-function UnlockCta({ feature }: { feature: ExploreFeature }) {
-    // "Workspace intelligence" framing per the product vision.
-    return (
-        <div className="mt-6 flex flex-col items-start gap-3 rounded-2xl border border-border bg-chrome p-5">
-            <div className="flex items-center gap-2 text-accent-foreground">
-                <Lock className="h-4 w-4" />
-                <span className="text-sm font-semibold">Premium extension</span>
-            </div>
-            <p className="text-sm text-muted-foreground">
-                {feature.name} is part of the high-compute, specialized Lattice OS extensions.
-                Sign in to activate workspace intelligence and unlock it.
-            </p>
-            <Link href={`/sign-up?redirect_url=/${feature.slug}`}>
-                <span className="inline-flex min-h-11 items-center rounded-full bg-action px-4 py-2 text-sm font-semibold text-action-foreground transition-colors hover:bg-action-hover">
-                    Unlock with workspace intelligence <ArrowRight className="ml-2 h-4 w-4" />
-                </span>
-            </Link>
-        </div>
-    );
+type Sample = { venue: Venue };
+
+function Conversation({ venue }: Sample) {
+  const [short, setShort] = useState(false);
+  const event = eventDetails(venue);
+  return (
+    <div className={s.chat}>
+      <p className={s.prompt}>Invite my neighbors to go stargazing {event.place} this Friday at 9 PM.</p>
+      <div className={s.author}><Signature />Weaver</div>
+      <p aria-live="polite" aria-atomic="true">{short ? event.short : event.invitation}</p>
+      <button type="button" className={s.edit} onClick={() => setShort(!short)}>
+        {short ? 'Show the full draft' : 'Make it shorter'}
+      </button>
+    </div>
+  );
 }
 
-function ConversationDemo() {
-    return (
-        <div className="space-y-4">
-            {SAMPLE_CONVERSATION.map((m, i) => (
-                <div key={i} className={m.role === "user" ? "flex justify-end" : "flex justify-start"}>
-                    <div
-                        className={
-                            m.role === "user"
-                                ? "max-w-[80%] rounded-2xl bg-purple-600 px-4 py-3 text-sm text-white"
-                                : "max-w-[80%] rounded-2xl border border-border bg-card px-4 py-3 text-sm text-foreground"
-                        }
-                    >
-                        <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                            {m.role === "user" ? "You" : "Weaver"}
-                        </p>
-                        {m.text}
-                    </div>
-                </div>
-            ))}
-            <div className="rounded-xl border border-dashed border-border px-4 py-3 text-center text-xs text-muted-foreground">
-                Sign in to continue the conversation — memory carries forward.
-            </div>
-        </div>
-    );
+function Memory({ venue }: Sample) {
+  const [index, setIndex] = useState(0);
+  const event = eventDetails(venue);
+  const facts = [
+    { label: 'Place', value: event.title, source: 'You chose the ' + venue + ' as the meeting spot.' },
+    { label: 'Time', value: event.time, source: 'The invitation sets the time. Moving the meetup leaves it unchanged.' },
+    { label: 'Bring', value: event.gear, source: 'The long draft suggests these items. They’re optional.' },
+  ];
+  const fact = facts[index];
+  return (
+    <div className={s.memory}>
+      <div className={s.author}><Signature />Stargazing night</div>
+      <svg className={s.branches} viewBox="0 0 300 52" preserveAspectRatio="none" aria-hidden="true">
+        {facts.map((entry, i) => (
+          <path key={entry.label} d={`M150 0 C150 26 ${50 + 100*i} 20 ${50 + 100*i} 52`}
+            opacity={i === index ? 1 : .25} vectorEffect="non-scaling-stroke" />
+        ))}
+      </svg>
+      <div className={s.options} role="group" aria-label="Inspect a detail">
+        {facts.map((entry, i) => (
+          <button type="button" key={entry.label} aria-pressed={i === index} onClick={() => setIndex(i)}>{entry.label}</button>
+        ))}
+      </div>
+      <div className={s.fact} aria-live="polite" aria-atomic="true">
+        <h2>{fact.value}</h2>
+        <p>{fact.source}</p>
+      </div>
+    </div>
+  );
 }
 
-function MemoryDemo() {
-    return (
-        <div className="space-y-4">
-            <div className="relative h-64 w-full rounded-2xl border border-border bg-card">
-                <svg viewBox="0 0 100 100" className="h-full w-full">
-                    {SAMPLE_MEMORY_EDGES.map((e, i) => {
-                        const a = SAMPLE_MEMORY_NODES.find((n) => n.id === e.from)!;
-                        const b = SAMPLE_MEMORY_NODES.find((n) => n.id === e.to)!;
-                        return (
-                            <line
-                                key={i}
-                                x1={a.x}
-                                y1={a.y}
-                                x2={b.x}
-                                y2={b.y}
-                                stroke="currentColor"
-                                strokeOpacity={0.25}
-                                strokeWidth={0.5}
-                            />
-                        );
-                    })}
-                    {SAMPLE_MEMORY_NODES.map((n) => (
-                        <g key={n.id}>
-                            <circle cx={n.x} cy={n.y} r={3.2} className="fill-primary" />
-                            <text x={n.x} y={n.y - 5} textAnchor="middle" className="fill-foreground text-[3px]">
-                                {n.label}
-                            </text>
-                        </g>
-                    ))}
-                </svg>
-            </div>
-            <p className="text-xs text-muted-foreground">
-                Read-only sample of the knowledge graph. Live graph reflects your own sessions and facts.
-            </p>
-        </div>
-    );
+function Media({ venue }: Sample) {
+  const [mode, setMode] = useState('Poster');
+  const event = eventDetails(venue);
+  return (
+    <div>
+      <div className={s.options} role="group" aria-label="Choose a format">
+        {['Poster', 'Music brief', 'Video brief'].map(name => (
+          <button key={name} type="button" aria-pressed={mode === name} onClick={() => setMode(name)}>{name}</button>
+        ))}
+      </div>
+      <div className={s.format} aria-live="polite">
+        {mode === 'Poster' ? <StarPoster venue={venue} className={s.poster} /> : (
+          <div className={s.brief}>
+            <span>{mode} · Sample prompt</span>
+            {mode === 'Music brief' ?
+              <p>Set the mood for a small gathering {event.place}. Keep the sound spacious and quiet enough for neighbors to talk while the stars come out.</p> :
+              <p>Open {event.place} at dusk. Tilt up from a paper star map to Saturn and its rings. End on the invitation for Friday at 9 PM.</p>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
-function CodeDemo() {
-    return (
-        <div className="space-y-3">
-            {SAMPLE_CODE_LOOP.map((s, i) => (
-                <div key={i} className="rounded-xl border border-border bg-card p-4">
-                    <div className="mb-1 flex items-center gap-2">
-                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary">
-                            {s.stage}
-                        </span>
-                        <span className="text-xs text-muted-foreground">{s.agent}</span>
-                    </div>
-                    <p className="text-sm text-foreground">{s.text}</p>
-                </div>
-            ))}
-        </div>
-    );
+const objects = [
+  { name: 'Moon', Icon: Moon },
+  { name: 'Saturn', Icon: Orbit },
+  { name: 'Vega', Icon: Star },
+];
+
+function Journal({ venue }: Sample) {
+  const [seen, setSeen] = useState<string[]>(['Moon']);
+  return (
+    <div className={s.journal}>
+      <div><h2>Sky journal</h2><span aria-live="polite">{seen.length} of {objects.length} spotted</span></div>
+      <p>Mark what you can see from the {venue}.</p>
+      {objects.map(({ name, Icon }) => {
+        const marked = seen.includes(name);
+        return (
+          <button key={name} type="button" aria-pressed={marked}
+            onClick={() => setSeen(marked ? seen.filter(item => item !== name) : [...seen, name])}>
+            <Icon size={21} strokeWidth={1.6} aria-hidden="true" />{name}
+            <span>{marked && <Check size={16} aria-hidden="true" />}</span>
+          </button>
+        );
+      })}
+      <details>
+        <summary>See the counter code <ChevronDown size={16} aria-hidden="true" /></summary>
+        <pre><code>{'const count = seen.length;\nconst total = objects.length;\nreturn count + " of " + total + " spotted";'}</code></pre>
+      </details>
+    </div>
+  );
 }
 
-function ExpertDemo() {
-    return (
-        <div className="space-y-4">
-            <div className="rounded-2xl border border-border bg-card p-5">
-                <div className="mb-2 flex items-center gap-2 text-accent-foreground">
-                    <Sparkles className="h-4 w-4" />
-                    <span className="text-sm font-semibold">{SAMPLE_EXPERT.vertical}</span>
-                </div>
-                <p className="text-sm text-muted-foreground">{SAMPLE_EXPERT.blurb}</p>
-                <ul className="mt-3 space-y-1 text-sm text-foreground">
-                    {SAMPLE_EXPERT.capabilities.map((c) => (
-                        <li key={c} className="flex items-center gap-2">
-                            <span className="h-1.5 w-1.5 rounded-full bg-primary" /> {c}
-                        </li>
-                    ))}
-                </ul>
-            </div>
-        </div>
-    );
+function Activity({ venue }: Sample) {
+  const event = eventDetails(venue);
+  const steps = [
+    ['Request', 'Write an invitation', 'The request asks for a draft. It gives no instructions to post it or contact neighbors.'],
+    ['Context', event.title + ' · Friday at 9 PM', 'The selected venue and the original time are included. The sighting checklist is unrelated to this request.'],
+    ['Result', 'Draft only', event.short],
+  ];
+  return (
+    <div className={s.log}>
+      <p>Illustrative trace · No live metrics</p>
+      {steps.map(([label, title, detail], index) => (
+        <details key={label} open={index === 1}>
+          <summary>
+            <span><small>0{index + 1} · {label}</small>{title}</span>
+            <ChevronDown size={18} aria-hidden="true" />
+          </summary>
+          <p>{detail}</p>
+        </details>
+      ))}
+    </div>
+  );
 }
 
-function MediaDemo() {
-    return (
-        <div className="space-y-3">
-            {SAMPLE_MEDIA.map((m, i) => (
-                <div key={i} className="flex items-center gap-3 rounded-xl border border-border bg-card p-4">
-                    <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary">
-                        {m.kind}
-                    </span>
-                    <span className="text-sm text-muted-foreground">{m.prompt}</span>
-                </div>
-            ))}
-        </div>
-    );
-}
+const views = { conversation: Conversation, memory: Memory, media: Media, code: Journal, telemetry: Activity };
 
-function TelemetryDemo() {
-    return (
-        <div className="space-y-3">
-            {SAMPLE_TELEMETRY.map((t, i) => (
-                <div key={i} className="flex items-center justify-between rounded-xl border border-border bg-card p-4">
-                    <div>
-                        <p className="text-sm font-semibold text-foreground">{t.metric}</p>
-                        <p className="text-xs text-muted-foreground">{t.detail}</p>
-                    </div>
-                    <span className="text-lg font-bold text-primary">{t.value}</span>
-                </div>
-            ))}
-        </div>
-    );
-}
-
-export function ExploreDemo({ feature }: { feature: ExploreFeature }) {
-    return (
-        <div className="space-y-6">
-            <div className="rounded-2xl border border-border bg-card/60 p-6">
-                {feature.demoKind === "conversation" && <ConversationDemo />}
-                {feature.demoKind === "memory" && <MemoryDemo />}
-                {feature.demoKind === "code" && <CodeDemo />}
-                {feature.demoKind === "expert" && <ExpertDemo />}
-                {feature.demoKind === "media" && <MediaDemo />}
-                {feature.demoKind === "telemetry" && <TelemetryDemo />}
-            </div>
-            {feature.tier === "premium" && <UnlockCta feature={feature} />}
-        </div>
-    );
+export function ExploreDemo({ feature, venue }: Sample & { feature: ExploreFeature }) {
+  const View = views[feature.slug];
+  return <View venue={venue} />;
 }

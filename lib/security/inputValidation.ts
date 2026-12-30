@@ -1,5 +1,6 @@
 // lib/security/inputValidation.ts
 import { z } from 'zod';
+import { reactionTask } from '@/lib/ucol/routing/adaptiveGeneration';
 
 /**
  * Common validation schemas
@@ -64,12 +65,14 @@ export const imageGenerationSchema = z.object({
 
 // Video/Music generation schemas
 // Accept both "4" and 4 at the wire boundary; UI select values are strings.
-export const videoGenerationSchema = z.object({
+export const videoGenerationSchema = z.union([reactionTask, z.object({
+    format: z.literal('video').optional(),
+    image: z.never().optional(),
     prompt: z.string().min(1).max(5000),
     duration: z.coerce.number().min(1).max(60).optional(),
     aspectRatio: z.enum(["16:9", "9:16", "1:1"]).optional(),
     resolution: z.enum(["720p", "1080p"]).optional(),
-});
+})]);
 
 export const musicGenerationSchema = z.object({
     prompt: z.string().min(1).max(1000),

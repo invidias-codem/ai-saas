@@ -1,18 +1,19 @@
 'use client';
 
-import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
+import { awaitWeaverResult, conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
 import { adaptiveRequest, adaptiveTask, planGeneration } from '@/lib/ucol/routing/adaptiveGeneration';
 import { GenerationPricing } from './ThreadIdentity';
-import { useContext, useRef, useState, type FormEvent } from 'react';
+import { useContext, useEffect, useRef, useState, type FormEvent } from 'react';
 import { formats, generationRequest, type Format } from '@/lib/ucol/routing/generation';
 import type { MediaEnvelope } from '@/lib/media/envelope';
 import {
   imageAmountOptions, imageResolutionOptions, imageModelOptions,
   videoResolutionOptions, videoDurationOptions, videoAspectRatioOptions, type MediaOption,
 } from '@/components/media/config';
+import { GifPhoto, useGifPhoto } from './GifPhoto';
 import { readBuild } from './buildStream';
 
-export type Draft = { prompt: string; format: Format };
+export type Draft = { prompt: string; format: Format; photo?: File };
 const labels = { image: 'Image', video: 'Video', meme: 'Video meme', gif: 'GIF', code: 'Code Builder', music: 'Music' };
 const imageUses = {
   'My own style': '',
@@ -73,20 +74,26 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
   const [error, setError] = useState('');
   const [archive, setArchive] = useState<Blob>();
   const locked = useRef(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), [conversationId]);
   const pricing = useContext(GenerationPricing);
   const adaptive = !!pricing && format !== 'code';
   const [options, setOptions] = useState(() => initialOptions(draft.format, draft.prompt));
   const submission = useRef<{ key: string; id: string } | null>(null);
-  const video = format === 'gif' || format === 'meme' || format === 'video';
+  const photo = useGifPhoto(draft.photo);
+  const photoBlocked = format === 'gif' && (photo.pending || photo.failed);
+  const photoInput = format === 'gif' && photo.image ? { image: photo.image } : {};
+  const reaction = format === 'gif' || format === 'meme';
+  const video = reaction || format === 'video';
   const guidance = format === 'image' ? imageUses[purpose] : direction[format];
   const finalPrompt = [prompt.trim(), guidance].filter(Boolean).join('\n');
-  const reviewed = adaptiveTask.safeParse({ ...options, format, prompt: finalPrompt });
+  const reviewed = adaptiveTask.safeParse({ ...options, ...photoInput, format, prompt: finalPrompt });
   const plan = adaptive && pricing && pricing !== 'unavailable' && reviewed.success && prompt.trim()
     ? planGeneration(reviewed.data, pricing) : null;
 
   function select(name: string, title: string, values: MediaOption[]) {
     return <label>{title}
-      <select value={options[name]} onChange={event => {
+      <select name={name} value={options[name]} onChange={event => {
         const value = event.target.value;
         setOptions(previous => ({ ...previous, [name]: value,
           ...(format === 'video' && name === 'resolution' && value === '1080p' ? { duration: '8' } : {}),
@@ -101,18 +108,29 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (locked.current) return;
+    if (locked.current || photoBlocked) return;
+    if (navigator.onLine === false) {
+      setError('Reconnect to generate media or code. Your request has not been submitted.');
+      return;
+    }
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     if (adaptive && !plan) return;
     if (plan && reviewed.success) {
       const key = JSON.stringify([conversationId, reviewed.data, plan.quote]);
       if (submission.current?.key !== key) submission.current = { key, id: crypto.randomUUID() };
     }
+    const fullBuild = format === 'code' && fields.mode === 'full';
+    const legacyGif = !adaptive && format === 'gif';
+    if (fullBuild || legacyGif) {
+      const key = JSON.stringify([conversationId, format, fields, photoInput, finalPrompt]);
+      if (submission.current?.key !== key) submission.current = { key, id: crypto.randomUUID() };
+    }
     const parsed = plan && reviewed.success
       ? adaptiveRequest.safeParse({ conversationId, confirmed: true, task: reviewed.data,
         quote: plan.quote, requestId: submission.current?.id })
       : generationRequest.safeParse({
-      conversationId, confirmed: true, task: { ...fields, format, prompt: finalPrompt },
+      ...(fullBuild || legacyGif ? { requestId: submission.current?.id } : {}),
+      conversationId, confirmed: true, task: { ...fields, ...photoInput, format, prompt: finalPrompt },
     });
     if (!parsed.success || !prompt.trim()) {
       setError('Check your settings and enter a description of up to ' + limit + ' characters.');
@@ -123,13 +141,19 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
     setPending(true);
     setError('');
     try {
-      const response = await fetch(conversationEndpoint, {
+      const controller = new AbortController();
+      active.current = controller;
+      const submitted = await fetch(conversationEndpoint, {
+        signal: controller.signal,
         method: 'POST', headers: { 'Content-Type': 'application/json', ...operationHeaders('generate') }, body: JSON.stringify(parsed.data),
       });
+      const response = plan?.target === 'image' || fullBuild
+        ? await awaitWeaverResult(submitted, conversationId, controller.signal, fullBuild ? 620 : 160) : submitted;
       if (!response.ok) {
         if (response.headers.get('X-Weaver-Access') === 'premium-required') upgrade();
-        if (response.status === 402 || response.status === 429) submission.current = null;
-        setError(response.status === 409 ? 'This request was submitted or the price changed. Check history before starting a new request.' :
+        if (response.status === 400 || response.status === 402 || response.status === 429) submission.current = null;
+        setError(response.status === 400 && photoInput.image ? 'Check the photo and GIF settings, then try again.' :
+          response.status === 409 ? 'This request was submitted or the price changed. Check history before starting a new request.' :
           response.status === 402 ? 'You need more credits for this request.' :
           response.status === 429 ? 'Too many requests. Wait a moment and try again.' :
           response.status === 403 ? 'Your plan does not allow this request.' :
@@ -178,16 +202,17 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
       </div>
       <div className="review-options">
         {formats.map(item => <button key={item} type="button" aria-pressed={item === format}
-          onClick={() => { setFormat(item); setOptions(initialOptions(item, prompt)); setError(''); }}>{labels[item]}</button>)}
+          onClick={() => { if (item !== 'gif') photo.choose(); setFormat(item); setOptions(initialOptions(item, prompt)); setError(''); }}>{labels[item]}</button>)}
       </div>
-      <label>Description
-        <textarea rows={3} autoFocus value={prompt} required placeholder="Tell me what you have in mind…"
+      {format === 'gif' && <GifPhoto {...photo} />}
+      <label>{photoInput.image ? 'How should the photo move?' : 'Description'}
+        <textarea rows={3} autoFocus value={prompt} required placeholder={photoInput.image ? "Let the waves roll in and loop gently…" : "Tell me what you have in mind…"}
           onChange={e => setPrompt(e.target.value)} />
       </label>
       {context && !prompt.includes(context) && <button className="include-context" type="button"
         onClick={() => setPrompt(prompt.trim() + '\n\n' + context)}>+ Include last exchange for review</button>}
       {format === 'image' && guidance && <p>{guidance}</p>}
-      {direction[format] && <p>{direction[format]} Export MP4 or a looping GIF after rendering.</p>}
+      {direction[format] && <p>{direction[format]} Wan creates about 5 seconds of silent video. Export MP4 or a looping GIF after rendering.</p>}
       <div key={format} className="review-fields">
         {format === 'image' && <>
           <label>Use case
@@ -209,7 +234,7 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
             <Choice title="Model" name="model" options={imageModelOptions} />
           </>}
         </>}
-        {adaptive && video && <>
+        {(adaptive || reaction) && video && <>
           {select('aspectRatio', 'Shape', videoAspectRatioOptions.filter(item => item.value !== '1:1'))}
           {format === 'video' ? <>
             {select('resolution', 'Quality', videoResolutionOptions)}
@@ -217,8 +242,8 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
             {select('audio', 'Audio', [{ value: 'sound', label: 'With sound' }, { value: 'silent', label: 'Silent' }])}
           </> : select('resolution', 'Quality', [{ value: '480p', label: '480p' }, { value: '720p', label: '720p' }])}
         </>}
-        {!adaptive && video && <>
-          <Choice title="Shape" name="aspectRatio" options={videoAspectRatioOptions} initial={format === 'video' ? '16:9' : '9:16'} />
+        {!adaptive && format === 'video' && <>
+          <Choice title="Shape" name="aspectRatio" options={videoAspectRatioOptions} initial="16:9" />
           <Choice title="Length" name="duration" options={videoDurationOptions} />
           <Choice title="Quality" name="resolution" options={videoResolutionOptions} />
         </>}
@@ -233,10 +258,13 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
             : plan.quote.credits + (plan.quote.credits === 1 ? ' credit' : ' credits')}</>
           : !prompt.trim() ? 'Enter a description to see your cost.' : 'Check your settings and description length.'}
       </p>}
+      {pending && (video || format === 'code' || format === 'music' || plan?.target === 'image') && (
+        <p role="status">Creating this can take longer than a chat reply. You only need to submit once.</p>
+      )}
       {error && <p role="alert">{error}</p>}
       <div className="review-actions">
-        {draft.prompt.trim() && <button type="button" onClick={chatOnly}>Send original as chat</button>}
-        <button className="confirm" type="submit" disabled={!prompt.trim() || (adaptive && !plan)}>
+        {!draft.photo && draft.prompt.trim() && <button type="button" onClick={chatOnly}>Send original as chat</button>}
+        <button className="confirm" type="submit" disabled={!prompt.trim() || photoBlocked || (adaptive && !plan)}>
           {pending ? 'Creating…' : 'Generate ' + labels[format]}
         </button>
       </div>

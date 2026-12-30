@@ -10,6 +10,7 @@ export const supportedProvidersSchema = z.enum(['google', 'openai', 'anthropic',
 export type SupportedProvider = z.infer<typeof supportedProvidersSchema>;
 
 export const envSchema = z.object({
+  VERCEL_ENV: z.string().optional(),
   DEPLOYMENT_MODE: z.string().optional(),
   PREFLIGHT_SECRET: z.string().optional(),
   LATTICE_INSTANCE_ID: z.string().uuid().optional(),
@@ -36,6 +37,7 @@ export const envSchema = z.object({
   GOOGLE_API_KEY: z.string().min(1).optional(),
   REPLICATE_API_TOKEN: z.string().min(1).optional(),
   REPLICATE_API_TOKEN_MUSIC: z.string().min(1).optional(),
+  REPLICATE_API_TOKEN_GIF: z.string().trim().optional().transform(value => value || undefined),
   REPLICATE_API_TOKEN_VIDEO: z.string().min(1).optional(),
 
   // NVIDIA NIM (OpenAI-compatible inference)

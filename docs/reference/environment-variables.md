@@ -205,6 +205,15 @@ Replicate token/configuration path for music-related generation flows.
 
 ---
 
+## `REPLICATE_API_TOKEN_GIF`
+### Type
+- Server-only, optional
+
+### Purpose
+Only workers recovering older jobs marked `gif` use this retired key. New Wan submissions and polling use `REPLICATE_API_TOKEN` on Vercel and Trigger.dev. A blank GIF key is ignored.
+
+---
+
 ## `REPLICATE_API_TOKEN_VIDEO`
 ### Type
 - Server-only

@@ -12,6 +12,7 @@ import { POST as music } from '@/app/api/music/route';
 import { POST as chat } from '@/app/api/chat/route';
 import { GET as code } from '@/app/api/code-builder/stream/route';
 
+jest.mock('@/lib/trigger/weaverJobs', () => ({ enqueueFullBuild: jest.fn() }));
 jest.mock('@/lib/ucol/routing/executeAdaptive', () => ({ executeAdaptive: jest.fn() }));
 jest.mock('@/lib/credits', () => ({ hasUnlimitedUsageAccess: jest.fn() }));
 jest.mock('@/lib/supabaseClient', () => ({ supabaseAdmin: { from: jest.fn() } }));
@@ -143,7 +144,9 @@ test.each(['meme', 'gif', 'video', 'music', 'image', 'code'])('one approved %s d
   if (format === 'code') {
     expect(Object.fromEntries(new URL(forwarded.url).searchParams)).toEqual({ mode: 'fast', prompt });
   } else {
-    expect(await forwarded.json()).toEqual(format === 'music' ? { prompt, duration: 15 } : { prompt, ...options });
+    expect(await forwarded.json()).toEqual(format === 'music' ? { prompt, duration: 15 } :
+      format === 'gif' || format === 'meme' ? { format, prompt, resolution: '720p', aspectRatio: '9:16' } :
+      { prompt, ...options });
     expect((await result.json()).saved).toBe(true);
   }
 });
@@ -241,7 +244,35 @@ test('adaptive media requires premium, ownership, a quote and explicit confirmat
   (executeAdaptive as jest.Mock).mockResolvedValue(new Response('accepted'));
   expect((await request('generate', body)).status).toBe(200);
   expect(executeAdaptive).toHaveBeenCalledTimes(1);
-  expect(executeAdaptive).toHaveBeenCalledWith(expect.any(Request), 'owner', { conversationId: id, ...body });
+  expect(executeAdaptive).toHaveBeenCalledWith(expect.any(Request), 'owner', { conversationId: id, ...body }, expect.any(String));
   expect(music).not.toHaveBeenCalled();
+  expect(chat).not.toHaveBeenCalled();
+});
+
+test('a confirmed full build is scoped and queued, with no inline build on rejection', async () => {
+  const { enqueueFullBuild } = await import('@/lib/trigger/weaverJobs');
+  const queue = enqueueFullBuild as jest.Mock;
+  queue.mockResolvedValueOnce(id).mockResolvedValueOnce(null);
+  const data = { confirmed: true, requestId: id, task: { format: 'code', mode: 'full', prompt: 'project' } };
+  owned();
+  expect((await request('generate', data)).status).toBe(202);
+  expect(queue).toHaveBeenCalledWith({ userId: 'owner', workspaceId: 'w', conversationId: id, requestId: id }, 'project');
+  owned();
+  expect((await request('generate', data)).status).toBe(503);
+  expect(code).not.toHaveBeenCalled();
+});
+
+test('legacy GIF review forwards the photo only to the video handler and keeps a stable retry key', async () => {
+  const image = 'data:image/jpeg;base64,/9j/2Q==';
+  const task = { format: 'gif', prompt: 'waves', aspectRatio: '9:16', resolution: '480p', image };
+  const handler = video as jest.Mock;
+  handler.mockResolvedValue(Response.json({ id: 'job' }));
+  owned();
+  const response = await request('generate', { confirmed: true, requestId: id, task });
+  expect(response.status).toBe(200);
+  const forwarded = handler.mock.calls[0][0] as Request;
+  expect(await forwarded.json()).toEqual(task);
+  expect(forwarded.headers.get('idempotency-key')).toBe(`weaver:gif:${id}:${id}`);
+  expect(await response.text()).not.toContain(image);
   expect(chat).not.toHaveBeenCalled();
 });

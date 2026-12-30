@@ -1,3 +1,5 @@
+import { routeWeaverTurn } from '@/lib/ucol/routing/weaverEffort';
+import { AttachmentReadError } from '@/lib/llm/prepareAttachments';
 import { AuthorizedConversation } from '@/lib/ucol/routing/authorizedConversation';
 import { NextResponse } from 'next/server';
 import { ConversationRequestSchema, generateConversationReply } from '@/lib/llm/conversationEngine';
@@ -41,7 +43,7 @@ function validatePdfFileData(fileData: {
       return { valid: false, reason: 'Invalid PDF structure' };
     }
 
-    const tail = buffer.slice(-10).toString('utf-8');
+    const tail = buffer.slice(-1024).toString('utf-8');
     if (!tail.includes('%%EOF')) {
       return { valid: false, reason: 'Invalid PDF structure' };
     }
@@ -103,6 +105,14 @@ export async function POST(req: Request) {
 
     const file = normalized.fileData;
     const mimeType = file?.mimeType || file?.type || normalized.mimeType;
+    if (file && typeof file !== 'string') {
+      const checked = fileUploadSchema.safeParse({ ...file, type: mimeType, mimeType });
+      if (!checked.success || Boolean(file.base64Data) === Boolean(file.fileUri)) {
+        return NextResponse.json({ message: 'Attach a readable file and try again.' }, { status: 400 });
+      }
+      // Never accept client assertions of extracted document content.
+      normalized.fileData = checked.data;
+    }
     const isImage = typeof mimeType === 'string' && mimeType.startsWith('image/');
     const allowedImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
     const multiImages = normalized.fileDataList as Array<{
@@ -161,6 +171,12 @@ export async function POST(req: Request) {
     });
     if (scope && resolved.error) return NextResponse.json({ error: 'Context unavailable' }, { status: resolved.error.status });
 
+    const weaverRoute = scope ? routeWeaverTurn({
+      prompt: validationResult.data.messages.at(-1)?.text ?? '',
+      authorizedMode: resolved.mode, profile: resolved.profile,
+      files: multiImages?.length ?? 1, bytes: file?.sizeBytes,
+    }) : undefined;
+    if (weaverRoute) validationResult.data.mode = weaverRoute.mode;
     const routingDecision = buildInitialRoutingDecision({
       request: {
         requestId: crypto.randomUUID(),
@@ -187,8 +203,9 @@ export async function POST(req: Request) {
         createdAt: new Date().toISOString(),
       },
       context: resolved.ucolContext,
-      agentMode: normalized.mode,
+      agentMode: weaverRoute?.mode ?? normalized.mode,
       signals: {
+        weaverRoute,
         hasAttachments: Boolean(validationResult.data.fileData || validationResult.data.fileDataList?.length),
         messageHistoryCount: Array.isArray(validationResult.data.messages) ? validationResult.data.messages.length : 0,
         profile: resolved.profile,
@@ -222,7 +239,8 @@ export async function POST(req: Request) {
         conversationId: scope?.conversationId ?? null,
       },
       {
-        mode: normalized.mode,
+        mode: weaverRoute?.mode ?? normalized.mode,
+        weaverEffort: weaverRoute?.effort,
         signal: req.signal,
         memoryPlan: routingDecision.memoryPlan,
         personaSession,
@@ -230,9 +248,9 @@ export async function POST(req: Request) {
       }
     );
 
-    if ((isImage || multiImages?.length) && reply.debug?.error === 'all_providers_exhausted') {
+    if (reply.debug?.error === 'all_providers_exhausted') {
       await reply.stream.cancel();
-      return NextResponse.json({ message: 'The image couldn’t be analyzed right now. Try sending it again.' }, { status: 503 });
+      return NextResponse.json({ message: 'The file couldn’t be analyzed right now. Try sending it again.' }, { status: 503 });
     }
 
     return new NextResponse(reply.stream, {
@@ -246,6 +264,9 @@ export async function POST(req: Request) {
   } catch (error: any) {
     const handled = handleAuthError(error);
     if (handled) return handled;
+    if (error instanceof AttachmentReadError) {
+      return NextResponse.json({ message: 'Couldn’t read the uploaded file. Try sending it again.' }, { status: 503 });
+    }
     if (error instanceof ValidationError) {
       return NextResponse.json({ message: error.message }, { status: 400 });
     }

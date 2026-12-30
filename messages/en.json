@@ -163,6 +163,13 @@
       "card4Title": "Cryptographic Provenance",
       "card4Body": "Every memory write is signed. Every knowledge graph mutation is traceable. Audit logs prove your AI's reasoning chain for compliance reviews, HIPAA safeguards, and forensic analysis."
     },
+    "models": {
+      "title": "Weaver Models",
+      "description": "Explore the language models we’re researching for Weaver and see how one confirmed detail changes a draft.",
+      "explore": "Explore Weaver Models",
+      "question": "How small can a useful model be?",
+      "status": "Research and development"
+    },
     "expert": {
       "badge": "Expert as a Service",
       "headline1": "Rentable intellect.",

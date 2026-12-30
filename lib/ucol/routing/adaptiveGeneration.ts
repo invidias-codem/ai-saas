@@ -13,16 +13,33 @@ export const models = {
 export type Pricing = { creditsPerDollar: number; included: boolean };
 const prompt = z.string().trim().min(1).max(5000);
 const aspectRatio = z.enum(['9:16', '16:9']);
+// The browser resizes the selected photo locally. Never accept arbitrary file URLs.
+export const GIF_IMAGE_PREFIX = 'data:image/jpeg;base64,';
+export const GIF_IMAGE_BYTES = 900_000;
+const gifImage = z.string().refine(value => {
+  if (!value.startsWith(GIF_IMAGE_PREFIX) || value.length > GIF_IMAGE_PREFIX.length + GIF_IMAGE_BYTES * 4 / 3) return false;
+  const data = value.slice(GIF_IMAGE_PREFIX.length);
+  return data.startsWith('/9j/') && data.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(data);
+});
+const reactionFields = { prompt, aspectRatio, resolution: z.enum(['480p', '720p']) };
+export const gifTask = z.object({ ...reactionFields, format: z.literal('gif'), image: gifImage.optional() }).strict();
+export const memeTask = z.object({ ...reactionFields, format: z.literal('meme') }).strict();
+export const reactionTask = z.discriminatedUnion('format', [gifTask, memeTask]);
+export type ReactionTask = z.infer<typeof reactionTask>;
+
+export function reactionInput(task: ReactionTask) {
+  return { prompt: task.prompt, aspect_ratio: task.aspectRatio, resolution: task.resolution,
+    num_frames: 81, frames_per_second: 16, go_fast: true,
+    ...(task.format === 'gif' && task.image ? { image: task.image } : {}) };
+}
+
 export const adaptiveTask = z.discriminatedUnion('format', [
   z.object({
     format: z.literal('image'), prompt, amount: z.enum(['1', '2', '3', '4']),
     resolution: z.enum(['1:1', '16:9', '9:16', '3:4', '4:3', '2:3', '3:2']),
     design: z.enum(['auto', 'illustration', 'typography']),
   }).strict(),
-  z.object({
-    format: z.enum(['gif', 'meme']), prompt, aspectRatio,
-    resolution: z.enum(['480p', '720p']),
-  }).strict(),
+  gifTask, memeTask,
   z.object({
     format: z.literal('video'), prompt, aspectRatio,
     duration: z.enum(['4', '6', '8']), resolution: z.enum(['720p', '1080p']),
@@ -64,8 +81,7 @@ function adapt(task: AdaptiveTask) {
     case 'meme':
       return {
         target: 'video', route: 'reaction', micros: models.reaction.perClip[task.resolution],
-        input: { prompt, aspect_ratio: task.aspectRatio, resolution: task.resolution,
-          num_frames: 81, frames_per_second: 16, go_fast: true },
+        input: reactionInput(task),
       } as const;
     case 'video':
       return {

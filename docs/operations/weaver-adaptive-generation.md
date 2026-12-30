@@ -14,11 +14,17 @@ Review estimates are static. Check current provider pricing and accepted inputs 
 
 ## Staging setup
 
-1. Keep `WEAVER_ADAPTIVE_GENERATION` unset while provisioning. Existing Weaver generation remains available. Code Builder, dashboard endpoints and agent tools keep their existing routes.
-2. Configure server secrets in the deployment environment. Images use `REPLICATE_API_TOKEN`. Video and music use `REPLICATE_API_TOKEN_VIDEO` and `REPLICATE_API_TOKEN_MUSIC` respectively, each falling back to the shared token. Keep the video worker on the same Replicate account as submission.
+1. Keep `WEAVER_ADAPTIVE_GENERATION` unset while provisioning. This selects the legacy media review. Weaver full builds and scoped agent loops still need Trigger.dev.
+2. Configure server secrets in the deployment environment. Images, Wan GIFs and memes use `REPLICATE_API_TOKEN`. Veo and music retain their optional overrides `REPLICATE_API_TOKEN_VIDEO` and `REPLICATE_API_TOKEN_MUSIC`. Set the same account for each relevant key on Vercel and Trigger.dev.
+   - Apply `20261228130000_reaction_credential.sql` before deploying the updated video worker, then deploy the web app. With adaptive generation off, GIFs and memes still use Wan with the existing flat charge. Standard video keeps Veo 3 Fast.
+   - New Wan jobs store `shared`. Previously submitted jobs marked `gif` still need the old worker credential. Jobs with no selector retain video lookup. Keep each account available until pending jobs finish, including during rollback. Roll back the web app first and let the updated worker drain the queue.
 3. Verify `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, Supabase service credentials, the credit RPCs, `video_generation_jobs`, the private `video-artifacts` bucket, `TRIGGER_SECRET_KEY` and the deployed video completion and recovery tasks. A configured key alone cannot establish worker health.
-4. Set `WEAVER_GENERATION_CREDITS_PER_USD` to the approved whole number of product credits per estimated provider dollar (1 through 999999). There is no default. Set `WEAVER_ADAPTIVE_GENERATION=true` in staging and redeploy. A missing or invalid rate blocks adaptive media.
+4. Set `WEAVER_GENERATION_CREDITS_PER_USD` to the approved whole number of product credits per estimated provider dollar (1 through 999999). There is no default. Set `WEAVER_ADAPTIVE_GENERATION=true` and the same rate on the web app and image worker in staging and redeploy both. A missing or invalid rate blocks adaptive media.
 5. Check poster and illustration overrides, GIF vs video, video length and sound, and the music duration without submitting. Test with mocked providers first. Only run paid smoke tests with an approved budget. Check the ledger, transcript, owner access, worker completion and export before production rollout.
+
+## Photo to GIF
+
+Select GIF and add a starting photo, or attach one photo in Weaver and ask to turn it into a GIF. Review the preview and motion prompt. The client prepares a JPEG up to 900,000 bytes. After confirmation, the server decodes and re-encodes it before credit authorization. Wan receives an inline image. The job stores a digest and the transcript contains the prompt and result reference. Text-only GIFs omit the image. Both use the same price and MP4-to-GIF export.
 
 ## Recovery
 

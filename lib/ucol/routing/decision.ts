@@ -1,3 +1,4 @@
+import type { WeaverRoute } from './weaverEffort';
 import type { AgentMode } from '@/lib/llm/types';
 import type { RuntimeProfileSignals } from '@/lib/workspaces/runtimeMode';
 import { resolveProviderForMode } from './providerResolver';
@@ -9,6 +10,7 @@ import type {
 } from './types';
 
 export type InitialRoutingSignals = {
+  weaverRoute?: WeaverRoute;
   hasAttachments: boolean;
   messageHistoryCount: number;
   profile?: RuntimeProfileSignals | null;
@@ -73,6 +75,11 @@ function inferIntent(args: {
 }): UcolRoutingDecision['intent'] {
   const stateVector = computeContextVector(args);
   const { action, predictedReward } = selectActionBandit(stateVector);
+  // Workspace membership alone used to win the agentic bandit arm even
+  // on greetings. The scoped server decision owns tool authority.
+  const category = args.signals.weaverRoute && args.agentMode !== 'agentic' && action === 'agentic_task'
+    ? args.signals.hasAttachments ? 'knowledge_query' : 'general_chat'
+    : action;
 
   let subtypes = [args.context.workspaceBacked ? 'workspace_backed' : 'general'];
   if (args.agentMode !== 'quality' && args.agentMode !== 'fast') {
@@ -81,7 +88,7 @@ function inferIntent(args: {
   if (args.signals.hasAttachments) subtypes.push('attachment_present');
 
   return {
-    category: action as any,
+    category: category as UcolRoutingDecision['intent']['category'],
     confidence: Number(predictedReward.toFixed(2)),
     subtypes,
     urgency: stateVector[6] === 1 ? 'high' : 'normal', // Frustration triggers high urgency routing
@@ -105,14 +112,15 @@ function buildCapabilityRequirements(intent: UcolRoutingDecision['intent']['cate
   }
 }
 
-function buildMemoryPlan(args: {
+export function buildMemoryPlan(args: {
   context: UcolResolvedContext;
   agentMode: AgentMode;
   signals: InitialRoutingSignals;
 }): UcolRoutingDecision['memoryPlan'] {
   const { context, agentMode, signals } = args;
   const readScopes = [...context.allowedMemoryScopes];
-  const retrievalMode = signals.profile?.retrieval_depth === 'deep'
+  const quick = signals.weaverRoute?.effort === 'quick' && !signals.hasAttachments && signals.profile?.retrieval_depth !== 'deep';
+  const retrievalMode = quick ? 'light' : signals.profile?.retrieval_depth === 'deep'
     ? 'deep'
     : agentMode === 'agentic' || agentMode === 'reasoning'
       ? 'deep'
@@ -122,7 +130,7 @@ function buildMemoryPlan(args: {
           ? 'standard'
           : 'light';
 
-  const useGraphRecall = context.workspaceBacked || agentMode === 'reasoning' || signals.profile?.retrieval_depth === 'deep';
+  const useGraphRecall = !quick && (context.workspaceBacked || agentMode === 'reasoning' || signals.profile?.retrieval_depth === 'deep');
   const useRecentTaskState = context.allowedMemoryScopes.includes('task');
 
   const notes = [
@@ -163,6 +171,7 @@ function buildRationale(args: {
     providerReason,
   ];
 
+  if (signals.weaverRoute) rationale.push('Weaver effort ' + signals.weaverRoute.effort);
   if (context.workspaceBacked) rationale.push('workspace-backed conversation influenced memory scope');
   if (context.operatingProfileResolved) rationale.push('operating profile resolved successfully');
   if (signals.profile?.retrieval_depth === 'deep') rationale.push('deep retrieval implied by operating profile');
@@ -201,7 +210,7 @@ export function buildInitialRoutingDecision(args: {
     executionRequirement: NO_EXECUTION_REQUIRED,
     executionPlan: {
       mode: isAgentic ? 'agent_run' : context.workspaceBacked || intent.category === 'research_task' || intent.category === 'coding_task' || signals.hasAttachments ? 'retrieve_then_respond' : 'respond',
-      syncOrAsync: 'sync',
+      syncOrAsync: signals.weaverRoute?.worker ? 'async' : 'sync',
       requiresUserConfirmation: false,
       createArtifact: false,
       createTaskRecord: false,

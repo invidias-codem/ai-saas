@@ -1,8 +1,10 @@
 "use client";
 
 import { resolveStyle, type Style } from "@/lib/ucol/routing/weaverStyle";
-import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
-import { useRef, useState } from "react";
+import { awaitWeaverResult, conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
+import { assessWeaverEffort } from '@/lib/ucol/routing/weaverEffort';
+import { answerOffline, offlineHistoryFor, type OfflineTurn } from '@/lib/native/offlineWeaver';
+import { useEffect, useRef, useState } from "react";
 import { Source } from "@/components/chat/SourceDisplay";
 import type { SelectedFile, FilePayload } from "./useFileUpload";
 import { MediaEnvelope, decodeMediaEvent, ApprovalEnvelope, decodeApprovalEvent, ModelSwitchEvent, decodeModelSwitchEvent, ProviderErrorEvent, decodeProviderErrorEvent } from "@/lib/media/envelope";
@@ -55,6 +57,7 @@ interface UseChatStreamOptions {
   reviewGeneration?: (prompt: string) => boolean;
   conversationId: string;
   userId: string;
+  workspaceId?: string | null;
   agentMode: string | undefined;
   messages: StreamMessage[];
   setMessages: React.Dispatch<React.SetStateAction<StreamMessage[]>>;
@@ -88,6 +91,7 @@ export function useChatStream({
   reviewGeneration,
   conversationId,
   userId,
+  workspaceId,
   agentMode,
   messages,
   setMessages,
@@ -108,6 +112,16 @@ export function useChatStream({
   const [loading, setLoading] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState("");
+  const [progressNote, setProgressNote] = useState("");
+
+  // Local turns stay outside messages, including cloud history, session sync,
+  // generation context, reactions, rendering of links and approval envelopes.
+  const [localTranscript, setOfflineTurns] = useState<OfflineTurn[]>([]);
+  const offlineScope = { userId, workspaceId: workspaceId ?? "", conversationId };
+  const offlineTurns = offlineHistoryFor(offlineScope, localTranscript);
+  const active = useRef<AbortController | null>(null);
+  const submission = useRef<{ key: string; id: string } | null>(null);
+  useEffect(() => () => active.current?.abort(), [conversationId, userId, workspaceId]);
 
   const responseStyle = weaver ? resolveStyle(styleChoice, userInput, messages) : "Standard";
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -118,7 +132,31 @@ export function useChatStream({
     if (sending.current) return;
     const trimmedInput = userInput.trim();
     if (!trimmedInput && selectedFiles.length === 0 && uploadedDocs.length === 0) return;
-    if (!chatOnly && !selectedFiles.length && !uploadedDocs.length && reviewGeneration?.(trimmedInput)) return;
+    if (weaver && navigator.onLine === false) {
+      if (selectedFiles.length || uploadedDocs.length) {
+        setError("Offline Weaver supports text only. Reconnect to send attachments.");
+        return;
+      }
+      const local = new AbortController();
+      active.current = local;
+      sending.current = true;
+      setLoading(true);
+      setError(null);
+      try {
+        const turn = await answerOffline(offlineScope, trimmedInput, offlineTurns, local.signal);
+        if (local.signal.aborted) return;
+        setOfflineTurns(previous => [...offlineHistoryFor(offlineScope, previous), turn]);
+        setUserInput(previous => previous === userInput ? "" : previous);
+        setShowGreeting(false);
+      } catch (error) {
+        if (!local.signal.aborted) setError(error instanceof Error ? error.message : "Offline Weaver is unavailable.");
+      } finally {
+        sending.current = false;
+        setLoading(false);
+      }
+      return;
+    }
+    if (!chatOnly && !uploadedDocs.length && reviewGeneration?.(trimmedInput)) return;
     const filePayloads = buildFilePayloads();
     if (selectedFiles.length > 0 && !filePayloads) return;
     const hasFiles = Boolean(filePayloads?.length);
@@ -147,13 +185,30 @@ export function useChatStream({
     setStreaming(true);
     setStreamingContent("");
 
+    // This local estimate is only for feedback during the initial request.
+    // The server independently resolves permissions, route and credit cost.
+    const effort = weaver ? assessWeaverEffort(trimmedInput, selectedFiles.length + uploadedDocs.length,
+      selectedFiles.reduce((sum, entry) => sum + entry.file.size, 0), messages) : 'quick';
+    setProgressNote(effort === 'quick' ? "" : "This takes a few steps. I’ll need a little longer than usual.");
+    const delay = weaver && effort === 'quick' ? setTimeout(() => {
+      setProgressNote("This is taking a little longer than usual. I’m still working on it.");
+    }, 7000) : undefined;
+
     const endpoint = weaver
       ? conversationEndpoint
       : (hasFiles ? "/api/analyze-upload" : "/api/chat");
 
     try {
-      // Dispatcher Call (Fetch with Streaming)
-      const response = await fetch(endpoint, {
+      // If dispatch or polling loses its acknowledgment, an explicit retry
+      // of the same draft must recover the existing job.
+      if (weaver && !hasFiles) {
+        const key = JSON.stringify([userId, workspaceId, conversationId, messages.length, messageText, responseStyle]);
+        if (submission.current?.key !== key) submission.current = { key, id: crypto.randomUUID() };
+      }
+      const controller = new AbortController();
+      active.current = controller;
+      let response = await fetch(endpoint, {
+        signal: controller.signal,
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -163,6 +218,7 @@ export function useChatStream({
           conversationId,
           userId,
           prompt: messageText,
+          requestId: weaver && !hasFiles ? submission.current?.id : undefined,
           fileData: filePayloads?.length === 1 ? filePayloads[0] : undefined,
           fileDataList: filePayloads && filePayloads.length > 1 ? filePayloads : undefined,
           documentIds: uploadedDocs.map((d) => d.id), // Send the document IDs reference
@@ -172,6 +228,15 @@ export function useChatStream({
         }),
       });
 
+      if (weaver && response.status === 202) {
+        clearTimeout(delay);
+        setProgressNote("This task needs more time. I’m working on it in the background.");
+        response = await awaitWeaverResult(response, conversationId, controller.signal);
+        setStreamingContent("");
+      }
+
+      clearTimeout(delay);
+      setProgressNote("");
       // Clear uploaded docs after successful send
       // Note: We keep uploadedDocs in state for RAG retrieval on follow-up turns
       // The conversation engine uses documentIds to retrieve relevant chunks
@@ -190,9 +255,11 @@ export function useChatStream({
           const failure = await response.json().catch(() => null);
           throw new Error(failure?.message || "Couldn’t analyze the attachment. Try sending it again.");
         }
-        throw new Error(`HTTP error! status: ${response.status}`);
+        const failure = await response.json().catch(() => null);
+        throw new Error(failure?.message || "Weaver couldn’t respond. Your draft is still here.");
       }
 
+      submission.current = null;
       if (hasFiles || weaver) {
         setMessages(newMessages);
         setUserInput(previous => previous === userInput ? "" : previous);
@@ -216,7 +283,7 @@ export function useChatStream({
             // and surfaced as metadata at finalization).
             setStreamingContent((prev) => {
               const next = prev + chunk;
-              return next.replace(/__PROVIDER_ERROR_EVENT__:[^\n]*\n?/g, "");
+              return next.replace(/__(?:MODEL_SWITCH|PROVIDER_ERROR)_EVENT__:[^\n]*\n?/g, "");
             });
           }
         }
@@ -323,14 +390,18 @@ export function useChatStream({
       setStreamingContent("");
       setStreaming(false);
     } catch (error: any) {
+      if (active.current?.signal.aborted) return;
       console.error("Error sending message:", error);
       if (error?.status === 401 || (error.response && error.response.status === 401)) {
         window.location.href = "/sign-in?redirect_url=" + encodeURIComponent(window.location.pathname);
         return;
       }
+      setStreamingContent("");
       setError(error.message || "Sorry, something went wrong.");
       setStreaming(false);
     } finally {
+      clearTimeout(delay);
+      setProgressNote("");
       sending.current = false;
       setLoading(false);
       setStreaming(false);
@@ -347,6 +418,9 @@ export function useChatStream({
 
   return {
     responseStyle,
+    progressNote,
+    offlineTurns,
+    clearOffline: () => setOfflineTurns([]),
     userInput,
     setUserInput,
     loading,

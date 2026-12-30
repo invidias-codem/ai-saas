@@ -23,7 +23,7 @@ process.env.NIM_IDLE_TIMEOUT_MS = '50'; // 50ms for fast tests
 process.env.NIM_TOTAL_STREAM_BUDGET_MS = '30000';
 
 jest.mock('@/lib/env', () => ({
-  nvidiaNimConfig: () => ({ apiKey: 'test-key', baseUrl: 'https://integrate.api.nvidia.com/v1' }),
+  googleInferenceKey: () => process.env.GOOGLE_API_KEY, nvidiaNimConfig: () => ({ apiKey: 'test-key', baseUrl: 'https://integrate.api.nvidia.com/v1' }),
 }));
 
 // ── helpers ──
@@ -134,7 +134,7 @@ describe('streaming lifecycle — never error() a client stream mid-flight', () 
   it('NIM healthy stream: no marker, closes normally', async () => {
     const chunks = [
       'data: {"choices":[{"delta":{"content":"a"}}]}\n\n',
-      'data: {"choices":[{"delta":{"content":"b"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"b"},"finish_reason":"stop"}]}\n\n',
       'data: [DONE]\n\n',
     ];
     fetchMock.mockResolvedValueOnce(nimResponse(sseStreamFrom(chunks)));
@@ -177,8 +177,7 @@ describe('fallback router — first-chunk gate', () => {
       executeWithFallback({
         primary: { providerId: 'doa', modelId: 'doa-model', provider: deadOnArrival },
         messages: [],
-        enableMiniMax: false,
-      })
+          })
     ).rejects.toThrow(/exhausted|died before first token/);
   });
 
@@ -239,7 +238,7 @@ describe('fallback router — first-chunk gate', () => {
     process.env.NIM_TOTAL_STREAM_BUDGET_MS = '5000';
     const chunks = [
       'data: {"choices":[{"delta":{"content":"a"}}]}\n\n',
-      'data: {"choices":[{"delta":{"content":"b"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"b"},"finish_reason":"stop"}]}\n\n',
       'data: [DONE]\n\n',
     ];
     const enc = new TextEncoder();

@@ -48,6 +48,7 @@ export default async function ThreadPage({ params }: {
         conversationId={thread.id}
         initialMessages={initialMessages}
         conversationContext={{
+          ownerId: userId,
           workspaceId: thread.workspace.id,
           workspaceName: thread.workspace.name,
           operatingProfileId: thread.profileId,

@@ -15,6 +15,7 @@ export function resolveConversationAttachment(
 
   if (!mimeType || (!base64Data && !fileUri)) return undefined;
   const name = file?.name || request.fileName || 'attached_file';
+  if (base64Data && fileUri) throw new ValidationError('Choose a single upload source.');
   if (base64Data) return { name, mimeType, base64Data };
 
   // Signed uploads are created under the authenticated user's GCS prefix.

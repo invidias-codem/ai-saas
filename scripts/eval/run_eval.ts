@@ -1,3 +1,4 @@
+import { verifiedAnswer } from "./verifiedAnswer";
 import dotenv from "dotenv";
 import path from "path";
 
@@ -33,6 +34,7 @@ type EvalItemResult = {
   input: string;
   expected: string;
   candidate: string;
+  servedModel: string | null;
   pass: boolean;
   notes?: string[];
 };
@@ -42,6 +44,7 @@ type EvalReport = {
   datasetPath: string;
   runId: string;
   model: string;
+  requestedModel: string;
   options: {
     disableSideEffects: boolean;
     disableExternalContext: boolean;
@@ -134,27 +137,16 @@ async function main() {
       }
     );
 
-    // Collect stream text
-    let candidateText = "";
-    // Cast to any or ReadableStream to avoid ts error about getReader if environment types are mixed
-    const reader = (reply.stream as any).getReader();
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        candidateText += new TextDecoder().decode(value);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-
-    const score = simpleSimilarityPass(ex.output, candidateText);
+    const answer = await verifiedAnswer(reply);
+    const score = answer ? simpleSimilarityPass(ex.output, answer.text)
+      : { pass: false, notes: ['No verified provider answer'] };
 
     results.push({
       id: ex.id,
       input: ex.input,
       expected: ex.output,
-      candidate: candidateText,
+      candidate: answer?.text ?? "",
+      servedModel: answer?.model ?? null,
       pass: score.pass,
       notes: score.notes.length ? score.notes : undefined,
     });
@@ -163,11 +155,14 @@ async function main() {
   const passed = results.filter((r) => r.pass).length;
   const failed = results.length - passed;
 
+  const served = [...new Set(results.flatMap(item => item.servedModel ? [item.servedModel] : []))];
+  const model = served.join(", ") || "No verified model response";
   const report: EvalReport = {
     generatedAt: new Date().toISOString(),
     datasetPath,
     runId,
-    model: modelOverride,
+    model,
+    requestedModel: modelOverride,
     options: {
       disableSideEffects,
       disableExternalContext,
@@ -183,10 +178,14 @@ async function main() {
   const reportPath = path.join(outDir, "report.json");
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), "utf8");
 
-  const summary = `# Eval Summary\n\n- Dataset: ${datasetPath}\n- Run: ${runId}\n- Model: ${modelOverride}\n- Total: ${results.length}\n- Passed: ${passed}\n- Failed: ${failed}\n\n`;
+  const summary = `# Eval Summary\n\n- Dataset: ${datasetPath}\n- Run: ${runId}\n- Serving model: ${model}\n- Total: ${results.length}\n- Passed: ${passed}\n- Failed: ${failed}\n\n`;
   fs.writeFileSync(path.join(outDir, "summary.md"), summary, "utf8");
 
   console.log(`Wrote eval report to ${reportPath}`);
+  if (results.length && !served.length) {
+    console.error("No completed provider responses in the evaluation.");
+    process.exitCode = 1;
+  }
 }
 
 main().catch((err) => {

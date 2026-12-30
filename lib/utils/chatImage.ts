@@ -14,7 +14,7 @@ const imageTypes: Readonly<Record<string, string>> = {
 
 export function getChatImageMimeType(file: Pick<File, 'name' | 'type'>): string | undefined {
   const type = file.type.toLowerCase();
-  if (type.startsWith('image/')) return type;
+  if (Object.values(imageTypes).includes(type)) return type;
   if (type && type !== 'application/octet-stream') return undefined;
   const extension = file.name.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
   return extension && Object.hasOwn(imageTypes, extension) ? imageTypes[extension] : undefined;

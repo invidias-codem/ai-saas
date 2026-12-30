@@ -7,9 +7,11 @@ import { trackAIGeneration, trackCreditsDeducted } from '@/lib/analytics/track';
 import { getClientIP } from '@/lib/security/apiAuth';
 import { limitApiEndpoint } from '@/lib/security/rateLimit';
 import { createVideoPrediction, VideoCreditInsufficientError, VideoRequestInProgressError } from '@/lib/media/video';
+import { InvalidGifImage } from '@/lib/media/gifImage';
+import { videoToken } from '@/lib/media/videoProvider';
 import { bindMusic, isDeliveryUrl, musicToken } from '@/lib/media/weaverMusic';
 import { restoreMedia } from './generation';
-import { saveGeneration } from './dispatchGeneration';
+import { saveGeneration } from '@/lib/media/saveGeneration';
 import { generationPricing } from './generationPolicy';
 import { planGeneration, type AdaptiveRequest, type GenerationPlan } from './adaptiveGeneration';
 
@@ -18,7 +20,7 @@ const fail = (status: number, message: string) => Response.json({ message }, { s
 function configured(plan: GenerationPlan) {
   if (!process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) return false;
   switch (plan.target) {
-    case 'video': return !!(env.TRIGGER_SECRET_KEY && (env.REPLICATE_API_TOKEN_VIDEO || env.REPLICATE_API_TOKEN));
+    case 'video': return !!(env.TRIGGER_SECRET_KEY && videoToken(plan.route === 'reaction' ? 'shared' : undefined));
     case 'music': return !!musicToken();
     case 'image': return !!env.REPLICATE_API_TOKEN;
   }
@@ -26,7 +28,7 @@ function configured(plan: GenerationPlan) {
 
 // The caller has already verified the plan and thread ownership. The quote
 // is a ceiling the user reviewed, never an instruction to debit that amount.
-export async function executeAdaptive(request: Request, owner: string, data: AdaptiveRequest) {
+export async function executeAdaptive(request: Request, owner: string, data: AdaptiveRequest, workspaceId: string) {
   const pricing = await generationPricing(owner);
   if (!pricing) return fail(503, 'Adaptive generation unavailable');
   const plan = planGeneration(data.task, pricing);
@@ -37,6 +39,29 @@ export async function executeAdaptive(request: Request, owner: string, data: Ada
   if (!configured(plan)) return fail(503, 'Provider unavailable');
   if (!(await limitApiEndpoint(owner, getClientIP(request), 'ai')).success) return fail(429, 'Too many requests');
 
+  if (plan.target === 'image') {
+    const { enqueueWeaverJob } = await import('@/lib/trigger/weaverJobs');
+    const requestId = await enqueueWeaverJob({ kind: 'weaver-image', userId: owner, workspaceId,
+      conversationId: data.conversationId, requestId: data.requestId, data });
+    if (!requestId) return fail(503, 'Image worker unavailable');
+    return Response.json({ requestId }, { status: 202, headers: { 'Cache-Control': 'private, no-store' } });
+  }
+  return executePlan(owner, data, plan, pricing.creditsPerDollar);
+}
+
+// Trigger has already verified the job identity and scope. Recheck the quote
+// using current worker settings before authorizing any spend.
+export async function executeQueuedImage(owner: string, data: AdaptiveRequest) {
+  const pricing = await generationPricing(owner);
+  if (!pricing || data.task.format !== 'image') return fail(503, 'Image worker unavailable');
+  const plan = planGeneration(data.task, pricing);
+  if (!configured(plan) || plan.quote.route !== data.quote.route || plan.quote.credits !== data.quote.credits ||
+      plan.quote.micros !== data.quote.micros) return fail(409, 'Review the current price');
+  return executePlan(owner, data, plan, pricing.creditsPerDollar);
+}
+
+async function executePlan(owner: string, data: AdaptiveRequest, plan: GenerationPlan, rate: number) {
+  const { quote } = plan;
   // Also protect included accounts which bypass the atomic spend ledger.
   // Never clear a reservation on ambiguous failures or transcript errors.
   const redis = Redis.fromEnv();
@@ -46,10 +71,14 @@ export async function executeAdaptive(request: Request, owner: string, data: Ada
   const started = Date.now();
   let status = 503;
   try {
-    const response = await submit(owner, key, data, plan, redis, pricing.creditsPerDollar);
+    const response = await submit(owner, key, data, plan, redis, rate);
     status = response.status;
     return response;
   } catch (error) {
+    if (error instanceof InvalidGifImage) {
+      status = 400;
+      return fail(status, error.message);
+    }
     status = error instanceof VideoCreditInsufficientError ? 402 : error instanceof VideoRequestInProgressError ? 409 : 503;
     return fail(status, 'Generation unavailable');
   } finally {
@@ -64,7 +93,8 @@ async function submit(owner: string, key: string, data: AdaptiveRequest, plan: G
   const details = { format: task.format, route, micros, credits };
   if (plan.target === 'video') {
     // Shared reservation, billing, worker dispatch and private artifact delivery.
-    const result = await createVideoPrediction({ prompt: task.prompt }, owner, key, plan);
+    const input = task.format === 'gif' || task.format === 'meme' ? task : { format: 'video' as const, prompt: task.prompt };
+    const result = await createVideoPrediction(input, owner, key, plan);
     const media = restoreMedia({ type: 'video', predictionId: result.predictionId });
     if (!media) return fail(502, 'Could not confirm video submission');
     const summary = task.format === 'gif' ? 'Creating your reaction. Export the GIF when it’s ready.'

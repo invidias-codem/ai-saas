@@ -21,20 +21,7 @@ export const ChatMessageSchema = z.object({
 
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 
-/**
- * UCOL Conversation Engine — Agent Mode Definitions
- *
- * fast     → Hermes3 (Ollama local) / fallback: Gemini Flash-Lite
- *            Low latency, zero API cost, great for quick Q&A and iteration.
- *
- * quality  → Gemini Pro
- *            Best reasoning, analysis, and structured output. Full memory context.
- *
- * agentic  → Claude (Sonnet)
- *            Autonomous multi-step execution. Access to tools: web search,
- *            research paper writing, novel/creative writing, and more.
- *            Powered by ReAct loop with approval gates for destructive actions.
- */
+// Modes describe execution policy. Weaver selects the model per turn through UCOL.
 export type AgentMode = 'fast' | 'quality' | 'agentic' | 'reasoning';
 
 export type CodeAgentMode = 'fast' | 'quality' | 'agentic';
@@ -51,6 +38,8 @@ export interface CodeModelConfig {
 }
 
 export interface CompletionOptions {
+    /** Provider-side reasoning only. Never expose private reasoning to users. */
+    enableThinking?: boolean;
     model?: string;
     temperature?: number;
     maxTokens?: number;

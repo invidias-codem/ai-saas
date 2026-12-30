@@ -1,3 +1,4 @@
+import { MAX_CHAT_FILE_BYTES } from '@/lib/types/attachments';
 import { NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { limitApiEndpoint } from '@/lib/security/rateLimit';
@@ -76,14 +77,14 @@ export async function POST(req: Request) {
         }
 
         const { filename, contentType } = body;
-        if (!filename || !contentType) {
+        if (typeof filename !== 'string' || !filename || filename.length > 255 || !contentType) {
             return NextResponse.json({ error: 'Missing filename or contentType' }, { status: 400 });
         }
 
         // 4. Validate Content Type (Security Boundary)
         const allowedTypes = [
             'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic', 'image/heif',
-            'application/pdf',
+            'application/octet-stream', 'application/pdf',
             'text/plain', 'text/csv', 'text/markdown', 'text/rtf', 'text/vcard',
             'application/json', 'application/rtf',
             'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -95,6 +96,11 @@ export async function POST(req: Request) {
         ];
         if (!allowedTypes.includes(contentType)) {
             return NextResponse.json({ error: 'File type not allowed' }, { status: 400 });
+        }
+
+        if (contentType === 'application/octet-stream' && (!Number.isSafeInteger(body.sizeBytes)
+            || body.sizeBytes <= 0 || body.sizeBytes > MAX_CHAT_FILE_BYTES)) {
+            return NextResponse.json({ error: 'Invalid upload size' }, { status: 413 });
         }
 
         // 5. Sanitize and construct file path
@@ -113,6 +119,8 @@ export async function POST(req: Request) {
             action: 'write',
             expires: Date.now() + 15 * 60 * 1000, // 15 minutes
             contentType,
+            ...(contentType === 'application/octet-stream'
+                ? { extensionHeaders: { 'content-length': String(body.sizeBytes) } } : {}),
         });
 
         // 7. Return Details

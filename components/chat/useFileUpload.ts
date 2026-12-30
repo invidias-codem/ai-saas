@@ -4,8 +4,8 @@ import { conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weave
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import axios from "axios";
 import { MAX_INLINE_DOCUMENT_BYTES, readInlineChatFile } from "@/lib/utils/readChatFile";
-import { compressBase64Payload, type FileUploadPayload } from "@/lib/uploadCompression";
-import { MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGES } from "@/lib/types/attachments";
+import { type FileUploadPayload } from "@/lib/uploadCompression";
+import { MAX_CHAT_FILE_BYTES, MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGES } from "@/lib/types/attachments";
 import { getChatImageMimeType, MAX_INLINE_CHAT_IMAGE_BYTES, prepareChatImage } from "@/lib/utils/chatImage";
 
 export interface SelectedFile {
@@ -62,6 +62,10 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
         failureMessage = "This file is empty. Download the complete file and select it again.";
         throw new Error(failureMessage);
       }
+      if (!photoType && entry.file.size > MAX_CHAT_FILE_BYTES) {
+        failureMessage = 'This document is larger than 12 MB. Send a smaller file or split it into parts.';
+        throw new Error(failureMessage);
+      }
       if (photoType && entry.file.size > MAX_PHOTO_BYTES) {
         failureMessage = "This photo is larger than 20 MB. Choose a smaller image.";
         throw new Error(failureMessage);
@@ -73,16 +77,23 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
         throw new Error(failureMessage);
       }
 
-      const mimeType = prepared.type || entry.type;
+      const detected = prepared.type || entry.type;
+      // Unknown suffixes travel as inert bytes. The server checks the content.
+      const mimeType = photoType || /^(audio|video)\//.test(detected) || detected === 'application/pdf'
+        ? detected : 'application/octet-stream';
       const fileInfo = { name: prepared.name, type: mimeType, mimeType, sizeBytes: prepared.size };
       let payload: FileUploadPayload;
       const storeInGcs = (photoType && forceStoredImage)
         || prepared.size > (photoType ? MAX_INLINE_CHAT_IMAGE_BYTES : MAX_INLINE_DOCUMENT_BYTES);
 
       if (storeInGcs) {
+        if (weaver && navigator.onLine === false) {
+          failureMessage = "Reconnect to upload files.";
+          throw new Error(failureMessage);
+        }
         failureMessage = "Couldn’t upload this file. Check your connection and retry.";
         const { data: { uploadUrl, fileUri } } = await axios.post<{ uploadUrl: string; fileUri: string }>(
-          weaver ? conversationEndpoint : "/api/storage/sign", { filename: prepared.name, contentType: mimeType },
+          weaver ? conversationEndpoint : "/api/storage/sign", { filename: prepared.name, contentType: mimeType, sizeBytes: prepared.size },
           { signal, headers: weaver ? operationHeaders("sign") : undefined }
         );
         const response = await fetch(uploadUrl, {
@@ -97,7 +108,7 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
         const base64Data = await readInlineChatFile(prepared, signal);
         if (signal.aborted) return;
         const inlinePayload = { ...fileInfo, base64Data };
-        payload = photoType ? inlinePayload : compressBase64Payload(inlinePayload);
+        payload = inlinePayload;
       }
       if (signal.aborted) return;
       setSelectedFiles(current => current.map(item => item.id === entry.id
@@ -119,6 +130,7 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
   };
 
   const attachFiles = (files: File[]) => {
+    if (weaver && navigator.onLine === false) return onError("Reconnect to upload files.");
     if (files.length === 0) return;
     const currentHasDocument = selectedFiles.some(item => !getChatImageMimeType(item.file));
     const incomingHasDocument = files.some(file => !getChatImageMimeType(file));
@@ -188,6 +200,7 @@ export function useFileUpload(onError: (msg: string | null) => void, weaver = fa
   };
 
   const retryFile = (id: string) => {
+    if (weaver && navigator.onLine === false) return onError("Reconnect to upload files.");
     const entry = selectedFiles.find(item => item.id === id);
     if (!entry || entry.isUploading) return;
     setSelectedFiles(current => current.map(item => item.id === id

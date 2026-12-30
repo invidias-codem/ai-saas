@@ -40,6 +40,7 @@ jest.mock('@/lib/llm/routing/circuitBreaker', () => ({
 }));
 
 const mockSendMessageStream = jest.fn();
+jest.mock('@/lib/llm/providers/geminiAccess', () => ({ verifyGeminiAccess: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('@google/generative-ai', () => ({
   GoogleGenerativeAI: jest.fn().mockImplementation(() => ({
     getGenerativeModel: () => ({ startChat: () => ({ sendMessageStream: mockSendMessageStream }) }),
@@ -74,7 +75,7 @@ describe('photo upload to Gemini', () => {
     jest.clearAllMocks();
     process.env.GOOGLE_API_KEY = 'test';
     mockSendMessageStream.mockResolvedValue({
-      stream: (async function* () { yield { text: () => 'Image received.' }; })(),
+      stream: (async function* () { yield { candidates: [{ finishReason: 'STOP' }], text: () => 'Image received.' }; })(),
     });
   });
   afterEach(() => {

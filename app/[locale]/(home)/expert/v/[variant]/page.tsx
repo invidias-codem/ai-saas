@@ -1,21 +1,22 @@
 import { notFound } from "next/navigation";
-import { MineralCopperExpertLandingLayout } from "@/components/marketing/mineral-copper-expert-landing-layout";
+import { redirectToModels, type ModelSearch } from "@/components/marketing/weaver/redirectToModels";
 
 const VALID_VARIANTS = ["a", "b", "c"] as const;
 type Variant = (typeof VALID_VARIANTS)[number];
 
 interface PageProps {
+  searchParams: ModelSearch;
   params: Promise<{ variant: string }>;
 }
 
-export default async function ExpertVariantPage({ params }: PageProps) {
+export default async function ExpertVariantPage({ params, searchParams }: PageProps) {
   const { variant } = await params;
 
   if (!VALID_VARIANTS.includes(variant as Variant)) {
     notFound();
   }
 
-  return <MineralCopperExpertLandingLayout variant={variant as Variant} />;
+  return redirectToModels(searchParams);
 }
 
 // Static generation for all variant slugs

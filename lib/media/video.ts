@@ -2,7 +2,7 @@
 // Shared video-generation core: atomic credit deduction + Replicate video submission.
 // Shared by Weaver, the /api/video route and the generate_video agent tool.
 import { createHash, randomUUID } from 'node:crypto';
-import type { VideoPlan } from '@/lib/ucol/routing/adaptiveGeneration';
+import { models, reactionInput, type ReactionTask, type VideoPlan } from '@/lib/ucol/routing/adaptiveGeneration';
 import { env } from "@/lib/env";
 import {
   spendCreditsAtomic,
@@ -10,6 +10,7 @@ import {
   CREDIT_COSTS,
 } from "@/lib/credits";
 import { trackAIGeneration, trackCreditsDeducted } from "@/lib/analytics/track";
+import { cleanGifImage } from './gifImage';
 import { videoProvider } from './videoProvider';
 import { reserveVideoJob, attachVideoPrediction, failVideoJob, toVideoPrediction } from './videoStore';
 import { dispatchVideoCompletion } from './videoDispatch';
@@ -23,7 +24,7 @@ export interface VideoGenerationInput {
   aspectRatio?: string;
   duration?: number;
   resolution?: string;
-  [key: string]: unknown;
+  format?: 'video';
 }
 
 export interface VideoPredictionResult {
@@ -48,36 +49,44 @@ export class VideoRequestInProgressError extends Error {}
  * prediction. Refunds on a failed submission (unless a duplicate).
  */
 export async function createVideoPrediction(
-  input: VideoGenerationInput,
+  input: VideoGenerationInput | ReactionTask,
   userId: string,
   idempotencyKey: string | null,
   planned?: VideoPlan,
 ): Promise<VideoPredictionResult> {
-  // Fail before charging if durable delivery has not been activated.
-  const replicate = videoProvider();
+  // Both entry points select the model on the server. Legacy clips retain
+  // their existing Veo version, pricing and idempotency hash.
+  const reaction = input.format === 'gif' || input.format === 'meme' ? input : undefined;
+  const route = reaction ? 'reaction' : 'clip';
+  const model = planned || reaction ? models[route].id : VEO_MODEL;
+  if (planned && (planned.route !== route || planned.model !== model || planned.quote.route !== route)) {
+    throw new Error('Video generation plan mismatch');
+  }
+  const credential = route === 'reaction' ? 'shared' : undefined;
+  const replicate = videoProvider(credential);
   if (!env.TRIGGER_SECRET_KEY) throw new Error('Video completion worker is not configured');
   const cost = planned?.quote.credits ?? CREDIT_COSTS.VIDEO_GENERATION;
-  const model = planned?.model ?? VEO_MODEL;
-
-  const replicateInput: Record<string, unknown> = {
+  // Rebuild Wan inputs from the validated task. Keep raw photos out of the
+  // ledger, worker payload and history. Hash the final bytes for safe replay.
+  const providerInput = reaction ? reactionInput(
+    reaction.format === 'gif' && reaction.image
+      ? { ...reaction, image: await cleanGifImage(reaction.image) } : reaction,
+  ) : planned?.input ?? {
     prompt: input.prompt,
+    ...(input.aspectRatio && { aspect_ratio: input.aspectRatio }),
+    ...('duration' in input && input.duration && { duration: input.duration }),
+    ...(input.resolution && { resolution: input.resolution }),
   };
-  if (input.aspectRatio) replicateInput.aspect_ratio = input.aspectRatio;
-  if (input.duration) replicateInput.duration = input.duration;
-  if (input.resolution) replicateInput.resolution = input.resolution;
-
-  const providerInput = planned?.input ?? replicateInput;
   const operationKey = idempotencyKey || randomUUID();
-  const inputHash = createHash('sha256').update(JSON.stringify(planned ? { model, providerInput } : replicateInput)).digest('hex');
-  const reservation = await reserveVideoJob(userId, operationKey, inputHash);
+  const inputHash = createHash('sha256')
+    .update(JSON.stringify(planned || reaction ? { model, providerInput } : providerInput)).digest('hex');
+  const reservation = await reserveVideoJob(userId, operationKey, inputHash, credential);
   if (!reservation.created) {
     if (!reservation.job.prediction_id) {
       throw new VideoRequestInProgressError('This video request was already submitted. Do not resubmit it with a new key.');
     }
     const prediction = toVideoPrediction(reservation.job);
-    if (!['succeeded', 'failed', 'canceled'].includes(reservation.job.status)) {
-      await dispatchVideoCompletion(reservation.job);
-    }
+    // The recovery task owns retries. A replay only reads the original job.
     return { predictionId: prediction.id, status: prediction.status,
       pollUrl: `/api/video/predictions/${prediction.id}`, prediction };
   }
@@ -116,6 +125,7 @@ export async function createVideoPrediction(
     } finally {
       await failVideoJob(reservation.job, 'Unable to start video generation.');
     }
+    if (reaction?.format === 'gif' && reaction.image) throw new Error('Unable to submit image to Wan');
     throw error;
   }
 
@@ -137,7 +147,7 @@ export async function createVideoPrediction(
   if (!job) throw new Error('Video prediction could not be recorded');
   await dispatchVideoCompletion(job);
 
-  void trackAIGeneration({ tool: "video", model: planned?.model ?? "veo-3-fast", userId, success: true });
+  void trackAIGeneration({ tool: "video", model, userId, success: true });
   if (!spendResult.bypassed) void trackCreditsDeducted({ tool: "video", credits: cost, userId });
 
   return {

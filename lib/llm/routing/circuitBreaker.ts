@@ -18,6 +18,7 @@
 import { Redis } from '@upstash/redis';
 
 interface LocalCircuitState {
+  retryUntil?: number;
   failures: number;
   lastFailureTime: number;
   state: 'CLOSED' | 'OPEN' | 'HALF-OPEN';
@@ -43,12 +44,14 @@ function getRedis(): Redis | null {
 
 /** Race a Redis call against a timeout so it can never block the hot path. */
 async function withTimeout<T>(p: Promise<T>): Promise<T> {
-  return Promise.race([
-    p,
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Redis timeout')), REDIS_TIMEOUT_MS)
-    ),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([p, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Redis timeout')), REDIS_TIMEOUT_MS);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** True when the provider should be attempted (CLOSED, or OPEN+cooldown elapsed). */
@@ -59,12 +62,14 @@ export async function checkCircuit(providerKey: string): Promise<boolean> {
   if (redis) {
     try {
       const data = await withTimeout(
-        redis.hgetall<{ state?: string; lastFailureTime?: string }>(key) as Promise<{
+        redis.hgetall<{ state?: string; lastFailureTime?: string; retryUntil?: string }>(key) as Promise<{
           state?: string;
           lastFailureTime?: string;
+          retryUntil?: string;
         } | null>
       );
 
+      if (Number(data?.retryUntil) > Date.now()) return false;
       if (data && data.state === 'OPEN') {
         const lastFail = parseInt(data.lastFailureTime || '0', 10);
         if (Date.now() - lastFail > RESET_TIMEOUT_MS) {
@@ -86,6 +91,7 @@ export async function checkCircuit(providerKey: string): Promise<boolean> {
   // ── Local memory fallback (no Redis, or Redis unreachable) ──
   const local = localRegistry.get(providerKey);
   if (!local) return true;
+  if ((local.retryUntil ?? 0) > Date.now()) return false;
 
   if (local.state === 'OPEN') {
     if (Date.now() - local.lastFailureTime > RESET_TIMEOUT_MS) {
@@ -117,13 +123,14 @@ export async function recordCircuitSuccess(providerKey: string): Promise<void> {
 }
 
 /** Record a failure; trips OPEN after the threshold (local always; Redis atomic INCR). */
-export async function recordCircuitFailure(providerKey: string): Promise<void> {
+export async function recordCircuitFailure(providerKey: string, retryMs = 0): Promise<void> {
   const key = `circuit:provider:${providerKey}`;
   const now = Date.now();
   const redis = getRedis();
 
   // Local update (always, so fail-open still guards the single instance).
   const local = localRegistry.get(providerKey) ?? { failures: 0, lastFailureTime: 0, state: 'CLOSED' };
+  if (retryMs > 0) local.retryUntil = Math.max(local.retryUntil ?? 0, now + retryMs);
   local.failures += 1;
   local.lastFailureTime = now;
   if (local.failures >= FAILURE_THRESHOLD) local.state = 'OPEN';
@@ -133,7 +140,10 @@ export async function recordCircuitFailure(providerKey: string): Promise<void> {
     try {
       // Atomic INCR for the shared sliding-window count.
       const failures = await withTimeout(redis.hincrby(key, 'failures', 1));
-      await withTimeout(redis.hset(key, { lastFailureTime: now.toString() }));
+      await withTimeout(redis.hset(key, {
+        lastFailureTime: now.toString(),
+        ...(local.retryUntil ? { retryUntil: local.retryUntil.toString() } : {}),
+      }));
       if (failures >= FAILURE_THRESHOLD) {
         await withTimeout(redis.hset(key, { state: 'OPEN' }));
       }

@@ -52,7 +52,7 @@ function validatePdfBytes(uint8Array: Uint8Array): void {
     throw new Error('Invalid PDF structure');
   }
 
-  const tail = Buffer.from(uint8Array.slice(-10)).toString('utf-8');
+  const tail = Buffer.from(uint8Array.slice(-1024)).toString('utf-8');
   if (!tail.includes('%%EOF')) {
     throw new Error('Invalid PDF structure');
   }

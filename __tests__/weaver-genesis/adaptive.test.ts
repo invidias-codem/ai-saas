@@ -1,12 +1,14 @@
 import { suggestFormat } from '@/lib/ucol/routing/generation';
 import { env } from '@/lib/env';
 import { adaptiveTask, adaptiveRequest, planGeneration, type AdaptiveRequest, type AdaptiveTask } from '@/lib/ucol/routing/adaptiveGeneration';
-import { executeAdaptive } from '@/lib/ucol/routing/executeAdaptive';
+import { executeAdaptive, executeQueuedImage } from '@/lib/ucol/routing/executeAdaptive';
 import { readMusic } from '@/lib/media/weaverMusic';
 import { generationPricing } from '@/lib/ucol/routing/generationPolicy';
-import { saveGeneration } from '@/lib/ucol/routing/dispatchGeneration';
+import { saveGeneration } from '@/lib/media/saveGeneration';
 import { spendCreditsAtomic, hasUnlimitedUsageAccess, refundCredits } from '@/lib/credits';
 
+const mockQueue = jest.fn();
+jest.mock('@/lib/trigger/weaverJobs', () => ({ enqueueWeaverJob: (...args: unknown[]) => mockQueue(...args) }));
 const mockRun = jest.fn();
 const mockCreate = jest.fn();
 const mockGet = jest.fn();
@@ -23,7 +25,7 @@ jest.mock('@/lib/analytics/track', () => ({ trackAIGeneration: jest.fn(), trackC
 jest.mock('@/lib/credits', () => ({
   hasUnlimitedUsageAccess: jest.fn(), spendCreditsAtomic: jest.fn(), refundCredits: jest.fn(),
 }));
-jest.mock('@/lib/ucol/routing/dispatchGeneration', () => ({ saveGeneration: jest.fn() }));
+jest.mock('@/lib/media/saveGeneration', () => ({ saveGeneration: jest.fn() }));
 jest.mock('@/lib/media/videoStore', () => ({
   reserveVideoJob: jest.fn(async () => ({ created: true, job: { id: 'one' } })),
   attachVideoPrediction: jest.fn(async () => ({ id: 'one' })), failVideoJob: jest.fn(),
@@ -41,12 +43,19 @@ const make = (task: AdaptiveTask, included = false): AdaptiveRequest => ({
   requestId: id, conversationId: id, confirmed: true, task,
   quote: planGeneration(task, { ...pricing, included }).quote,
 });
-const execute = (data: AdaptiveRequest) => executeAdaptive(new Request('https://localhost'), 'owner', data);
+const execute = async (data: AdaptiveRequest) => {
+  const response = await executeAdaptive(new Request('https://localhost'), 'owner', data, 'workspace');
+  if (response.status !== 202) return response;
+  expect(mockQueue).toHaveBeenLastCalledWith({ userId: 'owner', requestId: data.requestId,
+    workspaceId: 'workspace', conversationId: data.conversationId, kind: 'weaver-image', data });
+  return executeQueuedImage('owner', data);
+};
 const original = process.env;
 beforeEach(() => {
   process.env = { ...original, WEAVER_ADAPTIVE_GENERATION: 'true', WEAVER_GENERATION_CREDITS_PER_USD: '100',
     UPSTASH_REDIS_REST_URL: 'fixture', UPSTASH_REDIS_REST_TOKEN: 'fixture' };
   jest.clearAllMocks();
+  mockQueue.mockResolvedValue(id);
   mockSet.mockResolvedValue('OK');
   mockRun.mockResolvedValue(['https://replicate.delivery/art.jpg']);
   mockCreate.mockResolvedValue({ id: 'prediction', status: 'starting' });
@@ -162,6 +171,11 @@ test('no provider call on duplicate spend, insufficient credits or missing crede
 
 test('a requested reaction takes precedence over an earlier media noun', () => {
   expect(suggestFormat('Turn this video into a reaction GIF')).toBe('gif');
+  expect(suggestFormat('Turn this GIF into a video')).toBe('video');
+  expect(suggestFormat('Convert this photo into a GIF', true)).toBe('gif');
+  expect(suggestFormat('Animate this photo', true)).toBe('gif');
+  expect(suggestFormat('Animate this photo as a video', true)).toBe('video');
+  expect(suggestFormat('Describe this photo', true)).toBeNull();
   expect(suggestFormat('Make a video meme about deadlines')).toBe('meme');
   expect(suggestFormat('What makes a video meme funny?')).toBeNull();
   expect(suggestFormat('/video make a video meme')).toBe('video');
@@ -199,4 +213,11 @@ test('never refund a bypassed debit after a provider failure', async () => {
   mockRun.mockRejectedValueOnce(new Error('provider'));
   expect((await execute(make(image))).status).toBe(502);
   expect(refundCredits).not.toHaveBeenCalled();
+});
+
+it('never falls back to inline generation or a debit after missing queue admission', async () => {
+  mockQueue.mockResolvedValueOnce(null);
+  expect((await execute(make(image))).status).toBe(503);
+  expect(mockRun).not.toHaveBeenCalled();
+  expect(spendCreditsAtomic).not.toHaveBeenCalled();
 });
