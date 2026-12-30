@@ -1,11 +1,11 @@
 # LOCI-01 scheduling register
 
-Snapshot on December 24, 2026 against ad6a4f5e. Proposed owners are functional areas. The schedule column records UTC expressions from vercel.json. A dash means no schedule in that file. Every row requires cron authorization. Prefer the configured bearer secret. Discover and learn also accept the Bluesky post secret. No external invocation or budget is implied. The Vercel production deployment metadata matched main. A 24-hour log query exceeded retention and the available 50-minute grouped production sample returned no cron paths. The last successful run and external scheduler ownership for **every** row remain unverified.
+Cron declarations checked against 8627200f on December 29, 2026. Operational observations below are from December 24. Proposed owners are functional areas. The schedule column records UTC expressions from vercel.json. A dash means no schedule in that file. Every row requires cron authorization. Prefer the configured bearer secret. Discover and learn also accept the Bluesky post secret. No external invocation or budget is implied. The Vercel production deployment metadata matched main. A 24-hour log query exceeded retention and the available 50-minute grouped production sample returned no cron paths. The last successful run and external scheduler ownership for **every** row remain unverified.
 
 | Path under /api/cron | Method | UTC | Proposed owner and purpose | Replay and cost gate |
 |---|---|---|---|---|
 | archive-sweep | GET | — | Documents · queue old content | Compare state and edit time. Verify queue receipt, worker storage and content integrity before activation. |
-| blog-weekly | GET | 0 9 * * 1 | Publishing · blog | Require period key and publishing authority before replay. Provider cost. |
+| blog-weekly | GET | — | Publishing · blog | Monday scheduling was retired in #653. Require a period key and publishing authority before replay. Provider cost. |
 | bluesky-discover | GET | — | Social · discovery hold | Keep paused. No unsolicited interactions. |
 | bluesky-engage | GET | — | Social · engagement hold | Keep paused. No unsolicited interactions. |
 | bluesky-feed-poll | GET | 0 12 * * * | Social · feed | Verify cursors and rate limits. No engagement grant. |
