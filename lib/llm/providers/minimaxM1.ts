@@ -157,7 +157,7 @@ export class MiniMaxM1Provider implements LLMProvider {
               failCleanly(streamController, `idle_timeout (no chunks for ${IDLE_TIMEOUT_MS}ms)`);
             } else {
               clearBudget();
-              if (completion.status === 'pending') completion.status = 'completed';
+              completion.status = 'interrupted';
               streamController.close();
             }
             return;
@@ -186,12 +186,15 @@ export class MiniMaxM1Provider implements LLMProvider {
                 failCleanly(streamController, `upstream_error: ${json.error?.message || JSON.stringify(json.error)}`);
                 return;
               }
+              const reason = json.choices?.[0]?.finish_reason;
+              if (reason != null && reason !== 'stop') completion.status = 'interrupted';
               const delta = json.choices?.[0]?.delta ?? {};
               if (delta.content) {
                 streamController.enqueue(encoder.encode(delta.content));
               }
             } catch {
-              // Ignore partial / malformed chunks — SSE may split across reads.
+              // A complete malformed frame means content may be missing.
+              completion.status = 'interrupted';
             }
           }
         } catch (err: any) {
