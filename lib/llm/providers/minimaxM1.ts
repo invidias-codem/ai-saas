@@ -10,9 +10,10 @@
 // ReadableStream<Uint8Array> (OpenAI-compatible SSE parsed into plain text), so
 // it pipes cleanly through conversationEngine's TransformStream.
 
-import { ChatMessage, CompletionOptions, LLMProvider, StreamResult, StreamCompletionState } from '../types';
+import { ChatMessage, CompletionOptions, LLMProvider, StreamResult } from '../types';
 import { logger } from '@/lib/logger';
-import { encodeProviderErrorEvent } from '@/lib/media/envelope';
+import { withAbort } from '@/lib/runtime/abort';
+import { replyProtocol } from './replyProtocol';
 
 const MINIMAX_M1_MODEL = 'minimax/minimax-m1';
 
@@ -63,6 +64,7 @@ export class MiniMaxM1Provider implements LLMProvider {
     const TOTAL_BUDGET_MS = Number(process.env.NIM_TOTAL_STREAM_BUDGET_MS ?? 240_000);
     const connectController = new AbortController();
     const budgetController = new AbortController();
+    const streamSignal = AbortSignal.any([budgetController.signal, ...(options.signal ? [options.signal] : [])]);
     const connectTimer = setTimeout(() => connectController.abort(new Error('connect_timeout')), CONNECT_TIMEOUT_MS);
     const budgetTimer = setTimeout(() => budgetController.abort(new Error('total_budget')), TOTAL_BUDGET_MS);
     const started = Date.now();
@@ -83,7 +85,7 @@ export class MiniMaxM1Provider implements LLMProvider {
           top_p: options.topP ?? 0.95,
           stream: true,
         }),
-        signal: AbortSignal.any([connectController.signal, budgetController.signal, ...(options.signal ? [options.signal] : [])]),
+        signal: AbortSignal.any([connectController.signal, streamSignal]),
       });
       clearTimeout(connectTimer); // headers arrived — body runs on budget only
     } catch (err: any) {
@@ -97,7 +99,8 @@ export class MiniMaxM1Provider implements LLMProvider {
     const upstreamLatencyMs = Date.now() - started;
 
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
+      const errText = await withAbort(response.text(), streamSignal).catch(() => '');
+      clearTimeout(budgetTimer);
       const trimmed = errText.slice(0, 500);
       logger.error(`[MiniMaxM1Provider] HTTP ${response.status}: ${trimmed}`, { model: modelId, upstreamLatencyMs });
       // Preserve status so the router can classify 429/5xx vs 4xx.
@@ -107,111 +110,85 @@ export class MiniMaxM1Provider implements LLMProvider {
     }
 
     if (!response.body) {
+      clearTimeout(budgetTimer);
       throw new Error('[MiniMaxM1Provider] Empty response body.');
     }
 
     const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    const encoder = new TextEncoder();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
     let buffer = '';
-    const completion: StreamCompletionState = { status: 'pending' };
-
-    // Mid-stream death: marker + clean close, never error() (Vercel 500s).
-    // Idle-between-chunks watchdog (reset every upstream chunk, never fired by
-    // slow downstream pulls) — MiniMax had no watchdog at all before.
-    let idleTimer: ReturnType<typeof setTimeout> | null = null;
-    let idleFired = false;
-    const armIdle = () => {
-      if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => {
-        idleFired = true;
-        budgetController.abort(new Error('idle_timeout'));
-        reader.cancel().catch(() => {});
-      }, IDLE_TIMEOUT_MS);
-    };
-    const clearIdle = () => {
-      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
-    };
-    const clearBudget = () => {
-      clearTimeout(budgetTimer);
+    let terminal = false;
+    const reply = replyProtocol(this.id, modelId, started, options.maxTokens ?? DEFAULT_MAX_TOKENS);
+    const { completion } = reply;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearIdle = () => clearTimeout(idleTimer);
+    const finish = (reason?: unknown) => {
+      if (terminal) return;
+      terminal = true;
       clearIdle();
+      clearTimeout(budgetTimer);
+      budgetController.abort(reason ?? new Error('stream_complete'));
+      // Never await cancellation: a broken upstream must not block fallback.
+      void reader.cancel(reason).catch(() => {}).finally(() => reader.releaseLock());
     };
-
-    const failCleanly = (streamController: ReadableStreamDefaultController, reason: string) => {
-      completion.status = 'interrupted';
-      logger.error(`[MiniMaxM1Provider] stream ended early: ${reason}`);
-      try {
-        streamController.enqueue(encoder.encode(encodeProviderErrorEvent({ provider: this.id, model: modelId, reason })));
-      } catch { /* client gone */ }
-      try { streamController.close(); } catch { /* already closed */ }
+    const parseLine = (line: string, controller: ReadableStreamDefaultController<Uint8Array>): number => {
+      line = line.trim();
+      if (!line.startsWith('data:')) return 0;
+      const payload = line.slice(5).trim();
+      if (payload === '[DONE]') {
+        finish();
+        reply.end(controller);
+        return 0;
+      }
+      const json = JSON.parse(payload);
+      if (json?.error) throw new Error('MiniMax stream error');
+      const choices = json?.choices;
+      if (json?.usage && (choices == null || (Array.isArray(choices) && !choices.length))) return 0;
+      const choice = Array.isArray(choices) && choices.length === 1 ? choices[0] : undefined;
+      if (!choice || typeof choice !== 'object' || Array.isArray(choice) ||
+          (choice.index != null && choice.index !== 0) ||
+          (choice.delta != null && (typeof choice.delta !== 'object' || Array.isArray(choice.delta))) ||
+          choice.delta?.tool_calls?.length || choice.delta?.function_call) {
+        reply.reject('invalid_frame');
+        return 0;
+      }
+      // A transport sentinel alone cannot authorize payment. Only visible text
+      // followed by an explicit stop and [DONE] can complete this text-only reply.
+      const emitted = reply.text(choice.delta?.content, controller);
+      reply.stop(choice.finish_reason, 'stop');
+      return emitted ? 1 : 0;
     };
-
     const stream = new ReadableStream<Uint8Array>({
-      async pull(streamController) {
-        armIdle();
+      async pull(controller) {
+        // Metadata, heartbeats and split frames produce no downstream bytes.
+        // Keep reading within this pull until output or a terminal condition.
         try {
-          const { done, value } = await reader.read();
-          clearIdle(); // upstream chunk arrived
-          if (done) {
-            if (idleFired) {
-              failCleanly(streamController, `idle_timeout (no chunks for ${IDLE_TIMEOUT_MS}ms)`);
-            } else {
-              clearBudget();
-              completion.status = 'interrupted';
-              streamController.close();
+          let emitted = 0;
+          while (!terminal && emitted === 0) {
+            idleTimer = setTimeout(() => budgetController.abort(new Error('idle_timeout')), IDLE_TIMEOUT_MS);
+            const { done, value } = await withAbort(reader.read(), streamSignal);
+            clearIdle();
+            if (terminal) return;
+            streamSignal.throwIfAborted();
+            buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+            let idx: number;
+            while (!terminal && (idx = buffer.indexOf('\n')) >= 0) {
+              const line = buffer.slice(0, idx);
+              buffer = buffer.slice(idx + 1);
+              emitted += parseLine(line, controller);
             }
-            return;
-          }
-          buffer += decoder.decode(value, { stream: true });
-
-          let idx: number;
-          while ((idx = buffer.indexOf('\n')) >= 0) {
-            const line = buffer.slice(0, idx).trim();
-            buffer = buffer.slice(idx + 1);
-            if (!line || !line.startsWith('data:')) continue;
-
-            const payload = line.slice(5).trim();
-            if (payload === '[DONE]') {
-              clearBudget();
-              if (completion.status === 'pending') completion.status = 'completed';
-              streamController.close();
-              return;
-            }
-
-            try {
-              const json = JSON.parse(payload);
-              // OpenRouter can return 200 with an error payload on upstream failure.
-              if (json.error) {
-                clearBudget();
-                failCleanly(streamController, `upstream_error: ${json.error?.message || JSON.stringify(json.error)}`);
-                return;
-              }
-              const reason = json.choices?.[0]?.finish_reason;
-              if (reason != null && reason !== 'stop') completion.status = 'interrupted';
-              const delta = json.choices?.[0]?.delta ?? {};
-              if (delta.content) {
-                streamController.enqueue(encoder.encode(delta.content));
-              }
-            } catch {
-              // A complete malformed frame means content may be missing.
-              completion.status = 'interrupted';
+            if (done && !terminal) {
+              if (buffer.trim()) parseLine(buffer, controller);
+              if (!terminal) { finish(); reply.end(controller, 'missing_done'); }
             }
           }
-        } catch (err: any) {
-          // Mid-stream provider death must NEVER error() the client stream —
-          // that faults the HTTP response. Marker + clean close.
-          clearBudget();
-          const reason = idleFired
-            ? `idle_timeout (no chunks for ${IDLE_TIMEOUT_MS}ms)`
-            : String(err?.message || err);
-          failCleanly(streamController, reason);
+        } catch (err: unknown) {
+          if (terminal) return;
+          finish(err);
+          reply.end(controller, err instanceof SyntaxError ? 'invalid_frame' : 'stream_interrupted');
         }
       },
-      cancel() {
-        completion.status = 'interrupted';
-        clearBudget();
-        reader.cancel().catch(() => {});
-      },
+      cancel(reason) { finish(reason); reply.end(undefined, 'cancelled'); },
     });
 
     return {

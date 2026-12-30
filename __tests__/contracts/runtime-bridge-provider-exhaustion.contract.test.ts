@@ -11,7 +11,7 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@vercel/functions', () => ({ waitUntil: jest.fn() }));
 jest.mock('@/lib/ucol/postGenerationPipeline', () => ({ runPostGenerationPipeline: jest.fn().mockResolvedValue(undefined) }));
-jest.mock('@/lib/logger', () => ({ logger: { error: jest.fn() } }));
+jest.mock('@/lib/logger', () => ({ logger: { info: jest.fn(), error: jest.fn() } }));
 jest.mock('@/lib/security/apiAuth', () => ({ handleAuthError: jest.fn() }));
 jest.mock('@/lib/subscription/credits', () => ({
   calculateInteractionCost: jest.fn(), getUserCredits: jest.fn(),
@@ -29,6 +29,7 @@ jest.mock('@/lib/telemetry/governance', () => ({ deriveContextRole: jest.fn() })
 jest.mock('@/lib/ucol/routing/telemetryLogger', () => ({ logRoutingTelemetry: jest.fn().mockResolvedValue(undefined) }));
 
 import { waitUntil } from '@vercel/functions';
+import { MiniMaxM1Provider } from '@/lib/llm/providers/minimaxM1';
 import { runPostGenerationPipeline } from '@/lib/ucol/postGenerationPipeline';
 import { calculateInteractionCost, deductUserCredits, getUserCredits } from '@/lib/subscription/credits';
 import { startUcolSpan } from '@/lib/ucol/observability/span';
@@ -238,6 +239,29 @@ describe('default code billing with a limited balance', () => {
 
 describe('explicit terminal receipts', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  test.each([['stop', 1], [undefined, 0]] as const)(
+    'settles the MiniMax reply only with a verified stop (finish_reason=%s)', async (reason, charges) => {
+      const env = jest.replaceProperty(process, 'env', { ...process.env, OPENROUTER_API_KEY: 'fixture' });
+      const frame = { choices: [{ delta: { content: 'answer' }, finish_reason: reason }] };
+      const upstream = jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+        new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n')
+      );
+      try {
+        const response = await runRuntimeBridge(requestOptions(() => new MiniMaxM1Provider().generateStream([])));
+        expect(await response.text()).toContain('answer');
+        await settleBackground();
+        expect(deductUserCredits).toHaveBeenCalledTimes(charges);
+        expect(runPostGenerationPipeline).toHaveBeenCalledTimes(charges);
+        expect(emitInteractionAudit).toHaveBeenCalledTimes(charges);
+        expect(logRoutingTelemetry).toHaveBeenCalledWith(expect.objectContaining({
+          outcome: charges ? 'success' : 'failed',
+        }));
+      } finally {
+        upstream.mockRestore();
+        env.restore();
+      }
+    });
 
   test('an abort after stream start prevents a later completion from settling', async () => {
     const request = new AbortController();

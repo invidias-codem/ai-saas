@@ -31,6 +31,7 @@ it.each([['STOP', 'completed'], ['MAX_TOKENS', 'interrupted'], ['SAFETY', 'inter
   });
 
 it.each([['stop', true, 'completed'], ['stop', false, 'interrupted'], ['length', true, 'interrupted'],
+  [undefined, true, 'interrupted'], [null, true, 'interrupted'],
   ['content_filter', true, 'interrupted']] as const)('enforces %s with DONE=%s across SSE providers', async (reason, done, expected) => {
     const payload = { choices: [{ delta: { content: 'answer' }, finish_reason: reason }] };
     const bytes = 'data: ' + JSON.stringify(payload) + '\n\n' + (done ? 'data: [DONE]\n\n' : '');
@@ -41,6 +42,62 @@ it.each([['stop', true, 'completed'], ['stop', false, 'interrupted'], ['length',
       expect(result.completion?.status).toBe(expected);
     }
   });
+
+describe('MiniMax text stream', () => {
+  const frame = (choice: unknown) => 'data: ' + JSON.stringify({ choices: [choice] }) + '\n\n';
+  const answer = frame({ delta: { content: 'answer' } });
+  const stop = frame({ delta: {}, finish_reason: 'stop' });
+  const done = 'data: [DONE]\n\n';
+
+  it.each([
+    ['empty response', stop],
+    ['reasoning only', frame({ delta: { reasoning: 'private' } }) + stop],
+    ['post-stop content', answer + stop + answer],
+    ['malformed payload', answer + 'data: {bad-json}\n\n' + stop],
+    ['invalid choice', answer + frame({ index: 1 }) + stop],
+    ['tool request', answer + frame({ delta: { tool_calls: [{}] } }) + stop],
+    ['upstream failure', answer + 'data: {"error":{"message":"private"}}\n\n' + stop],
+  ])('rejects %s even with DONE', async (_label, body) => {
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(body + done));
+    const result = await new MiniMaxM1Provider().generateStream([]);
+    const text = await new Response(result.stream).text();
+    expect(text).not.toContain('private');
+    expect(result.completion?.status).toBe('interrupted');
+  });
+
+  it('reads through metadata and split UTF-8, including a final DONE without a newline', async () => {
+    const bytes = new TextEncoder().encode(': keepalive\n\n' + frame({ delta: { role: 'assistant' } }) +
+      frame({ delta: { content: 'café' } }) + stop + 'data: {"choices":[],"usage":{}}\n\ndata: [DONE]');
+    const upstream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    });
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(upstream));
+    const result = await new MiniMaxM1Provider().generateStream([]);
+    expect(await new Response(result.stream).text()).toBe('café');
+    expect(result.completion?.status).toBe('completed');
+  });
+
+  it('interrupts a pending upstream read on request abort', async () => {
+    const cancel = jest.fn();
+    const upstream = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode(answer)); }, cancel,
+    });
+    const abort = new AbortController();
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(upstream));
+    const result = await new MiniMaxM1Provider().generateStream([], undefined, { signal: abort.signal });
+    const reader = result.stream.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('answer');
+    const pending = reader.read();
+    abort.abort();
+    expect(new TextDecoder().decode((await pending).value)).toContain('__PROVIDER_ERROR_EVENT__');
+    expect((await reader.read()).done).toBe(true);
+    expect(result.completion?.status).toBe('interrupted');
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+});
 
 it.each([['partial', 'interrupted'], ['<tool_call>{}</tool_call>', 'completed'], ['answer', 'completed']] as const)(
   'preserves receipt and refuses unauthorized code tools for %s', async (text, status) => {
