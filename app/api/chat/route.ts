@@ -316,6 +316,7 @@ async function handleChat(req: Request, signal: AbortSignal, requestId: string) 
 
         signal.throwIfAborted();
         const result = await withAbort(runRuntimeBridge({
+            signal,
             surface: 'chat',
             session: {
                 user,

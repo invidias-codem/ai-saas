@@ -11,7 +11,7 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@vercel/functions', () => ({ waitUntil: jest.fn() }));
 jest.mock('@/lib/ucol/postGenerationPipeline', () => ({ runPostGenerationPipeline: jest.fn().mockResolvedValue(undefined) }));
-jest.mock('@/lib/logger', () => ({ logger: { error: jest.fn() } }));
+jest.mock('@/lib/logger', () => ({ logger: { info: jest.fn(), error: jest.fn() } }));
 jest.mock('@/lib/security/apiAuth', () => ({ handleAuthError: jest.fn() }));
 jest.mock('@/lib/subscription/credits', () => ({
   calculateInteractionCost: jest.fn(), getUserCredits: jest.fn(),
@@ -29,8 +29,9 @@ jest.mock('@/lib/telemetry/governance', () => ({ deriveContextRole: jest.fn() })
 jest.mock('@/lib/ucol/routing/telemetryLogger', () => ({ logRoutingTelemetry: jest.fn().mockResolvedValue(undefined) }));
 
 import { waitUntil } from '@vercel/functions';
+import { MiniMaxM1Provider } from '@/lib/llm/providers/minimaxM1';
 import { runPostGenerationPipeline } from '@/lib/ucol/postGenerationPipeline';
-import { deductUserCredits } from '@/lib/subscription/credits';
+import { calculateInteractionCost, deductUserCredits, getUserCredits } from '@/lib/subscription/credits';
 import { startUcolSpan } from '@/lib/ucol/observability/span';
 import { emitInteractionAudit } from '@/lib/telemetry/emit';
 import { logRoutingTelemetry } from '@/lib/ucol/routing/telemetryLogger';
@@ -91,7 +92,7 @@ describe('runtime bridge provider exhaustion', () => {
 
   test('preserves normal streaming, persistence and credit deduction for a genuine reply', async () => {
     const response = await runRuntimeBridge(requestOptions(async () => ({
-      stream: output('genuine answer'), modelId: 'fixture-model',
+      stream: output('genuine answer'), completion: { status: 'completed' }, modelId: 'fixture-model',
     })));
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('genuine answer');
@@ -185,5 +186,132 @@ describe('runtime bridge trusted completion settlement', () => {
     expect(deductUserCredits).not.toHaveBeenCalled();
     expect(runPostGenerationPipeline).not.toHaveBeenCalled();
     expect(logRoutingTelemetry).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+});
+
+describe('default code billing with a limited balance', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  test.each([NaN, Infinity, -1])('rejects invalid balance %s before execution', async balance => {
+    jest.mocked(getUserCredits).mockResolvedValueOnce(balance);
+    jest.mocked(calculateInteractionCost).mockReturnValueOnce(1);
+    const execute = jest.fn(async () => ({ text: 'output', completion: { status: 'completed' as const } }));
+    const options = requestOptions(execute);
+    delete options.billing;
+    const response = await runRuntimeBridge({ ...options, surface: 'code', featureType: 'code' });
+    await settleBackground();
+    expect(response.status).toBe(402);
+    expect(await response.json()).toMatchObject({ remaining: 0 });
+    expect(execute).not.toHaveBeenCalled();
+    expect(deductUserCredits).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { balance: 0, cost: 1, receipt: 'completed', status: 402 },
+    { balance: 4, cost: 5, receipt: 'completed', status: 402 },
+    { balance: 1, cost: 1, receipt: 'completed', status: 200 },
+    { balance: 5, cost: 5, receipt: 'completed', status: 200 },
+    { balance: 9, cost: 5, receipt: 'completed', status: 200 },
+    { balance: 10, cost: 5, receipt: 'completed', status: 200 },
+    { balance: 5, cost: 5, receipt: 'interrupted', status: 502 },
+    { balance: 5, cost: 5, receipt: 'pending', status: 502 },
+  ] as const)('balance $balance, cost $cost, receipt $receipt', async ({ balance, cost, receipt, status }) => {
+    jest.mocked(getUserCredits).mockResolvedValueOnce(balance);
+    jest.mocked(calculateInteractionCost).mockReturnValueOnce(cost);
+    const execute = jest.fn(async () => ({ text: 'output', completion: { status: receipt } }));
+    const options = requestOptions(execute);
+    // The code route uses the default balance lookup. The chat fixture overrides it.
+    delete options.billing;
+    const response = await runRuntimeBridge({ ...options, surface: 'code', featureType: 'code' });
+    await settleBackground();
+
+    expect(response.status).toBe(status);
+    expect(execute).toHaveBeenCalledTimes(status === 402 ? 0 : 1);
+    expect(deductUserCredits).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    expect(emitInteractionAudit).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    if (status === 200) {
+      expect(deductUserCredits).toHaveBeenCalledWith('synthetic-owner', balance, cost);
+    } else if (status === 402) {
+      expect(await response.json()).toMatchObject({ remaining: balance });
+    }
+  });
+});
+
+describe('explicit terminal receipts', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  test.each([['stop', 1], [undefined, 0]] as const)(
+    'settles the MiniMax reply only with a verified stop (finish_reason=%s)', async (reason, charges) => {
+      const env = jest.replaceProperty(process, 'env', { ...process.env, OPENROUTER_API_KEY: 'fixture' });
+      const frame = { choices: [{ delta: { content: 'answer' }, finish_reason: reason }] };
+      const upstream = jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+        new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n')
+      );
+      try {
+        const response = await runRuntimeBridge(requestOptions(() => new MiniMaxM1Provider().generateStream([])));
+        expect(await response.text()).toContain('answer');
+        await settleBackground();
+        expect(deductUserCredits).toHaveBeenCalledTimes(charges);
+        expect(runPostGenerationPipeline).toHaveBeenCalledTimes(charges);
+        expect(emitInteractionAudit).toHaveBeenCalledTimes(charges);
+        expect(logRoutingTelemetry).toHaveBeenCalledWith(expect.objectContaining({
+          outcome: charges ? 'success' : 'failed',
+        }));
+      } finally {
+        upstream.mockRestore();
+        env.restore();
+      }
+    });
+
+  test('an abort after stream start prevents a later completion from settling', async () => {
+    const request = new AbortController();
+    const completion: import('@/lib/llm/types').StreamCompletionState = { status: 'pending' };
+    let upstream!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        upstream = controller;
+        controller.enqueue(new TextEncoder().encode('partial'));
+      },
+    });
+    const response = await runRuntimeBridge({
+      ...requestOptions(async () => ({ stream, completion })),
+      signal: request.signal,
+    });
+    expect(response.status).toBe(200);
+    request.abort();
+    completion.status = 'completed';
+    upstream.close();
+    await response.text();
+    await settleBackground();
+    expect(deductUserCredits).not.toHaveBeenCalled();
+    expect(runPostGenerationPipeline).not.toHaveBeenCalled();
+    expect(emitInteractionAudit).not.toHaveBeenCalled();
+  });
+
+  test.each(['partial answer', '<thought>private</thought>', '<thinking>private</thinking>'])(
+    'does not charge an unverified or invisible stream %s', async text => {
+      const res = await runRuntimeBridge(requestOptions(async () => ({
+        stream: output(text), completion: text.startsWith('<') ? { status: 'completed' } : undefined,
+      })));
+      await res.text();
+      await settleBackground();
+      expect(deductUserCredits).not.toHaveBeenCalled();
+      expect(runPostGenerationPipeline).not.toHaveBeenCalled();
+    });
+
+  test.each([
+    ['answer', undefined, false, 502], ['answer', 'pending', false, 502],
+    ['partial', 'interrupted', false, 502], ['  ', 'completed', false, 502],
+    ['<thinking>private</thinking>', 'completed', false, 502], ['ok', 'completed', true, 502],
+    ['ok', 'completed', false, 200],
+  ] as const)('JSON %s, receipt %s, cancelled %s', async (text, status, cancelled, expected) => {
+    const res = await runRuntimeBridge({
+      ...requestOptions(async () => ({ text, completion: status ? { status } : undefined })),
+      signal: cancelled ? AbortSignal.abort() : undefined, surface: 'code', featureType: 'code',
+    });
+    await settleBackground();
+    expect(res.status).toBe(expected);
+    expect(deductUserCredits).toHaveBeenCalledTimes(expected === 200 ? 1 : 0);
+    expect(emitInteractionAudit).toHaveBeenCalledTimes(expected === 200 ? 1 : 0);
   });
 });
