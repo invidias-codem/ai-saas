@@ -1,39 +1,17 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseClient';
 import { LLMArithmeticCompressor } from '@/lib/documents/compressor';
-import { Receiver } from "@upstash/qstash";
-
-const receiver = process.env.QSTASH_CURRENT_SIGNING_KEY 
-  ? new Receiver({
-      currentSigningKey: process.env.QSTASH_CURRENT_SIGNING_KEY,
-      nextSigningKey: process.env.QSTASH_NEXT_SIGNING_KEY || process.env.QSTASH_CURRENT_SIGNING_KEY,
-    })
-  : null;
+import { verifyDocumentDelivery } from '@/lib/queue/verifyDocumentDelivery';
 
 export async function POST(req: Request) {
   try {
-    if (!supabaseAdmin) {
-      return NextResponse.json({ error: 'Supabase admin client not initialized' }, { status: 500 });
-    }
-    const rawBody = await req.text();
-    
-    // 1. Webhook Security: Verify QStash Signature
-    if (receiver) {
-      const signature = req.headers.get("upstash-signature");
-      if (!signature) {
-        return NextResponse.json({ error: 'Missing upstash-signature header' }, { status: 401 });
-      }
-      
-      const isValid = await receiver.verify({ signature, body: rawBody });
-      if (!isValid) {
-        return NextResponse.json({ error: 'Invalid QStash signature' }, { status: 401 });
-      }
-    }
-
-    const body = JSON.parse(rawBody);
+    const delivery = await verifyDocumentDelivery(req, 'worker');
+    if (delivery instanceof Response) return delivery;
+    if (!supabaseAdmin) return NextResponse.json({ error: 'Storage unavailable' }, { status: 503 });
+    const body = delivery;
     const { documentId } = body;
 
-    if (!documentId) {
+    if (typeof documentId !== 'string' || !/^[a-f0-9-]{36}$/i.test(documentId)) {
       return NextResponse.json({ error: 'Missing documentId' }, { status: 400 });
     }
 
