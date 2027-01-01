@@ -3,7 +3,9 @@
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
+import type { z } from "zod";
+import { useAuth } from "@clerk/nextjs";
+import { applicationSchema, receiptSchema } from "@/lib/referral/application";
 import { 
   Form, 
   FormControl, 
@@ -19,22 +21,17 @@ import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Loader2, CheckCircle2 } from "lucide-react";
 
-const applicationSchema = z.object({
-  creatorName: z.string().min(2, "Name must be at least 2 characters."),
-  email: z.string().email("Please enter a valid email address."),
-  tiktokHandle: z.string().optional(),
-  instagramHandle: z.string().optional(),
-  xHandle: z.string().optional(),
-  primaryPlatform: z.string().min(1, "Please specify your primary platform."),
-  audienceSize: z.string().min(1, "Please specify your audience size."),
-  pitch: z.string().min(10, "Please tell us briefly why you'd be a good fit."),
-});
-
 type ApplicationFormValues = z.infer<typeof applicationSchema>;
 
 export default function CreatorApplicationPage() {
+  const { userId } = useAuth();
+  return userId ? <ApplicationForm key={userId} /> : <p>Sign in to apply.</p>;
+}
+
+function ApplicationForm() {
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isSuccess, setIsSuccess] = useState(false);
+  const [confirmation, setConfirmation] = useState("");
+  const [failure, setFailure] = useState(false);
 
   const form = useForm<ApplicationFormValues>({
     resolver: zodResolver(applicationSchema),
@@ -52,20 +49,26 @@ export default function CreatorApplicationPage() {
 
   async function onSubmit(data: ApplicationFormValues) {
     setIsSubmitting(true);
+    setFailure(false);
     try {
-      // For now, we simulate an API call. 
-      // Later this will go to /api/referral/apply
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      console.log("Application submitted:", data);
-      setIsSuccess(true);
-    } catch (error) {
-      console.error(error);
+      const response = await fetch('/api/referral/apply', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+      });
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      const receipt = receiptSchema.parse(result.receipt);
+      setConfirmation(result.existing
+        ? `Your original application is ${receipt.status}. No changes were submitted.`
+        : `Your application is ${receipt.status}. Keep reference ${receipt.id} for your records.`);
+      form.reset();
+    } catch {
+      setFailure(true);
     } finally {
       setIsSubmitting(false);
     }
   }
 
-  if (isSuccess) {
+  if (confirmation) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-zinc-50 dark:bg-zinc-950 p-4">
         <Card className="max-w-lg w-full">
@@ -73,9 +76,9 @@ export default function CreatorApplicationPage() {
             <div className="mx-auto w-12 h-12 bg-green-100 dark:bg-green-900/20 rounded-full flex items-center justify-center mb-4">
               <CheckCircle2 className="w-6 h-6 text-green-600 dark:text-green-500" />
             </div>
-            <CardTitle className="text-2xl">Application Received</CardTitle>
+            <CardTitle className="text-2xl">Application status</CardTitle>
             <CardDescription>
-              We&apos;ll review your application and get back to you within 24-48 hours.
+              {confirmation}
             </CardDescription>
           </CardHeader>
           <CardFooter className="flex justify-center">
@@ -92,7 +95,7 @@ export default function CreatorApplicationPage() {
         <CardHeader>
           <CardTitle className="text-3xl">Join the Tech Genie Creator Program</CardTitle>
           <CardDescription>
-            Get paid per view, per signup, and per upgrade. No limits on what you can earn.
+            Submit one private application per account. Designated reviewers can read your details and contact you about the program. Applying does not enroll you or authorize payouts.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -217,6 +220,7 @@ export default function CreatorApplicationPage() {
                 )}
               />
 
+              {failure && <p role="alert">We could not confirm your submission. You can safely try again.</p>}
               <Button type="submit" className="w-full" disabled={isSubmitting}>
                 {isSubmitting ? (
                   <>
