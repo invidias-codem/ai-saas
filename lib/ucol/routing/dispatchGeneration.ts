@@ -1,3 +1,4 @@
+import { unavailableHtml } from './htmlGate';
 import { saveGeneration } from '@/lib/media/saveGeneration';
 import { POST as image } from '@/app/api/image/route';
 import { POST as music } from '@/app/api/music/route';
@@ -11,6 +12,7 @@ const mediaHandlers = { image, music, video };
 // same handlers as the dashboards so rate limits and credit checks stay intact.
 export async function dispatchGeneration(request: Request, conversationId: string, task: Generation, requestId?: string) {
   const route = routeGeneration(task);
+  if (route.target === 'html') return unavailableHtml();
   const headers = new Headers(request.headers);
   headers.delete('content-length');
   headers.set('content-type', 'application/json');

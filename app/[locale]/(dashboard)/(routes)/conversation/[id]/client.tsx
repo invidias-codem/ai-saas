@@ -28,8 +28,13 @@ import { useFileUpload } from "@/components/chat/useFileUpload";
 import { useSessionSync } from "@/components/chat/useSessionSync";
 import { useMemoryInsights } from "@/components/chat/useMemoryInsights";
 import { MemoryInsights } from "@/components/chat/MemoryInsights";
-import { GenerationReview, type Draft } from "@/components/weaver-genesis/GenerationReview";
-import { suggestFormat } from "@/lib/ucol/routing/generation";
+import { GenerationCard, useBuildReferences } from "@/components/chat/GenerationCard";
+import { GenerationPricing } from "@/components/weaver-genesis/ThreadIdentity";
+import { confirmProposal, deliverGeneration } from "@/components/weaver-genesis/deliverGeneration";
+import { conversationEndpoint, operationHeaders } from "@/lib/ucol/routing/weaverTransport";
+import { needsFormatSuggestion, proposeGeneration, type Proposal } from "@/lib/ucol/routing/chatGeneration";
+import { GenerationReview, ProjectReady, type Draft } from "@/components/weaver-genesis/GenerationReview";
+import { suggestFormat, formats, type Format } from "@/lib/ucol/routing/generation";
 import { StylePicker, useNoteStyle } from "@/components/weaver-genesis/NoteTools";
 import { ThreadIdentity } from "@/components/weaver-genesis/ThreadIdentity";
 import { useChatStream } from "@/components/chat/useChatStream";
@@ -260,6 +265,14 @@ function ConversationPage({
   const style = useNoteStyle(Boolean(weaverHome));
   const [draft, setDraft] = useState<Draft | null>(null);
   const [generating, setGenerating] = useState(false);
+  const pricing = React.useContext(GenerationPricing);
+  const generationRun = React.useRef<AbortController | null>(null);
+  const [generationStatus, setGenerationStatus] = useState("");
+  const [suggested, setSuggested] = useState<{ prompt: string; format: Format }>();
+  const builds = useBuildReferences(weaverHome ? conversationContext.ownerId : undefined,
+    conversationContext.workspaceId, conversationId);
+  const [project, setProject] = useState<Blob>();
+  useEffect(() => () => generationRun.current?.abort(), [conversationId]);
   const { agentMode: manualMode } = useModel();
   const agentMode = weaverHome ? undefined : manualMode;
   const [messages, setMessages] = useState<Message[]>(() => 
@@ -401,7 +414,8 @@ function ConversationPage({
     weaver: Boolean(weaverHome),
     styleChoice: style.choice,
     reviewGeneration: weaverHome ? prompt => {
-      const format = suggestFormat(prompt, selectedFiles.length === 1 && selectedFiles[0].type.startsWith('image/'));
+      const format = suggestFormat(prompt, selectedFiles.length === 1 && selectedFiles[0].type.startsWith('image/'))
+        ?? (!selectedFiles.length && suggested?.prompt === prompt ? suggested.format : null);
       if (selectedFiles.length) {
         if (format !== 'gif') return false;
         if (selectedFiles.length !== 1 || !selectedFiles[0].type.startsWith('image/')) {
@@ -411,7 +425,14 @@ function ConversationPage({
         setDraft({ format, prompt, photo: selectedFiles[0].file });
         return true;
       }
-      if (format) setDraft({ format, prompt });
+      if (!format && needsFormatSuggestion(prompt)) {
+        void resolveCreativeRequest(prompt);
+        return true;
+      }
+      if (format) {
+        const proposal = proposeGeneration(prompt, pricing, format);
+        setDraft({ format, prompt, reason: proposal?.kind === 'review' ? proposal.reason : undefined });
+      }
       return Boolean(format);
     } : undefined,
     conversationId,
@@ -432,6 +453,91 @@ function ConversationPage({
     openPricingModal,
     trackActivity,
   });
+
+  const inferred = suggested?.prompt === userInput.trim() ? suggested.format : undefined;
+  const proposal = React.useMemo(() => weaverHome && !draft && !selectedFiles.length && !uploadedDocs.length
+    && userInput.length <= 5100 ? proposeGeneration(userInput, pricing, inferred) : null,
+    [weaverHome, draft, selectedFiles.length, uploadedDocs.length, userInput, pricing, inferred]);
+
+  async function resolveCreativeRequest(prompt: string) {
+    if (generationRun.current) return;
+    const controller = new AbortController();
+    generationRun.current = controller;
+    setGenerating(true);
+    setGenerationStatus("Finding the right creation tool…");
+    setError(null);
+    try {
+      const response = await fetch(conversationEndpoint, {
+        method: "POST", headers: { "Content-Type": "application/json", ...operationHeaders("suggest") },
+        body: JSON.stringify({ conversationId, prompt }), signal: controller.signal,
+      });
+      if (!response.ok) throw new Error();
+      const { format } = await response.json();
+      if (controller.signal.aborted) return;
+      if (!formats.includes(format)) throw new Error();
+      setSuggested({ prompt, format });
+    } catch {
+      if (!controller.signal.aborted) setError("Couldn’t choose a tool. Name the format or use Create media or code.");
+    } finally {
+      if (!controller.signal.aborted) {
+        generationRun.current = null;
+        setGenerating(false);
+        setGenerationStatus("");
+      }
+    }
+  }
+
+  function appendGeneration(prompt: string, text: string, media?: MediaEnvelope[]) {
+    setShowGreeting(false);
+    setMessages(previous => [...previous,
+      { text: prompt, role: "user", timestamp: new Date() },
+      { text, role: "bot", timestamp: new Date(), media },
+    ]);
+    requestAnimationFrame(() => bottomRef.current?.scrollIntoView());
+  }
+
+  async function generateFromChat(selected: Proposal) {
+    if (loading || generating || generationRun.current || selected !== proposal) return;
+    if (navigator.onLine === false) {
+      setError("Reconnect to generate. Nothing was submitted.");
+      return;
+    }
+    const controller = new AbortController();
+    generationRun.current = controller;
+    setGenerating(true);
+    setError(null);
+    setGenerationStatus("Creating " + selected.label + "… You can keep typing.");
+    const original = userInput;
+    setUserInput("");
+    let delivered = false;
+    try {
+      const request = confirmProposal(selected, conversationId, crypto.randomUUID());
+      const result = await deliverGeneration(request, controller.signal);
+      if (controller.signal.aborted) return;
+      if (result.kind === 'error') {
+        if (result.upgrade) openPricingModal();
+        setError(result.error);
+        return;
+      }
+      if (result.kind === 'queued') {
+        builds.add(result.reference);
+        appendGeneration(original, "Full build queued. You can keep chatting while it runs.");
+      } else if (result.kind === 'code') {
+        setProject(result.archive);
+        appendGeneration(original, "Built your project for download in this session.");
+      } else appendGeneration(original, result.summary, [result.media]);
+      delivered = true;
+    } catch {
+      if (!controller.signal.aborted) setError("The response was interrupted. Check history before trying again.");
+    } finally {
+      if (!controller.signal.aborted) {
+        if (!delivered) setUserInput(current => current || original);
+        setGenerationStatus("");
+        setGenerating(false);
+        generationRun.current = null;
+      }
+    }
+  }
 
   // ─── Sync local runtime state to global store for dashboard shell ──────────
   useEffect(() => {
@@ -937,10 +1043,16 @@ function ConversationPage({
       {/* Scroll to Bottom Button */}
       {showScrollButton && <ScrollToBottom onClick={scrollToBottom} />}
 
+      {weaverHome && builds.items.length > 0 && <div className="mx-auto max-h-[44dvh] w-full max-w-3xl overflow-auto px-3">
+        {builds.items.map(reference => <GenerationCard key={reference.buildId} reference={reference}
+          conversationId={conversationId} dismiss={() => builds.dismiss(reference)} />)}
+      </div>}
+
       {/* Input Area - Floating & Glassmorphism */}
       {weaverHome && draft ? (
         <GenerationReview
           draft={draft}
+          onQueued={builds.add}
           context={messages.slice(-2).map(m => m.text.slice(0, 320)).join("\n")}
           conversationId={conversationId}
           setBusy={setGenerating}
@@ -949,26 +1061,27 @@ function ConversationPage({
           chatOnly={() => { setDraft(null); void handleSendMessage(true); }}
           complete={(prompt, text, media) => {
             if (draft.photo) clearFile();
-            setShowGreeting(false);
-            setMessages(previous => [...previous,
-              { text: prompt, role: "user", timestamp: new Date() },
-              { text, role: "bot", timestamp: new Date(), media },
-            ]);
+            appendGeneration(prompt, text, media);
             setUserInput("");
             setDraft(null);
-            requestAnimationFrame(() => bottomRef.current?.scrollIntoView());
           }}
         />
-      ) : <Composer
+      ) : project ? <ProjectReady archive={project} done={() => setProject(undefined)} /> : <Composer
+        generationStatus={generationStatus}
+        generation={proposal?.kind === 'ready' && !loading && !generating ? {
+          proposal, confirm: () => void generateFromChat(proposal), chat: () => void handleSendMessage(true),
+        } : undefined}
         useLocalNote={weaverHome ? (text, replace) => setUserInput(previous => !replace && previous && previous !== text
           ? previous + "\n" + text : text) : undefined}
         create={weaverHome && !selectedFiles.length ? () => setDraft({
-          format: suggestFormat(userInput) ?? 'image', prompt: userInput,
+          format: proposal?.format ?? suggestFormat(userInput) ?? 'image', prompt: userInput,
+          options: proposal?.kind === 'ready' ? proposal.options : undefined,
+          reason: proposal?.kind === 'review' ? proposal.reason : undefined,
         }) : undefined}
         archivalEnabled={!weaverHome}
         workspaceId={conversationContext.workspaceId}
         userInput={userInput}
-        loading={loading}
+        loading={loading || generating}
         agentMode={agentMode}
         swarmSuggestion={swarmSuggestion}
         selectedFiles={selectedFiles}

@@ -35,9 +35,14 @@ test.each([
   ['Compose a soundtrack', 'music'],
   ['Build an app that streams music', 'code'],
   ['/music gentle piano', 'music'],
+  ['/html a gig generator page', 'html'],
+  ['Create a webpage for my gig generator', 'html'],
+  ['Generate an html file for simulation', 'html'],
   ['How do I make a GIF?', null],
   ['Do not generate an image', null],
   ['Review this code', null],
+  ['Save this as a file', null],
+  ['Download this page as PDF', null],
 ])('suggests a reversible choice for %s', (input, format) => expect(suggestFormat(input!)).toBe(format));
 
 const request = {

@@ -1,6 +1,5 @@
 'use client';
 
-import { awaitWeaverResult, conversationEndpoint, operationHeaders } from '@/lib/ucol/routing/weaverTransport';
 import { adaptiveRequest, adaptiveTask, planGeneration } from '@/lib/ucol/routing/adaptiveGeneration';
 import { GenerationPricing } from './ThreadIdentity';
 import { useContext, useEffect, useRef, useState, type FormEvent } from 'react';
@@ -11,30 +10,25 @@ import {
   videoResolutionOptions, videoDurationOptions, videoAspectRatioOptions, type MediaOption,
 } from '@/components/media/config';
 import { GifPhoto, useGifPhoto } from './GifPhoto';
-import { readBuild } from './buildStream';
+import { deliverGeneration, type BuildReference } from './deliverGeneration';
+import { labels, imageUses, direction, initialOptions, defaultPurpose } from '@/lib/ucol/routing/chatGeneration';
 
-export type Draft = { prompt: string; format: Format; photo?: File };
-const labels = { image: 'Image', video: 'Video', meme: 'Video meme', gif: 'GIF', code: 'Code Builder', music: 'Music' };
-const imageUses = {
-  'My own style': '',
-  Work: 'Use a professional layout with a clear focal point and a clean composition.',
-  Education: 'Show the main idea clearly with a simple, uncluttered illustration.',
-  Fun: 'Use a playful composition with a surprising visual detail.',
-};
-const direction: Partial<Record<Format, string>> = {
-  gif: 'Make a short, silent reaction with a seamless loop.',
-  meme: 'Make a video meme with a quick setup and an expressive punchline.',
-};
-
-function initialOptions(format: Format, prompt: string): Record<string, string> {
-  switch (format) {
-    case 'image': return { design: 'auto', amount: '1', resolution: /\b(poster|flyer|invitation)\b/i.test(prompt) ? '3:4' : '1:1' };
-    case 'music': return { duration: '30' };
-    case 'gif':
-    case 'meme': return { aspectRatio: '9:16', resolution: '480p' };
-    case 'video': return { aspectRatio: '16:9', duration: '4', resolution: '720p', audio: 'sound' };
-    case 'code': return {};
-  }
+export type Draft = { prompt: string; format: Format; photo?: File; options?: Record<string, string>; reason?: string };
+export function ProjectReady({ archive, done }: { archive: Blob; done: () => void }) {
+  return <section className="generation-review">
+    <h2>Project ready</h2>
+    <p>Download the files before leaving. This build is only available here.</p>
+    <div className="review-actions">
+      <button onClick={done}>Done</button>
+      <button className="confirm" onClick={() => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(archive);
+        link.download = 'weaver-project.zip';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      }}>Download ZIP</button>
+    </div>
+  </section>;
 }
 
 const descriptions = {
@@ -52,7 +46,7 @@ function Choice({ name, title, options, initial }: {
   </label>;
 }
 
-export function GenerationReview({ draft, context, conversationId, setBusy, upgrade, close, chatOnly, complete }: {
+export function GenerationReview({ draft, context, conversationId, setBusy, upgrade, close, chatOnly, complete, onQueued }: {
   draft: Draft;
   context: string;
   conversationId: string;
@@ -60,16 +54,12 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
   upgrade: () => void;
   close: () => void;
   chatOnly: () => void;
+  onQueued: (reference: BuildReference) => void;
   complete: (prompt: string, text: string, media?: MediaEnvelope[]) => void;
 }) {
   const [format, setFormat] = useState(draft.format);
-  const [prompt, setPrompt] = useState(draft.prompt.replace(/^\/(image|gif|meme|video|music|code)\s*/i, ''));
-  const [purpose, setPurpose] = useState<keyof typeof imageUses>(() => {
-    if (/\b(office|team|work|company|job|client|business)\b/i.test(draft.prompt)) return 'Work';
-    if (/\b(learning|education|classroom|lesson|school)\b/i.test(draft.prompt)) return 'Education';
-    if (/\b(fun|playful|joke|funny)\b/i.test(draft.prompt)) return 'Fun';
-    return 'My own style';
-  });
+  const [prompt, setPrompt] = useState(draft.prompt.replace(/^\/(image|gif|meme|video|music|code|html)\s*/i, ''));
+  const [purpose, setPurpose] = useState(() => defaultPurpose(draft.prompt));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [archive, setArchive] = useState<Blob>();
@@ -77,8 +67,8 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), [conversationId]);
   const pricing = useContext(GenerationPricing);
-  const adaptive = !!pricing && format !== 'code';
-  const [options, setOptions] = useState(() => initialOptions(draft.format, draft.prompt));
+  const adaptive = !!pricing && format !== 'code' && format !== 'html';
+  const [options, setOptions] = useState(() => draft.options ?? initialOptions(draft.format, draft.prompt, adaptive));
   const submission = useRef<{ key: string; id: string } | null>(null);
   const photo = useGifPhoto(draft.photo);
   const photoBlocked = format === 'gif' && (photo.pending || photo.failed);
@@ -108,7 +98,7 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (locked.current || photoBlocked) return;
+    if (format === 'html' || locked.current || photoBlocked) return;
     if (navigator.onLine === false) {
       setError('Reconnect to generate media or code. Your request has not been submitted.');
       return;
@@ -143,33 +133,17 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
     try {
       const controller = new AbortController();
       active.current = controller;
-      const submitted = await fetch(conversationEndpoint, {
-        signal: controller.signal,
-        method: 'POST', headers: { 'Content-Type': 'application/json', ...operationHeaders('generate') }, body: JSON.stringify(parsed.data),
-      });
-      const response = plan?.target === 'image' || fullBuild
-        ? await awaitWeaverResult(submitted, conversationId, controller.signal, fullBuild ? 620 : 160) : submitted;
-      if (!response.ok) {
-        if (response.headers.get('X-Weaver-Access') === 'premium-required') upgrade();
-        if (response.status === 400 || response.status === 402 || response.status === 429) submission.current = null;
-        setError(response.status === 400 && photoInput.image ? 'Check the photo and GIF settings, then try again.' :
-          response.status === 409 ? 'This request was submitted or the price changed. Check history before starting a new request.' :
-          response.status === 402 ? 'You need more credits for this request.' :
-          response.status === 429 ? 'Too many requests. Wait a moment and try again.' :
-          response.status === 403 ? 'Your plan does not allow this request.' :
-          'Could not verify this request. Check your history before trying again.');
-        return;
-      }
-      if (format === 'code') {
-        const files = await readBuild(response);
-        const JSZip = (await import('jszip')).default;
-        const zip = new JSZip();
-        for (const [path, content] of files) zip.file(path, content);
-        setArchive(await zip.generateAsync({ type: 'blob' }));
-        return;
-      }
-      const result = await response.json();
-      complete(finalPrompt, result.summary + (result.saved ? '' : ' Save this result now. History could not be updated.'), [result.media]);
+      const result = await deliverGeneration(parsed.data, controller.signal);
+      if (controller.signal.aborted) return;
+      if (result.kind === 'error') {
+        if (result.upgrade) upgrade();
+        if ([400, 402, 429].includes(result.status)) submission.current = null;
+        setError(result.error);
+      } else if (result.kind === 'queued') {
+        onQueued(result.reference);
+        complete(finalPrompt, 'Full build queued. You can keep chatting while it runs.');
+      } else if (result.kind === 'code') setArchive(result.archive);
+      else complete(finalPrompt, result.summary, [result.media]);
     } catch {
       setError('The response was interrupted. Check your history before trying again.');
     } finally {
@@ -179,20 +153,8 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
     }
   }
 
-  if (archive) return <section className="generation-review">
-    <h2>Project ready</h2>
-    <p>Download the files before leaving. This build is only available here.</p>
-    <div className="review-actions">
-      <button onClick={() => complete(finalPrompt, 'Built your project for download in this session.')}>Done</button>
-      <button className="confirm" onClick={() => {
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(archive);
-        link.download = 'weaver-project.zip';
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-      }}>Download ZIP</button>
-    </div>
-  </section>;
+  if (archive) return <ProjectReady archive={archive}
+    done={() => complete(finalPrompt, 'Built your project for download in this session.')} />;
 
   return <form className="generation-review" onSubmit={submit} aria-label="Review generation">
     <fieldset disabled={pending}>
@@ -200,9 +162,11 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
         <h2>What should we make?</h2>
         <button type="button" onClick={close}>Cancel</button>
       </div>
+      {format === 'html' ? <p role="status">Standalone HTML is unavailable. Code Builder creates a ZIP project.</p> :
+        draft.reason && draft.format === format && <p role="status">{draft.reason}</p>}
       <div className="review-options">
         {formats.map(item => <button key={item} type="button" aria-pressed={item === format}
-          onClick={() => { if (item !== 'gif') photo.choose(); setFormat(item); setOptions(initialOptions(item, prompt)); setError(''); }}>{labels[item]}</button>)}
+          onClick={() => { if (item !== 'gif') photo.choose(); setFormat(item); setOptions(initialOptions(item, prompt, !!pricing && item !== 'code')); setError(''); }}>{labels[item]}</button>)}
       </div>
       {format === 'gif' && <GifPhoto {...photo} />}
       <label>{photoInput.image ? 'How should the photo move?' : 'Description'}
@@ -229,9 +193,9 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
             ])}
           </> : <>
             <Choice title="Shape" name="resolution" options={imageResolutionOptions}
-              initial={/\b(poster|flyer)\b/i.test(prompt) ? '3:4' : '1:1'} />
-            <Choice title="Images" name="amount" options={imageAmountOptions} />
-            <Choice title="Model" name="model" options={imageModelOptions} />
+              initial={options.resolution} />
+            <Choice title="Images" name="amount" options={imageAmountOptions} initial={options.amount} />
+            <Choice title="Model" name="model" options={imageModelOptions} initial={options.model} />
           </>}
         </>}
         {(adaptive || reaction) && video && <>
@@ -243,13 +207,13 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
           </> : select('resolution', 'Quality', [{ value: '480p', label: '480p' }, { value: '720p', label: '720p' }])}
         </>}
         {!adaptive && format === 'video' && <>
-          <Choice title="Shape" name="aspectRatio" options={videoAspectRatioOptions} initial="16:9" />
-          <Choice title="Length" name="duration" options={videoDurationOptions} />
-          <Choice title="Quality" name="resolution" options={videoResolutionOptions} />
+          <Choice title="Shape" name="aspectRatio" options={videoAspectRatioOptions} initial={options.aspectRatio} />
+          <Choice title="Length" name="duration" options={videoDurationOptions} initial={options.duration} />
+          <Choice title="Quality" name="resolution" options={videoResolutionOptions} initial={options.resolution} />
         </>}
-        {!adaptive && format === 'music' && <Choice title="Length" name="duration"
+        {!adaptive && format === 'music' && <Choice title="Length" name="duration" initial={options.duration}
           options={['8', '15', '30'].map(value => ({ value, label: value + ' seconds' }))} />}
-        {format === 'code' && <Choice title="Build mode" name="mode"
+        {format === 'code' && <Choice title="Build mode" name="mode" initial={options.mode}
           options={[{ value: 'fast', label: 'Fast · single pass' }, { value: 'full', label: 'Full · review loop' }]} />}
       </div>
       {adaptive && <p role="status" aria-live="polite">
@@ -264,7 +228,7 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
       {error && <p role="alert">{error}</p>}
       <div className="review-actions">
         {!draft.photo && draft.prompt.trim() && <button type="button" onClick={chatOnly}>Send original as chat</button>}
-        <button className="confirm" type="submit" disabled={!prompt.trim() || photoBlocked || (adaptive && !plan)}>
+        <button className="confirm" type="submit" disabled={format === 'html' || !prompt.trim() || photoBlocked || (adaptive && !plan)}>
           {pending ? 'Creating…' : 'Generate ' + labels[format]}
         </button>
       </div>

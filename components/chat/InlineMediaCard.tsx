@@ -29,6 +29,12 @@ function singleOutput(p: PolledPrediction): string | null {
  * Replicate status contract, and `GenerationStates` for loading/error/empty UI.
  */
 export function InlineMediaCard({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?: boolean }) {
+  // Historical HTML is untrusted text. Never run scripts or document.write
+  // inside the signed-in application, even when a saved artifact claims success.
+  if (envelope.type === 'html') return <details className="mt-2">
+    <summary>HTML source · execution disabled</summary>
+    <pre className="max-h-64 overflow-auto whitespace-pre-wrap">{envelope.htmlContent}</pre>
+  </details>;
   if (envelope.type === "image") {
     return <ImageGrid urls={envelope.urls ?? []} />;
   }

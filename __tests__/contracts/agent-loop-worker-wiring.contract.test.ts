@@ -125,11 +125,11 @@ it('reuses the durable build store and limits the completed archive to its submi
   const { readBuild } = await import('@/components/weaver-genesis/buildStream');
   const row = { user_id: scope.userId, request_id: scope.requestId, workspace_id: scope.workspaceId };
   (createBuild as jest.Mock).mockResolvedValue(row);
-  expect(await enqueueFullBuild(scope, 'app')).toBe(scope.requestId);
+  expect(await enqueueFullBuild(scope, 'app')).toEqual({ requestId: scope.requestId, buildId: expect.any(String) });
   const { buildId } = (createBuild as jest.Mock).mock.calls[0][0];
   expect(buildId).not.toBe(scope.requestId);
   expect(markBuildRunning).toHaveBeenCalledWith(buildId, 'run_1');
-  expect(await enqueueFullBuild(scope, 'app')).toBe(scope.requestId);
+  expect(await enqueueFullBuild(scope, 'app')).toEqual({ requestId: scope.requestId, buildId: expect.any(String) });
   expect(tasks.trigger).toHaveBeenCalledTimes(1);
   (runs.retrieve as jest.Mock).mockResolvedValue({ isCompleted: true, isSuccess: true, taskIdentifier: 'code-builder-orchestrator',
     output: { status: 'success', buildId } });
@@ -178,4 +178,30 @@ it('rechecks revoked tool access on the worker before any model or tool call', a
   expect(buildAgenticRuntime).not.toHaveBeenCalled();
   expect(mockNim).not.toHaveBeenCalled();
   expect(spendCreditsAtomic).not.toHaveBeenCalled();
+});
+
+it('authorizes every progress read by thread, owner, workspace, request, build and run', async () => {
+  const { enqueueFullBuild } = await import('@/lib/trigger/weaverJobs');
+  const { createBuild, getBuild } = await import('@/lib/code-builder/buildStore');
+  const row = { user_id: scope.userId, workspace_id: scope.workspaceId, request_id: scope.requestId,
+    trigger_run_id: 'run_1', status: 'running', phase: 'generating', progress: 33,
+    files_json: [{ path: 'main.ts', content: 'const a = 1;' }], plan_json: { appName: 'test' } };
+  (createBuild as jest.Mock).mockResolvedValue(row);
+  const receipt = await enqueueFullBuild(scope, 'test');
+  if (!receipt) throw new Error('missing build');
+  const observe = { buildId: receipt.buildId, details: true };
+  for (const field of ['user_id', 'workspace_id', 'request_id', 'trigger_run_id']) {
+    (getBuild as jest.Mock).mockResolvedValueOnce({ ...row, [field]: 'different' });
+    expect((await readWeaverJob(scope, observe)).status).toBe(404);
+  }
+  expect((await readWeaverJob({ ...scope, conversationId: scope.requestId }, observe)).status).toBe(404);
+  expect((await readWeaverJob(scope, { ...observe, buildId: scope.requestId })).status).toBe(404);
+  (getBuild as jest.Mock).mockResolvedValue(row);
+  const brief = await readWeaverJob(scope, { ...observe, details: false });
+  expect(brief.headers.get('Cache-Control')).toBe('private, no-store');
+  expect(await brief.json()).toEqual({ status: 'running', phase: 'generating', progress: 33, available: false });
+  expect(await (await readWeaverJob(scope, observe)).json()).toMatchObject({ plan: row.plan_json, files: row.files_json });
+  expect(getBuild).toHaveBeenCalledWith(receipt.buildId, scope.userId);
+  expect(tasks.trigger).toHaveBeenCalledTimes(1);
+  expect(runs.retrieve).not.toHaveBeenCalled();
 });
