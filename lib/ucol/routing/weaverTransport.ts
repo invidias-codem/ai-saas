@@ -1,5 +1,5 @@
 export const conversationEndpoint = '/api/weaver/conversation';
-export type Operation = 'chat' | 'attach' | 'sign' | 'approval' | 'generate' | 'status';
+export type Operation = 'chat' | 'attach' | 'sign' | 'approval' | 'generate' | 'suggest' | 'status';
 
 export function operationHeaders(operation: Operation) {
   return { 'X-Weaver-Operation': operation };

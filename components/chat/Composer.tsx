@@ -1,5 +1,7 @@
 "use client";
 
+import { useRef } from "react";
+import type { Proposal } from "@/lib/ucol/routing/chatGeneration";
 import type { ChangeEvent, ClipboardEvent, DragEvent } from "react";
 import { useTranslations } from "next-intl";
 import { Loader2, Plus, SendHorizontal } from "lucide-react";
@@ -14,6 +16,8 @@ import { DeviceNotes } from "@/components/weaver-genesis/NoteTools";
 
 interface ComposerProps {
   useLocalNote?: (text: string, replace: boolean) => void;
+  generation?: { proposal: Proposal; confirm: () => void; chat: () => void };
+  generationStatus?: string;
   create?: () => void;
   archivalEnabled?: boolean;
   workspaceId: string | null;
@@ -43,6 +47,8 @@ interface ComposerProps {
  */
 export function Composer({
   useLocalNote,
+  generation,
+  generationStatus,
   create,
   archivalEnabled = true,
   workspaceId,
@@ -65,6 +71,8 @@ export function Composer({
   retryFile,
 }: ComposerProps) {
   const t = useTranslations("Conversation");
+  const action = useRef<HTMLButtonElement>(null);
+  const proposal = generation?.proposal;
   const canSend = Boolean(userInput.trim() || selectedFiles.length || uploadedDocs.length);
   const attachmentPending = selectedFiles.some(file => file.isUploading || !file.payload || Boolean(file.error));
 
@@ -149,7 +157,15 @@ export function Composer({
           <Textarea
             value={userInput}
             onChange={handleInputChange}
-            onKeyDown={handleKeyPress}
+            onKeyDown={event => {
+              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return handleKeyPress(event);
+              if (loading) return event.preventDefault();
+              if (!generation) return handleKeyPress(event);
+              event.preventDefault();
+              // An ordinary Enter must never authorize spending credits.
+              if (generation.proposal.cost > 0) action.current?.focus();
+              else if (!event.repeat) generation.confirm();
+            }}
             onPaste={handlePaste}
             readOnly={loading && selectedFiles.length > 0}
             aria-label="Message Weaver"
@@ -165,8 +181,7 @@ export function Composer({
             rows={1}
           />
 
-          {/* Send button — always visible, never pushed off-screen */}
-          <Button
+          {!generation && <Button
             type="button"
             variant={canSend ? "action" : "ghost"}
             size="icon"
@@ -181,8 +196,22 @@ export function Composer({
             ) : (
               <SendHorizontal className="h-5 w-5" aria-hidden="true" />
             )}
-          </Button>
+          </Button>}
         </div>
+        {generationStatus && <p role="status" className="mt-2 text-center text-sm">{generationStatus}</p>}
+        {generation && proposal && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <span className="text-muted-foreground">{proposal.details}</span>
+          <button type="button" className="min-h-11 underline" disabled={loading} onClick={generation.chat}>
+            Chat only
+          </button>
+          <Button type="button" ref={action} className="ml-auto min-h-11" variant="action"
+            onKeyDown={event => { if (event.repeat) event.preventDefault(); }}
+            disabled={loading || attachmentPending} onClick={generation.confirm}>
+            {proposal.format === 'code' ? 'Build project' : 'Generate ' + proposal.label}
+            {proposal.cost > 0 ? ' · ' + (proposal.adaptive ? '' : 'up to ') + proposal.cost +
+              (proposal.cost === 1 ? ' credit' : ' credits') : proposal.adaptive ? ' · Included' : ''}
+          </Button>
+        </div>}
         <div className="text-center mt-2">
           <p className="text-[11px] text-muted-foreground">
             AI can make mistakes. Check important info.
