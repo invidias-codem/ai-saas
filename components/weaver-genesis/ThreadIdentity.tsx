@@ -5,6 +5,8 @@ import { History, X } from 'lucide-react';
 import type { Pricing } from '@/lib/ucol/routing/adaptiveGeneration';
 import { createContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { defaults, readSnapshot, storageKey } from './model';
+import { appearanceKeys } from './appearance';
+import { AppearanceButton, ChatAppearance } from './ChatAppearance';
 import { mountPulse } from './renderer';
 
 const subscribe = () => () => {};
@@ -14,10 +16,11 @@ const server = () => false;
 type ReviewPricing = Pricing | 'unavailable' | null;
 export const GenerationPricing = createContext<ReviewPricing>(null);
 
-export function ThreadBoundary({ owner, organization, home, children, pricing = null }: {
+export function ThreadBoundary({ owner, organization, conversation, home, children, pricing = null }: {
   pricing?: ReviewPricing;
   owner: string;
   organization: string | null;
+  conversation: string;
   home: string;
   children: ReactNode;
 }) {
@@ -27,7 +30,12 @@ export function ThreadBoundary({ owner, organization, home, children, pricing = 
   if (owner !== userId || (orgId ?? null) !== organization) {
     return <a href={home}>Return to Weaver</a>;
   }
-  return <GenerationPricing.Provider value={pricing}><main className="weaver-thread dark">{children}</main></GenerationPricing.Provider>;
+  const keys = appearanceKeys(owner, organization, conversation);
+  return (
+    <GenerationPricing.Provider value={pricing}>
+      <ChatAppearance key={keys.chat} keys={keys}>{children}</ChatAppearance>
+    </GenerationPricing.Provider>
+  );
 }
 
 export function ThreadIdentity({ home, busy, responding, error }: {
@@ -59,6 +67,7 @@ export function ThreadIdentity({ home, busy, responding, error }: {
         <span role="status">{status}</span>
       </div>
       <a href={home + '#history'} aria-label="Recent conversations"><History size={20} /></a>
+      <AppearanceButton />
     </div>
   );
 }
