@@ -53,7 +53,24 @@ export function gifWriter(width: number, height: number) {
 }
 
 export async function exportGif(src: string, signal: AbortSignal) {
+  // Fetch the private master once. Frame seeks then stay local, avoiding
+  // repeated authenticated range requests and mobile rate-limit failures.
+  if (!/^\/api\/video\/artifacts\/[0-9a-f-]{36}\/preview$/.test(src)) throw new Error('Invalid preview');
+  const response = await fetch(src, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
+    cache: 'no-store', redirect: 'error', mode: 'same-origin',
+  });
+  const maxBytes = 50 * 1024 * 1024;
+  if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== 'video/mp4' ||
+      Number(response.headers.get('content-length')) > maxBytes) {
+    await response.body?.cancel();
+    throw new Error('Video unavailable');
+  }
+  const master = await response.blob();
+  if (!master.size || master.size > maxBytes) throw new Error('Invalid video size');
+  signal.throwIfAborted();
   const video = document.createElement('video');
+  const local = URL.createObjectURL(master);
   video.muted = true;
   video.playsInline = true;
   video.preload = 'auto';
@@ -72,7 +89,7 @@ export async function exportGif(src: string, signal: AbortSignal) {
   }
   try {
     const ready = wait('loadeddata');
-    video.src = src;
+    video.src = local;
     await ready;
     if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.videoWidth) throw new Error('No frames');
     const scale = Math.min(1, 320 / Math.max(video.videoWidth, video.videoHeight));
@@ -95,5 +112,6 @@ export async function exportGif(src: string, signal: AbortSignal) {
   } finally {
     video.removeAttribute('src');
     video.load();
+    URL.revokeObjectURL(local);
   }
 }

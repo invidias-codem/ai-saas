@@ -9,6 +9,8 @@ import { limitApiEndpoint } from '@/lib/security/rateLimit';
 import { videoGenerationSchema, ValidationError } from '@/lib/security/inputValidation';
 import { createVideoPrediction, VideoCreditInsufficientError, VideoRequestInProgressError } from "@/lib/media/video";
 
+export const maxDuration = 300;
+
 export async function POST(request: Request) {
   try {
     // 1. Authentication

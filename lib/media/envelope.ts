@@ -7,6 +7,8 @@ export type MediaType = "music" | "video" | "image";
 
 export interface MediaEnvelope {
   type: MediaType;
+  /** GIFs use a private MP4 master and are encoded locally for sharing. */
+  format?: 'gif';
   /** Async predictions (music/video) only. */
   predictionId?: string;
   pollUrl?: string;

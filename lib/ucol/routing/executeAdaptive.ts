@@ -95,9 +95,9 @@ async function submit(owner: string, key: string, data: AdaptiveRequest, plan: G
     // Shared reservation, billing, worker dispatch and private artifact delivery.
     const input = task.format === 'gif' || task.format === 'meme' ? task : { format: 'video' as const, prompt: task.prompt };
     const result = await createVideoPrediction(input, owner, key, plan);
-    const media = restoreMedia({ type: 'video', predictionId: result.predictionId });
+    const media = restoreMedia({ type: 'video', predictionId: result.predictionId, format: task.format });
     if (!media) return fail(502, 'Could not confirm video submission');
-    const summary = task.format === 'gif' ? 'Creating your reaction. Export the GIF when it’s ready.'
+    const summary = task.format === 'gif' ? 'Your GIF will appear here when it’s ready.'
       : task.format === 'meme' ? 'Creating your video meme.' : 'Creating your video.';
     return saveGeneration(conversationId, task.prompt, media, summary, details);
   }

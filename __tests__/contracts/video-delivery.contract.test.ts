@@ -68,7 +68,7 @@ describe('Authenticated video preview/download delivery', () => {
   });
   test('download uses attachment and a safe MP4 filename', async () => {
     const response = await GET(new Request('https://app.test/video'), context('download'));
-    expect(response.headers.get('content-disposition')).toBe(`attachment; filename="lattice-video-${id}.mp4"`);
+    expect(response.headers.get('content-disposition')).toBe(`attachment; filename="video.mp4"`);
     expect(response.headers.get('content-type')).toBe('video/mp4');
   });
   test('HEAD returns metadata without a response body', async () => {

@@ -70,7 +70,7 @@ table lacks the operation key and persistence lease.
   reservation without a recorded prediction is refused rather than resubmitted.
 - Durable dispatch IDs avoid re-triggering on every poll. Undispatched recorded
   predictions are an outbox recovered by the two-minute scheduled task. Trigger
-  dedupe complements an atomic five-minute database persistence lease.
+  dedupe complements an atomic four-minute database persistence lease.
 - Uploads never overwrite an object. A retry after an upload-before-commit crash
   checks the private object's metadata and commits without fetching Replicate.
 - Worker errors retry three times; after retries exhaust, the row records an
@@ -89,6 +89,31 @@ table lacks the operation key and persistence lease.
   deletion for this new bucket are not implemented in this slice; the existing
   Clerk deletion webhook only soft-marks accounts. There is no workspace sharing
   model or public share link.
+
+## Weaver GIF delivery and dispatch outages
+
+Wan returns a short MP4. The chat stores GIF intent beside the prediction ID.
+After the MP4 has been validated and saved, the device fetches it once and
+encodes an animated GIF locally. The share sheet receives only the file
+`animation.gif`. No prompt, account, conversation URL or storage link is added.
+Download remains available independently of native file sharing. Older messages
+without format metadata retain the manual GIF export control.
+
+If the initial handoff fails, the app makes up to 12 checks after responding.
+These checks are best effort and may stop when the function exits. Keep the
+scheduled Trigger recovery task enabled. The status GET only reports state.
+For a stalled job, the open chat can also POST to the same prediction path
+with the recovery header. Each POST checks ownership and can advance one
+existing prediction. All app checks share a conditional timestamp update
+and stop once a worker ID is recorded or the 45-minute window expires.
+The upload lease protects against a worker starting after the check.
+
+During rollout, simulate rejected dispatch on a test deployment. Confirm the
+same prediction ID reaches a private object with one provider creation and
+one original debit at most. Exercise Check again, note reload, and closing
+the tab. Verify the GIF loops in chat, then share to a second device and
+open it offline. On a device without file sharing, download and attach the
+file. If the original output has expired, do not silently regenerate it.
 
 ## Review checks
 

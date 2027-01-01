@@ -14,6 +14,8 @@ export interface VideoJob {
   byte_size: number | null;
   error_message: string | null;
   created_at: string;
+  updated_at?: string;
+  lease_expires_at?: string | null;
   input_hash?: string;
   reaction_credential?: ReactionCredential | null;
   lease_token?: string | null;
