@@ -7,22 +7,19 @@ import { BuildProgressView, type BuildSnapshot } from './BuildProgressView';
 
 export function useBuildReferences(owner: string | undefined, workspace: string | null, conversationId: string) {
   const key = owner && workspace && conversationId ? 'weaver:builds:' + JSON.stringify([owner, workspace, conversationId]) : '';
-  const [state, setState] = useState<{ key: string; items: BuildReference[]; dirty: boolean }>(
-    { key: '', items: [], dirty: false },
-  );
 
-  // Load from sessionStorage when key changes.
-  useEffect(() => {
-    if (!key) { setState(() => ({ key: '', items: [], dirty: false })); return; }
-    let items: BuildReference[] = [];
+  const [state, setState] = useState<{ key: string; items: BuildReference[]; dirty: boolean }>(() => {
+    if (!key || typeof window === 'undefined') return { key: '', items: [], dirty: false };
     try {
       const stored = JSON.parse(sessionStorage.getItem(key) || '[]');
-      items = buildReference.array().max(5).parse(stored);
-    } catch { /* Storage unavailable or malformed. Never submit from restored data. */ }
-    setState(() => ({ key, items, dirty: false }));
-  }, [key]);
+      const items = buildReference.array().max(5).parse(stored);
+      return { key, items, dirty: false };
+    } catch {
+      return { key, items: [], dirty: false };
+    }
+  });
 
-  // Persist to sessionStorage after state commits. Kept outside the functional
+  // Persist to sessionStorage after local edits. Kept outside the functional
   // updater so the updater stays pure and side effects never run during render
   // evaluation (including React StrictMode double-render).
   useEffect(() => {
