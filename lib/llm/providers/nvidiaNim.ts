@@ -68,6 +68,7 @@ export class NvidiaNimProvider implements LLMProvider {
       systemInstruction?: string;
       model?: string;
       tools?: import('../toolCallTypes').NimToolSpec[];
+      signal?: AbortSignal;
       tool_choice?: import('../toolCallTypes').NimToolChoice;
       maxTokens?: number;
       temperature?: number;
@@ -110,7 +111,7 @@ export class NvidiaNimProvider implements LLMProvider {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.apiKey}` },
           body: JSON.stringify(body),
-          signal: controller.signal,
+          signal: params.signal ? AbortSignal.any([params.signal, controller.signal]) : controller.signal,
         });
         if (!response.ok) {
           await response.body?.cancel();

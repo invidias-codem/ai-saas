@@ -1,3 +1,8 @@
+import { proposeGeneration } from '@/lib/ucol/routing/chatGeneration';
+import { confirmProposal } from '@/components/weaver-genesis/deliverGeneration';
+import { NvidiaNimProvider } from '@/lib/llm/providers/nvidiaNim';
+jest.mock('@/lib/llm/providers/nvidiaNim', () => ({ NvidiaNimProvider: jest.fn() }));
+jest.mock('@/lib/telemetry/opikExporter', () => ({ exportTaskTraceToOpik: jest.fn() }));
 import { executeAdaptive } from '@/lib/ucol/routing/executeAdaptive';
 import { planGeneration } from '@/lib/ucol/routing/adaptiveGeneration';
 import { POST } from '@/app/api/weaver/conversation/route';
@@ -72,7 +77,7 @@ test('no plan means no history query, transcript or new conversation', async () 
   expect(from).not.toHaveBeenCalled();
 });
 
-test.each(['chat', 'attach', 'sign', 'approval', 'generate'])('deny forged or expired access on %s', async operation => {
+test.each(['chat', 'attach', 'sign', 'approval', 'suggest', 'generate'])('deny forged or expired access on %s', async operation => {
   plan.mockResolvedValue(false);
   const result = await request(operation, { tier: 'enterprise', paid: true, userId: 'admin', confirmed: true });
   expect(result.status).toBe(403);
@@ -275,4 +280,50 @@ test('legacy GIF review forwards the photo only to the video handler and keeps a
   expect(forwarded.headers.get('idempotency-key')).toBe(`weaver:gif:${id}:${id}`);
   expect(await response.text()).not.toContain(image);
   expect(chat).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['Generate two 16:9 images of a sunset', image, { amount: '2', resolution: '16:9' }],
+  ['Make a video meme about Monday', video, { format: 'meme', resolution: '480p' }],
+  ['Create a horizontal 720p GIF of a wave', video, { format: 'gif', aspectRatio: '16:9' }],
+  ['Generate a vertical 6-second video of a kite', video, { duration: '6', aspectRatio: '9:16' }],
+  ['Compose a 15s piano track', music, { duration: 15 }],
+  ['Build a calculator app', code, { mode: 'fast' }],
+] as const)('composer request reaches exactly one existing handler for %s', async (input, target, fields) => {
+  const proposal = proposeGeneration(input, null);
+  if (proposal?.kind !== 'ready') throw new Error('No action');
+  owned();
+  (target as jest.Mock).mockResolvedValue(Response.json({ images: ['/api/image-proxy?url=one'], id: 'job' }));
+  const response = await request('generate', confirmProposal(proposal, id, id));
+  expect(response.status).toBe(200);
+  const forwarded: Request = (target as jest.Mock).mock.calls[0][0];
+  expect(target === code ? Object.fromEntries(new URL(forwarded.url).searchParams) : await forwarded.json())
+    .toMatchObject(fields);
+  for (const handler of [image, music, video, code, chat, NvidiaNimProvider])
+    expect(handler).toHaveBeenCalledTimes(handler === target ? 1 : 0);
+});
+
+test('a model can only suggest a format for an owned, unresolved prompt', async () => {
+  const prompt = 'Create a watercolor of the coast';
+  const chatWithTools = jest.fn();
+  (NvidiaNimProvider as jest.Mock).mockImplementation(() => ({ chatWithTools }));
+  from.mockReturnValue(query(null));
+  expect((await request('suggest', { prompt })).status).toBe(404);
+  for (const input of [{ prompt, confirmed: true }, { prompt: 'Generate a GIF of a cat' }, { prompt: 'Hello' }]) {
+    owned();
+    expect((await request('suggest', input)).status).toBe(400);
+  }
+  expect(chatWithTools).not.toHaveBeenCalled();
+  const tool = (args: object) => ({ function: { name: 'suggest_generation', arguments: JSON.stringify(args) } });
+  for (const calls of [[tool({ format: 'image' })], [tool({ format: 'image', amount: '4' })],
+    [tool({ format: 'unknown' })], [tool({ format: 'code' }), tool({ format: 'image' })], []]) {
+    owned();
+    chatWithTools.mockResolvedValueOnce({ toolCalls: calls });
+    const response = await request('suggest', { prompt });
+    expect(await response.json()).toEqual({ format: chatWithTools.mock.calls.length === 1 ? 'image' : null });
+  }
+  owned();
+  chatWithTools.mockRejectedValueOnce(new Error('timeout'));
+  expect(await (await request('suggest', { prompt })).json()).toEqual({ format: null });
+  for (const handler of [image, music, video, code, chat]) expect(handler).not.toHaveBeenCalled();
 });
