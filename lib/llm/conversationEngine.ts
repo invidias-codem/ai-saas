@@ -15,6 +15,7 @@ import { GraphNode } from '../memory/graphStore';
 import { PromotableMemory } from '../memoryPromotion';
 import { hasVerifiedOutput } from '@/lib/llm/verifiedOutput';
 import { Source } from '../ragMemory';
+import { observeMemoryCapture } from '@/lib/memory/captureOutcome';
 import { env } from "@/lib/env";
 import { prepareAttachments } from './prepareAttachments';
 import { ValidationError } from '@/lib/security/inputValidation';
@@ -1102,7 +1103,7 @@ export async function generateConversationReply(
             const wmrtMeta = extractWMRTMetadata(taggedHistory, actualModelId);
             // ──────────────────────────────────────────────────────────────────
 
-            await captureMemory(
+            await observeMemoryCapture(captureMemory(
               userId,
               'conversation',
               userQuery.substring(0, 50) || 'Conversation',
@@ -1111,14 +1112,13 @@ export async function generateConversationReply(
               tokensUsed,
               tags,
               {
-                userName: userContext.fullName,
-                userEmail: userContext.email,
+                workspaceId: workspaceId ?? null,
                 responseLength: cleanedFullText.length,
                 interactionStyle: userContext.interactionStyle,
                 agentMode,
                 ...wmrtMeta,
               }
-            );
+            ));
 
             // LLM-powered fact extraction + graph updates — runs unless ENABLE_HEAVY_CONTEXT=false.
             // These populate the knowledge graph that the DeltaEngine queries.
@@ -1205,26 +1205,8 @@ export async function generateConversationReply(
                   latencyMs: Date.now() - streamStartMs,
                 });
 
-                // 4. Trust tier promotion: upgrade taggedHistory messages that were
-                //    confirmed/supported by the delta engine.
-                //    CONFIRMED claims → promote last assistant turn to SUPPORTED.
-                //    (Full CONFIRMED requires ≥3 corroborations per RFC-001.)
-                const hasConfirmedClaims = deltaResults.some(r => r.verdict === 'CONFIRMED');
-                const hasSupportedClaims = deltaResults.some(r => r.verdict === 'SUPPORTED');
-                if (hasConfirmedClaims || hasSupportedClaims) {
-                  const promotionTier = hasConfirmedClaims ? 'SUPPORTED' : 'SUPPORTED';
-                  // Re-tag the assistant message with promoted tier + avg delta score
-                  const lastAssistantIdx = taggedHistory.map(m => m.role).lastIndexOf('assistant');
-                  if (lastAssistantIdx >= 0) {
-                    const { promoteMessageTrust } = await import('@/lib/world-model/trustTag');
-                    taggedHistory[lastAssistantIdx] = promoteMessageTrust(
-                      taggedHistory[lastAssistantIdx],
-                      promotionTier,
-                      overallDeltaScore,
-                    );
-                  }
-                }
-
+                // The audit is benchmark evidence only. A verdict on one
+                // claim cannot change the trust of the complete response.
                 if (overallDeltaScore > 0.6) {
                   console.warn(
                     `[DeltaEngine] High delta score for ${actualModelId}: ${overallDeltaScore.toFixed(2)} ` +

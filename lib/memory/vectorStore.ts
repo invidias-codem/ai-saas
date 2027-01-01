@@ -5,6 +5,7 @@ export type MemoryType = 'conversation_summary' | 'fact' | 'preference' | 'code_
 export type MemoryScope = 'conversation' | 'user' | 'workspace';
 
 export interface MemoryWriteOptions {
+    reportRateLimit?: boolean;
     scope?: MemoryScope;
     workspaceId?: string | null;
 }
@@ -142,13 +143,13 @@ export async function storeMemory(
             .single();
 
         if (error) {
-            console.error('Supabase error storing memory:', error);
             throw error;
         }
 
         return data.id;
     } catch (error) {
-        console.error('Failed to store memory:', error);
+        if (options.reportRateLimit && (error as { status?: number })?.status === 429) throw error;
+        console.error('Memory storage unavailable');
         return null;
     }
 }

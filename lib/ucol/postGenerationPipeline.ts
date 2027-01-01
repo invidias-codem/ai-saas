@@ -1,3 +1,4 @@
+import { observeMemoryCapture } from '@/lib/memory/captureOutcome';
 import {
   captureMemory,
   extractTags,
@@ -171,7 +172,7 @@ export async function runPostGenerationPipeline(params: PostGenerationPipelinePa
     );
     const wmrtMeta = extractWMRTMetadata(taggedHistory, modelId);
 
-    captureMemory(
+    const capture = observeMemoryCapture(captureMemory(
       userId,
       featureType,
       userQuery.substring(0, 50) || `${featureType} Assistance`,
@@ -180,19 +181,15 @@ export async function runPostGenerationPipeline(params: PostGenerationPipelinePa
       tokensUsed,
       tags,
       {
-        userName: userContext.fullName,
-        userEmail: userContext.email,
         responseLength: responseText.length,
         interactionStyle: userContext.interactionStyle,
         workspaceId: workspaceId || null,
         operatingProfileId: operatingProfileId || null,
         operatingProfileMode: operatingProfileMode || null,
         hasFileAttachment: !!fileData,
-        fileName: fileData?.name,
-        fileUri: fileData?.fileUri,
         ...wmrtMeta,
       }
-    ).catch(err => logger.error('[WMRT] Memory capture failed:', err));
+    ));
 
     if (saveToMemory && fileData) {
       (async () => {
@@ -315,7 +312,8 @@ export async function runPostGenerationPipeline(params: PostGenerationPipelinePa
       }
     }
 
-    logger.info(`[${featureType.toUpperCase()}] User: ${userContext.fullName} (${userId}) | Query: ${userQuery.substring(0, 50)}... | Tokens: ${tokensUsed}`);
+    await capture;
+    logger.info('[PostGenerationPipeline] Generation complete', { featureType, tokensUsed });
 
     void trackAIGeneration({ tool: featureType, model: modelId, userId, tokenCount: tokensUsed, success: true });
     if (!bypassCredits && cost > 0) {
