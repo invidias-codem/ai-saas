@@ -720,7 +720,8 @@ function ConversationPage({
                 <div className={cn(
                   "relative text-sm md:text-base leading-relaxed break-words min-w-0",
                   msg.role === "user"
-                    ? "bg-chrome text-foreground rounded-[20px] rounded-tr-sm px-4 py-3 md:px-5 md:py-4 shadow-sm" // Claude-style user bubble
+                    ? cn("rounded-[20px] rounded-tr-sm px-4 py-3 md:px-5 md:py-4 shadow-sm",
+                      weaverHome ? "weaver-outgoing" : "bg-chrome text-foreground")
                     : "bg-transparent text-foreground px-0 py-0" // Gemini/Claude-style bot (no bubble)
                 )}>
                   {msg.role === "bot" ? (

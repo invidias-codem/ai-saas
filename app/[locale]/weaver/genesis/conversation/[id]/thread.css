@@ -15,6 +15,12 @@
   --accent: #443341;
 }
 .weaver-thread > div { background-color: #17141d69; }
+/* Keep the bubble and its ink paired even when the outer workspace is light. */
+.weaver-thread .weaver-outgoing {
+  background-color: #51374e;
+  color: #fff9f3;
+  overflow-wrap: anywhere;
+}
 .weaver-thread header { background: #17141da6; backdrop-filter: blur(18px); }
 .weaver-thread .thread-identity { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .weaver-thread .thread-identity canvas { width: 66px; height: 66px; margin: -7px; }
