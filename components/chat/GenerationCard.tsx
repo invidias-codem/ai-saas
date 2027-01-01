@@ -13,13 +13,13 @@ export function useBuildReferences(owner: string | undefined, workspace: string 
 
   // Load from sessionStorage when key changes.
   useEffect(() => {
-    if (!key) { setState({ key: '', items: [], dirty: false }); return; }
+    if (!key) { setState(() => ({ key: '', items: [], dirty: false })); return; }
     let items: BuildReference[] = [];
     try {
       const stored = JSON.parse(sessionStorage.getItem(key) || '[]');
       items = buildReference.array().max(5).parse(stored);
     } catch { /* Storage unavailable or malformed. Never submit from restored data. */ }
-    setState({ key, items, dirty: false });
+    setState(() => ({ key, items, dirty: false }));
   }, [key]);
 
   // Persist to sessionStorage after state commits. Kept outside the functional
