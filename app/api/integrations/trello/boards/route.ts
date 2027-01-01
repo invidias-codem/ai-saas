@@ -1,9 +1,9 @@
 
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { getTrelloClientForUser } from "@/lib/trello";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
     const { userId } = await auth();
     if (!userId) {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -19,8 +19,7 @@ export async function GET(req: NextRequest) {
         const boards = await trello.getBoards();
         return NextResponse.json(boards);
 
-    } catch (error: any) {
-        console.error("[Trello Boards] Error:", error);
-        return NextResponse.json({ error: error.message }, { status: 500 });
+    } catch {
+        return NextResponse.json({ error: "Trello boards unavailable" }, { status: 503 });
     }
 }
