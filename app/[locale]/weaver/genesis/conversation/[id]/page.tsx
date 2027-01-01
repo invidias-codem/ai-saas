@@ -42,7 +42,7 @@ export default async function ThreadPage({ params }: {
     media: message.role === 'bot' ? [restoreMedia(message.metadata?.weaverMedia)].filter(Boolean) : undefined,
   }));
   return (
-    <ThreadBoundary pricing={pricing} key={thread.id} owner={userId} organization={orgId ?? null} home={home}>
+    <ThreadBoundary conversation={thread.id} pricing={pricing} key={thread.id} owner={userId} organization={orgId ?? null} home={home}>
       <ChatClient
         weaverHome={home}
         conversationId={thread.id}

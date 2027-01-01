@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#112d39"/><stop offset=".49" stop-color="#93baaa"/><stop offset="1" stop-color="#163238"/>
+    </linearGradient>
+    <path id="fir" d="M0-160-16-111-8-114-25-76-12-80-35-36-17-42-47 0H47L17-42 35-36 12-80 25-76 8-114 16-111Z"/>
+    <g id="grove">
+      <use xlink:href="#fir"/><use xlink:href="#fir" transform="translate(44 0) scale(.68)"/>
+      <use xlink:href="#fir" transform="translate(93 0) scale(1.18)"/><use xlink:href="#fir" transform="translate(143 0) scale(.85)"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h800v600H0z"/>
+  <path fill="#50817a" d="M0 322 172 167 300 271 457 128 560 232 691 155 800 231V470H0"/>
+  <path fill="#356560" d="M0 213 249 283 421 358 546 289 800 197V500H0"/>
+  <path fill="#aec8bc" opacity=".33" d="M0 340Q193 302 435 322T800 291V361Q542 405 0 343"/>
+  <path fill="#204849" d="M0 281Q185 305 360 415L800 248V600H0"/>
+  <g fill="#153d3b">
+    <use xlink:href="#grove" transform="translate(257 450) scale(.65)"/>
+    <use xlink:href="#grove" transform="translate(364 462) scale(.5)"/>
+    <use xlink:href="#grove" transform="translate(451 437) scale(.72)"/>
+  </g>
+  <g fill="#0d2d30">
+    <use xlink:href="#grove" transform="translate(20 425) scale(1.8)"/>
+    <use xlink:href="#grove" transform="translate(490 447) scale(1.2)"/>
+    <use xlink:href="#grove" transform="translate(690 429) scale(1.7)"/>
+    <path d="M0 350 312 401 449 447 800 371V600H0"/>
+  </g>
+  <g fill="#091e25">
+    <use xlink:href="#grove" transform="translate(160 531) scale(1.4)"/>
+    <use xlink:href="#grove" transform="translate(466 549) scale(1.7)"/>
+    <path d="M0 420 427 520 800 407V600H0"/>
+  </g>
+</svg>
