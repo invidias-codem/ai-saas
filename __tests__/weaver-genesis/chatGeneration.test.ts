@@ -13,6 +13,9 @@ function ready(prompt: string, price: typeof pricing | null = pricing) {
 test.each([
   ['Generate a poster for Sky', { format: 'image', amount: '1', resolution: '3:4', design: 'auto' }, 3],
   ['Make 3 vertical posters for Sky', { amount: '3', resolution: '9:16' }, 9],
+  ['Create a poster of a bird, image count: 2', { amount: '2', resolution: '3:4' }, 6],
+  ['Make three beautiful 16:9 images of a lake', { amount: '3', resolution: '16:9' }, 1],
+  ['Make a poster for Sky, do not include words', { amount: '1', resolution: '3:4' }, 3],
   ['Draw a picture of two cats', { amount: '1', resolution: '1:1' }, 1],
   ['Generate a GIF of a dancing bird', { format: 'gif', aspectRatio: '9:16', resolution: '480p' }, 2],
   ['Make a meme about deadlines', { format: 'meme', aspectRatio: '9:16', resolution: '480p' }, 2],
@@ -42,12 +45,12 @@ test('legacy defaults, model, mode, explicit counts and quoted copy', () => {
 });
 
 test.each(['How do I generate an image?', 'Write a prompt to generate an image', 'Do not create a poster',
-  'Review this code', 'Explain what a video meme is', 'Write a script for a video'])('stays in chat for %s', prompt => {
+  'Review this code', 'Write a great prompt that generates an image', 'Explain what a video meme is', 'Write a script for a video'])('stays in chat for %s', prompt => {
   expect(proposeGeneration(prompt, pricing)).toBeNull();
   expect(needsFormatSuggestion(prompt)).toBe(false);
 });
 
-test.each(['Generate 5 images of a boat', 'Make an image and a video', 'Generate a square GIF',
+test.each(['Generate 5 images of a boat', 'Make vertical 16:9 images', 'Create a square horizontal video', 'Make two unusual abstract images', 'Make an image and a video', 'Generate a square GIF',
   'Compose a 15 second track', 'Make a 6s 1080p video', 'Create an image in 21:9', '/image',
   'Make a GIF from our conversation', 'Generate two videos', 'Make a 15s meme', 'Generate a video in 4k',
   'Make a video in 16:9 or 9:16'])('requires review for %s', prompt => {

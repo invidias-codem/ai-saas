@@ -42,7 +42,8 @@ const numbers: Record<string, string> = {
   eight: '8', nine: '9', ten: '10', eleven: '11', twelve: '12', fifteen: '15', thirty: '30',
 };
 const numberWord = '(?:\\d+(?:\\.\\d+)?|' + Object.keys(numbers).join('|') + ')';
-const quantities = new RegExp('\\b(' + numberWord + ')\\s+(?:(?:\\d+:\\d+|square|vertical|horizontal|different|unique|portrait|landscape|short|animated|video|cinematic|\\d+p)\\s+){0,4}(?:images?|photos?|posters?|flyers?|logos?|illustrations?|pictures?|portraits?|invitations?|banners?|wallpapers?|variations?|versions?|gifs?|memes?|videos?|clips?|songs?|tracks?|apps?)\\b', 'g');
+const quantitySetting = new RegExp('\\b(?:amount|quantity|image count|number of images)\\s*(?:of|is|:|=)?\\s*(' + numberWord + ')\\b', 'g');
+const quantities = new RegExp('\\b(' + numberWord + ')\\s+(?:(?:\\d+:\\d+|square|vertical|horizontal|different|unique|beautiful|colorful|realistic|photorealistic|stylized|distinct|high-quality|portrait|landscape|short|animated|video|cinematic|\\d+p)\\s+){0,4}(?:images?|photos?|posters?|flyers?|logos?|illustrations?|pictures?|portraits?|invitations?|banners?|wallpapers?|variations?|versions?|gifs?|memes?|videos?|clips?|songs?|tracks?|apps?)\\b', 'g');
 const seconds = new RegExp('\\b(' + numberWord + ')[ -]?(?:s|secs?|seconds?)\\b', 'g');
 
 function values(text: string, pattern: RegExp) {
@@ -76,7 +77,9 @@ export function proposeGeneration(input: string, pricing: Pricing | 'unavailable
   if (/\bhtml\b/.test(text) && format === 'code')
     return review('Code Builder returns a project ZIP. Check the requested file format.');
   // A ratio directly preceding "images" is never an output count.
-  const counts = values(text.replace(/\b\d+:\d+\s*/g, ''), quantities);
+  const counts = Array.from(new Set([
+    ...values(text.replace(/\b\d+:\d+\s*/g, ''), quantities), ...values(text, quantitySetting),
+  ]));
   const ratios = values(text, /\b(\d+:\d+)\b/g);
   const lengths = values(text, seconds);
   const qualities = values(text, /\b(\d+p|[248]k)\b/g);
@@ -85,9 +88,16 @@ export function proposeGeneration(input: string, pricing: Pricing | 'unavailable
   const [count] = counts;
   const [duration] = lengths;
   const [quality] = qualities;
-  const shape = ratios[0] ?? (/\bsquare\b/.test(text) ? '1:1' :
-    /\b(?:vertical|portrait format|portrait orientation)\b/.test(text) ? '9:16' :
-    /\b(?:horizontal|widescreen|landscape format)\b/.test(text) ? '16:9' : undefined);
+  const vertical = /\b(?:vertical|portrait format|portrait orientation|portrait (?:images?|videos?|gifs?))\b/.test(text);
+  const horizontal = /\b(?:horizontal|widescreen|landscape format|landscape (?:images?|videos?|gifs?))\b/.test(text);
+  const square = /\bsquare\b/.test(text);
+  if (format !== 'code' && format !== 'music' && [vertical, horizontal, square].filter(Boolean).length > 1) return unsupported();
+  if (ratios.length) {
+    const [w, h] = ratios[0].split(':').map(Number);
+    if ((vertical && w >= h) || (horizontal && w <= h) || (square && w !== h)) return unsupported();
+  }
+  const shape = ratios[0] ?? (square ? '1:1' : vertical ? '9:16' : horizontal ? '16:9' : undefined);
+  if (format === 'image' && !count && /\b(?:make|create|generate|design|draw|paint|render) (?:me )?(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\b(?: [\w-]+){1,5} (?:images|pictures|photos|posters|flyers|logos)\b/.test(text)) return unsupported();
   if (count && format !== 'image' && count !== '1') return unsupported();
   if (/\b\d+\s*(?:min(?:ute)?s?|hours?)\b/.test(text) && format !== 'code') return unsupported();
   if (format === 'image') {
@@ -118,7 +128,8 @@ export function proposeGeneration(input: string, pricing: Pricing | 'unavailable
   const guidance = format === 'image' ? imageUses[defaultPurpose(prompt)] : direction[format];
   const task = { format, prompt: [prompt, guidance].filter(Boolean).join('\n'), ...options };
   const label = format === 'image' ? options.amount + (options.amount === '1' ? ' image' : ' images') : labels[format];
-  const details = [options.aspectRatio, options.resolution, options.duration && options.duration + 's',
+  const details = [format === 'gif' || format === 'meme' ? '~5s silent' : format === 'music' && adaptive ? 'Instrumental' : '',
+    options.aspectRatio, options.resolution, options.duration && options.duration + 's',
     options.audio, options.mode, options.model, options.design !== 'auto' && options.design].filter(Boolean).join(' · ');
   const common = { kind: 'ready' as const, format, options, label, details };
   if (adaptive && pricing && pricing !== 'unavailable') {

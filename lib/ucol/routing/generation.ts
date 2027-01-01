@@ -11,8 +11,9 @@ export function suggestFormat(text: string, hasPhoto = false): Format | null {
   const command = prompt.match(/^\/(image|meme|gif|video|music|code)\b/);
   if (command) return command[1] as Format;
   if (!/^(?:(?:hey )?weaver[, ]+)?(?:please )?(?:(?:can|could|would|will) you |i(?: want| need|'d like) (?:you to )?|let's )?(?:please )?(?:make|create|generate|design|draw|paint|illustrate|build|write|compose|turn|convert|animate|produce|render|give me|send me|i want|i need)\b/.test(prompt)) return null;
+  if (/\b(?:write|create|make|give me|generate) (?:me )?(?:an? )?(?:\w+ ){0,2}(?:prompts?|tutorials?|storyboards?|scripts?|lyrics|captions?|ideas?)\b/.test(prompt)) return null;
   // Advice, drafts and quoted examples are chat, even when they mention a tool.
-  if (/\b(?:how (?:can|do|to)|do not|don['’]t|never|instead of|without (?:making|creating|generating)|(?:prompt|tutorial|instructions|ideas?|script|caption|outline|storyboard|description|plan|lyrics|essay|story|poem|list|brief|guide|explanation)s? (?:to|about|on|for|of))\b/.test(prompt)) return null;
+  if (/\b(?:how (?:can|do|to)|(?:do not|don['’]t|never) (?:create|make|generate|draw|build|send|render)|instead of|without (?:making|creating|generating)|(?:prompt|tutorial|instructions|ideas?|script|caption|outline|storyboard|description|plan|lyrics|essay|story|poem|list|brief|guide|explanation)s? (?:to|about|on|for|of))\b/.test(prompt)) return null;
   if (/\b(?:build|create|make|design|generate) (?:me )?(?:an? )?(?:[\w-]+ ){0,3}(?:app|website|dashboard|calculator|landing page)\b/.test(prompt) &&
     !/\b(?:poster|image|video|gif|meme|song|picture|photo) (?:for|of|about|showing)\b/.test(prompt)) return 'code';
   // Prefer the requested output over a source noun in "turn X into Y".
