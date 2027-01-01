@@ -71,9 +71,11 @@ export function routeGeneration(task: Generation) {
 }
 
 // Reconstruct only known local paths, never poll arbitrary URLs from stored metadata.
+const predictionId = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const artifact = z.union([
   z.object({ type: z.literal('image'), urls: z.array(z.string().startsWith('/api/image-proxy?url=')).min(1).max(4) }),
-  z.object({ type: z.enum(['video', 'music']), predictionId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/) }),
+  z.object({ type: z.literal('video'), format: z.literal('gif'), predictionId }),
+  z.object({ type: z.enum(['video', 'music']), predictionId }),
 ]);
 
 export function restoreMedia(value: unknown): MediaEnvelope | undefined {

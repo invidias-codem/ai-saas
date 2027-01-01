@@ -37,7 +37,12 @@ function sanitizeDispatchError(error: unknown): { errorClass: string; errorMessa
       : 'UNKNOWN_ERROR';
     // Message-based classification for common Trigger.dev failure modes.
     const lower = error.message.toLowerCase();
-    if (lower.includes('network') || lower.includes('timeout') || lower.includes('econn')) {
+    const status = (error as { status?: unknown }).status;
+    if (status === 401 || status === 403) {
+      errorClass = 'DISPATCH_REJECTED';
+    } else if (status === 404 || status === 429 || (typeof status === 'number' && status >= 500)) {
+      errorClass = 'TRIGGER_UNAVAILABLE';
+    } else if (lower.includes('network') || lower.includes('timeout') || lower.includes('econn')) {
       errorClass = 'NETWORK_ERROR';
     } else if (lower.includes('trigger') && (lower.includes('unavailable') || lower.includes('not found'))) {
       errorClass = 'TRIGGER_UNAVAILABLE';

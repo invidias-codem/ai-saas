@@ -48,7 +48,7 @@ async function serve(request: Request, context: Context) {
     }
     const headers = new Headers({
       'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes',
-      'Content-Disposition': `${mode === 'download' ? 'attachment' : 'inline'}; filename="lattice-video-${id}.mp4"`,
+      'Content-Disposition': `${mode === 'download' ? 'attachment' : 'inline'}; filename="video.mp4"`,
       'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
       Vary: 'Cookie, Authorization, Range',
     });

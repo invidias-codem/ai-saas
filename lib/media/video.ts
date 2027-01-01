@@ -1,6 +1,8 @@
 // lib/media/video.ts
 // Shared video-generation core: atomic credit deduction + Replicate video submission.
 // Shared by Weaver, the /api/video route and the generate_video agent tool.
+import { waitUntil } from '@vercel/functions';
+import { watchUndispatchedVideo } from './videoRecovery';
 import { createHash, randomUUID } from 'node:crypto';
 import { models, reactionInput, type ReactionTask, type VideoPlan } from '@/lib/ucol/routing/adaptiveGeneration';
 import { env } from "@/lib/env";
@@ -145,7 +147,18 @@ export async function createVideoPrediction(
     }
   }
   if (!job) throw new Error('Video prediction could not be recorded');
-  await dispatchVideoCompletion(job);
+  // The prediction is already paid for and bound. A dispatch outage must
+  // never lose the poll URL or invite the caller to submit a second time.
+  let dispatch;
+  try {
+    dispatch = await dispatchVideoCompletion(job);
+  } catch {
+    console.warn('[VIDEO_DISPATCH_WRITE_FAILED]');
+    dispatch = { dispatched: false };
+  }
+  if (dispatch?.dispatched === false) {
+    waitUntil(watchUndispatchedVideo(userId, job.id));
+  }
 
   void trackAIGeneration({ tool: "video", model, userId, success: true });
   if (!spendResult.bypassed) void trackCreditsDeducted({ tool: "video", credits: cost, userId });

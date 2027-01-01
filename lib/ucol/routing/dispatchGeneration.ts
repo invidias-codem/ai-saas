@@ -32,12 +32,12 @@ export async function dispatchGeneration(request: Request, conversationId: strin
   const result = await response.json();
   const media = restoreMedia(route.target === 'image'
     ? { type: 'image', urls: result.images }
-    : { type: route.target, predictionId: result.id });
+    : { type: route.target, predictionId: result.id, format: task.format });
   if (!media) return Response.json({ error: 'Could not confirm generation' }, { status: 502 });
 
   const summary = route.target === 'image' ? 'Generated your image selection.' :
     route.target === 'music' ? 'Submitted your music request.' :
-    task.format === 'gif' ? 'Creating your reaction. Export the GIF when it’s ready.' :
+    task.format === 'gif' ? 'Your GIF will appear here when it’s ready.' :
     task.format === 'meme' ? 'Creating your video meme.' : 'Submitted your video request.';
   return saveGeneration(conversationId, task.prompt, media, summary);
 }

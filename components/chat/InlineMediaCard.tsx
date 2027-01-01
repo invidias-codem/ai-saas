@@ -11,6 +11,7 @@ interface PolledPrediction {
   status: "starting" | "processing" | "succeeded" | "failed" | "canceled";
   output?: string | string[];
   downloadUrl?: string;
+  recovery?: 'available' | 'expired';
   error?: { detail?: string };
 }
 
@@ -54,6 +55,8 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
   const [status, setStatus] = useState<"processing" | "succeeded" | "failed" | "delayed">(
     envelope.pollUrl ? "processing" : "failed"
   );
+  const gif = envelope.type === 'video' && envelope.format === 'gif';
+  const [check, setCheck] = useState(0);
   const [url, setUrl] = useState<string | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
@@ -71,6 +74,7 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
     let closed = false;
     let timer: ReturnType<typeof setTimeout>;
     let attempts = 0;
+    let recover = false;
     let transientFailures = 0;
     const deadline = setTimeout(delay, 240_000);
 
@@ -84,7 +88,7 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
     function delay() {
       if (closed) return;
       stop();
-      setError("This is taking longer than expected. Reopen this note to check the same request.");
+      setError("The file isn’t ready yet. You can check the same request without generating again.");
       setStatus("delayed");
     }
 
@@ -93,7 +97,12 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
       attempts += 1;
       let retryable = true;
       try {
-        const res = await fetch(urlToCheck, { signal: controller.signal });
+        const res = await fetch(urlToCheck, {
+          signal: controller.signal, cache: 'no-store',
+          ...(recover && envelope.type === 'video' && /^\/api\/video\/predictions\/[a-zA-Z0-9_-]{1,128}$/.test(urlToCheck)
+            ? { method: 'POST', headers: { 'X-Video-Recovery': '1' } } : {}),
+        });
+        recover = false;
         retryable = res.status === 429 || res.status >= 500;
         if (!res.ok) throw new Error("Media status unavailable");
         const prediction: PolledPrediction = await res.json();
@@ -118,6 +127,13 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
             return;
           case "starting":
           case "processing":
+            if (prediction.recovery === 'expired') {
+              stop();
+              setError("We couldn’t confirm a saved file within the recovery window. No new request was sent.");
+              setStatus("failed");
+              return;
+            }
+            recover = prediction.recovery === 'available';
             if (attempts >= 80) return delay();
             timer = setTimeout(poll, Math.min(12_000, 3_000 * (1 + Math.floor(attempts / 5))));
             return;
@@ -132,21 +148,33 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
           return;
         }
         stop();
-        setError("Failed to check generation status. Reopen this note to check again.");
-        setStatus("failed");
+        setError("Couldn’t check the request. Check again without starting a new generation.");
+        setStatus("delayed");
       }
     }
 
-    timer = setTimeout(poll, 3_000);
+    timer = setTimeout(poll, check ? 0 : 3_000);
     return stop;
-  }, [envelope.pollUrl]);
+  }, [envelope.pollUrl, envelope.type, check]);
 
   if (status === "failed") {
     return <GenerationError message={error ?? "Generation failed."} />;
   }
 
   if (status === "delayed") {
-    return <GenerationLoading accent={envelope.type === "video" ? "pink" : "emerald"} title={envelope.type === "video" ? "Creating your video..." : "Composing your track..."} subtitle={error ?? "Generation is delayed. You can close this page and return later."} />;
+    return (
+      <div className="mt-2 space-y-2 rounded-xl border p-3 text-sm">
+        <p role="status">{error}</p>
+        <button type="button" className="min-h-11 rounded-lg border px-4 font-medium"
+          onClick={() => { setStatus("processing"); setError(null); setCheck(value => value + 1); }}>
+          Check again
+        </button>
+      </div>
+    );
+  }
+
+  if (status === "succeeded" && url && gif) {
+    return <GifExport key={url} src={url} automatic downloadUrl={downloadUrl} />;
   }
 
   if (status === "succeeded" && url) {
@@ -161,7 +189,7 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
         onPlaybackReady={() => setPlaybackError(null)}
         onRetry={() => { setPlaybackError(null); setPreviewAttempt(attempt => attempt + 1); }}
       />
-      {allowGif && <GifExport src={url} />}
+      {allowGif && <GifExport key={url} src={url} />}
       </>
     ) : (
       <audio controls className="w-full rounded-xl mt-2" src={url} />
@@ -171,7 +199,7 @@ function AsyncMedia({ envelope, allowGif }: { envelope: MediaEnvelope; allowGif?
   return (
     <GenerationLoading
       accent={envelope.type === "video" ? "pink" : "emerald"}
-      title={envelope.type === "video" ? "Creating your video..." : "Composing your track..."}
+      title={gif ? "Creating your GIF…" : envelope.type === "video" ? "Creating your video..." : "Composing your track..."}
       subtitle="This may take a moment."
     />
   );

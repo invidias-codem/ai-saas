@@ -2,6 +2,9 @@ import { advanceVideoJob } from '@/lib/media/videoArtifact';
 import { createVideoPrediction, VideoCreditInsufficientError } from '@/lib/media/video';
 import type { VideoJob } from '@/lib/media/videoStore';
 
+jest.mock('@vercel/functions', () => ({ waitUntil: jest.fn() }));
+jest.mock('@/lib/media/videoRecovery', () => ({ watchUndispatchedVideo: jest.fn(async () => undefined) }));
+const { watchUndispatchedVideo } = jest.requireMock('@/lib/media/videoRecovery');
 jest.mock('@/lib/env', () => ({ env: { TRIGGER_SECRET_KEY: 'configured' } }));
 jest.mock('@/lib/supabaseClient', () => ({ supabaseAdmin: null }));
 jest.mock('@/lib/analytics/track', () => ({ trackAIGeneration: jest.fn(), trackCreditsDeducted: jest.fn() }));
@@ -105,10 +108,13 @@ describe('Video persistence and submission retry boundaries', () => {
     store.attachVideoPrediction.mockResolvedValue(makeJob({ status: 'starting' }));
   });
   test('initial dispatch failure retains the prediction for outbox recovery', async () => {
-    dispatchVideoCompletion.mockResolvedValue(false);
+    dispatchVideoCompletion.mockResolvedValue({ dispatched: false, errorClass: 'UNKNOWN_ERROR' });
     const result = await createVideoPrediction({ prompt: 'clip' }, 'owner', 'key');
     expect(result.predictionId).toBe('pred1');
     expect(result.prediction.output).toBeUndefined();
+    expect(watchUndispatchedVideo).toHaveBeenCalledWith('owner', id);
+    expect(providerCreate).toHaveBeenCalledTimes(1);
+    expect(spendCreditsAtomic).toHaveBeenCalledTimes(1);
     expect(store.attachVideoPrediction).toHaveBeenCalled();
     expect(refundCredits).not.toHaveBeenCalled();
   });
