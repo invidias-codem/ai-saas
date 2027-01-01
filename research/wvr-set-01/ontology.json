@@ -1,0 +1,29 @@
+{
+  "ontology_version": "1.0.0",
+  "status": "experimental",
+  "note": "Initial experimental assignments, not validated capability categories. Do not treat as production truth.",
+  "schema": "C(m) = prod_i p(i)^c(m,i); R(t) = prod_i p(i)^r(t,i); eligible iff R(t) | C(m)",
+  "capabilities": [
+    {"id": "mathematical_reasoning", "prime": 2},
+    {"id": "logical_inference", "prime": 3},
+    {"id": "memory_retrieval", "prime": 5},
+    {"id": "software_engineering", "prime": 7},
+    {"id": "planning", "prime": 11},
+    {"id": "visual_understanding", "prime": 13},
+    {"id": "evidence_verification", "prime": 17},
+    {"id": "uncertainty_calibration", "prime": 19}
+  ],
+  "lattice": {
+    "order": "divisibility",
+    "meet": "gcd",
+    "join": "lcm",
+    "laws": ["commutativity", "associativity", "idempotence", "absorption"]
+  },
+  "evidence_validity_states": ["verified", "stale", "insufficient", "missing", "expired"],
+  "capability_levels": ["UNQUALIFIED", "BASIC", "PROFICIENT", "EXPERT"],
+  "pairing": {
+    "function": "P(a,b) = ((a+b)(a+b+1))//2 + b",
+    "vector_encoding": "encode([v1..vn]) = P(v1, P(v2, ... P(vn-1, vn)...))",
+    "integer_arithmetic": "exact, no floating-point inversion"
+  }
+}
