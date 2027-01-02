@@ -8,16 +8,23 @@ import { BuildProgressView, type BuildSnapshot } from './BuildProgressView';
 export function useBuildReferences(owner: string | undefined, workspace: string | null, conversationId: string) {
   const key = owner && workspace && conversationId ? 'weaver:builds:' + JSON.stringify([owner, workspace, conversationId]) : '';
 
-  const [state, setState] = useState<{ key: string; items: BuildReference[]; dirty: boolean }>(() => {
-    if (!key || typeof window === 'undefined') return { key: '', items: [], dirty: false };
+  type ScopedState = { key: string; items: BuildReference[]; dirty: boolean; epoch: number };
+  function restore(scope: string, epoch: number): ScopedState {
+    if (!scope || typeof window === 'undefined') return { key: scope, items: [], dirty: false, epoch };
     try {
-      const stored = JSON.parse(sessionStorage.getItem(key) || '[]');
-      const items = buildReference.array().max(5).parse(stored);
-      return { key, items, dirty: false };
+      const stored = JSON.parse(sessionStorage.getItem(scope) || '[]');
+      return { key: scope, items: buildReference.array().max(5).parse(stored), dirty: false, epoch };
     } catch {
-      return { key, items: [], dirty: false };
+      return { key: scope, items: [], dirty: false, epoch };
     }
-  });
+  }
+  const [state, setState] = useState<ScopedState>(() => restore(key, 0));
+
+  // Conditionally adopt new scope before committing children. No storage writes.
+  if (state.key !== key) {
+    setState(restore(key, state.epoch + 1));
+  }
+  const epoch = state.epoch;
 
   // Persist to sessionStorage after local edits. Kept outside the functional
   // updater so the updater stays pure and side effects never run during render
@@ -30,12 +37,12 @@ export function useBuildReferences(owner: string | undefined, workspace: string 
   // Hide old references during a scope change. Discard callbacks from other scopes.
   return {
     items: key && state.key === key ? state.items : [],
-    add: (ref: BuildReference) => setState(prev => !key || prev.key !== key ? prev : ({
-      key, dirty: true,
+    add: (ref: BuildReference) => setState(prev => !key || prev.key !== key || prev.epoch !== epoch ? prev : ({
+      key, epoch, dirty: true,
       items: [ref, ...prev.items.filter(r => r.buildId !== ref.buildId)].slice(0, 5),
     })),
-    dismiss: (ref: BuildReference) => setState(prev => !key || prev.key !== key ? prev : ({
-      key, dirty: true,
+    dismiss: (ref: BuildReference) => setState(prev => !key || prev.key !== key || prev.epoch !== epoch ? prev : ({
+      key, epoch, dirty: true,
       items: prev.items.filter(r => r.buildId !== ref.buildId),
     })),
   };
