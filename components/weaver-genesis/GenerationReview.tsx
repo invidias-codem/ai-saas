@@ -3,7 +3,7 @@
 import { adaptiveRequest, adaptiveTask, planGeneration } from '@/lib/ucol/routing/adaptiveGeneration';
 import { GenerationPricing } from './ThreadIdentity';
 import { useContext, useEffect, useRef, useState, type FormEvent } from 'react';
-import { formats, generationRequest, type Format } from '@/lib/ucol/routing/generation';
+import { formats, generationRequest, suggestFormat, type Format } from '@/lib/ucol/routing/generation';
 import type { MediaEnvelope } from '@/lib/media/envelope';
 import {
   imageAmountOptions, imageResolutionOptions, imageModelOptions,
@@ -36,9 +36,7 @@ const descriptions = {
   clip: 'Cinematic video', music: 'Instrumental · 30 seconds',
 };
 
-function Choice({ name, title, options, initial }: {
-  name: string; title: string; options: MediaOption[]; initial?: string;
-}) {
+function Choice({ name, title, options, initial }: { name: string; title: string; options: MediaOption[]; initial?: string }) {
   return <label>{title}
     <select name={name} defaultValue={initial}>
       {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -59,6 +57,12 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
 }) {
   const [format, setFormat] = useState(draft.format);
   const [prompt, setPrompt] = useState(draft.prompt.replace(/^\/(image|gif|meme|video|music|code|html)\s*/i, ''));
+  // The user can select Code Builder before describing the requested file.
+  const [zipAccepted, setZipAccepted] = useState(false);
+  const htmlConflict = format === 'code' && (
+    suggestFormat(prompt) === 'html' || /\bhtml\b/i.test(prompt) || draft.format === 'html'
+  );
+  const blockedFormat = format === 'html' || (htmlConflict && !zipAccepted);
   const [purpose, setPurpose] = useState(() => defaultPurpose(draft.prompt));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -98,7 +102,7 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (format === 'html' || locked.current || photoBlocked) return;
+    if (blockedFormat || locked.current || photoBlocked) return;
     if (navigator.onLine === false) {
       setError('Reconnect to generate media or code. Your request has not been submitted.');
       return;
@@ -166,15 +170,20 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
         draft.reason && draft.format === format && <p role="status">{draft.reason}</p>}
       <div className="review-options">
         {formats.map(item => <button key={item} type="button" aria-pressed={item === format}
-          onClick={() => { if (item !== 'gif') photo.choose(); setFormat(item); setOptions(initialOptions(item, prompt, !!pricing && item !== 'code')); setError(''); }}>{labels[item]}</button>)}
+          onClick={() => { if (item !== 'gif') photo.choose(); setZipAccepted(false); setFormat(item); setOptions(initialOptions(item, prompt, !!pricing && item !== 'code')); setError(''); }}>{labels[item]}</button>)}
       </div>
       {format === 'gif' && <GifPhoto {...photo} />}
       <label>{photoInput.image ? 'How should the photo move?' : 'Description'}
         <textarea rows={3} autoFocus value={prompt} required placeholder={photoInput.image ? "Let the waves roll in and loop gently…" : "Tell me what you have in mind…"}
-          onChange={e => setPrompt(e.target.value)} />
+          onChange={e => { setZipAccepted(false); setPrompt(e.target.value); }} />
       </label>
+      {htmlConflict && <div>
+        <p role="status">Standalone HTML is unavailable. Code Builder creates a ZIP project.</p>
+        <label><input type="checkbox" checked={zipAccepted} onChange={e => setZipAccepted(e.target.checked)} />
+          I want a ZIP project instead.</label>
+      </div>}
       {context && !prompt.includes(context) && <button className="include-context" type="button"
-        onClick={() => setPrompt(prompt.trim() + '\n\n' + context)}>+ Include last exchange for review</button>}
+        onClick={() => { setZipAccepted(false); setPrompt(prompt.trim() + '\n\n' + context); }}>+ Include last exchange for review</button>}
       {format === 'image' && guidance && <p>{guidance}</p>}
       {direction[format] && <p>{direction[format]} Wan creates about 5 seconds of silent video. Export MP4 or a looping GIF after rendering.</p>}
       <div key={format} className="review-fields">
@@ -228,8 +237,8 @@ export function GenerationReview({ draft, context, conversationId, setBusy, upgr
       {error && <p role="alert">{error}</p>}
       <div className="review-actions">
         {!draft.photo && draft.prompt.trim() && <button type="button" onClick={chatOnly}>Send original as chat</button>}
-        <button className="confirm" type="submit" disabled={format === 'html' || !prompt.trim() || photoBlocked || (adaptive && !plan)}>
-          {pending ? 'Creating…' : 'Generate ' + labels[format]}
+        <button className="confirm" type="submit" disabled={blockedFormat || !prompt.trim() || photoBlocked || (adaptive && !plan)}>
+          {pending ? 'Creating…' : format === 'code' ? 'Build ZIP project' : 'Generate ' + labels[format]}
         </button>
       </div>
     </fieldset>
