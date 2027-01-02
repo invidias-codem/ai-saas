@@ -42,7 +42,7 @@ export async function GET(
       return Response.json({ error: 'Missing buildId' }, { status: 400 });
     }
 
-    const row = await getBuild(buildId);
+    const row = await getBuild(buildId, user.userId);
 
     if (!row) {
       // Do not reveal whether a build exists for another user.
@@ -85,7 +85,7 @@ export async function GET(
       ...(includeArtifacts ? { plan: row.plan_json ?? null, files: row.files_json ?? null } : {}),
     };
 
-    return Response.json(response);
+    return Response.json(response, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error: any) {
     const authResponse = handleAuthError(error);
     if (authResponse) return authResponse;

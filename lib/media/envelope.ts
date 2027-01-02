@@ -3,7 +3,7 @@
 // agent-engine → chat-client boundary as a strongly-typed structured payload,
 // decoupled from the ReAct trajectory internals.
 
-export type MediaType = "music" | "video" | "image";
+export type MediaType = "music" | "video" | "image" | "html";
 
 export interface MediaEnvelope {
   type: MediaType;
@@ -14,6 +14,8 @@ export interface MediaEnvelope {
   pollUrl?: string;
   /** Sync image results only. */
   urls?: string[];
+  /** Standalone HTML content (sync HTML generation only). */
+  htmlContent?: string;
   status: "pending" | "succeeded";
 }
 
@@ -106,7 +108,7 @@ export interface ProviderErrorEvent {
   model?: string;
   /** Short machine reason: idle_timeout / total_budget / upstream_error. */
   reason: string;
-  /** Epoch ms when the marker was emitted. */
+  /** Epoch ms when the failure occurred. */
   ts?: number;
 }
 

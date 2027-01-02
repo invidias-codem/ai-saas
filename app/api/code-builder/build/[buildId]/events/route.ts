@@ -56,7 +56,7 @@ export async function GET(
       return new Response('Missing buildId', { status: 400 });
     }
 
-    const row = await getBuild(buildId);
+    const row = await getBuild(buildId, user.userId);
     if (!row || row.user_id !== user.userId) {
       // Same 404 for not-found and not-owned (no existence disclosure).
       return new Response('Build not found', { status: 404 });

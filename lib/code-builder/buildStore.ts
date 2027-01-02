@@ -218,16 +218,17 @@ export async function cancelBuild(buildId: string): Promise<void> {
   if (error) throw new Error(`[buildStore] cancelBuild failed: ${error.message}`);
 }
 
-/** getBuild — user-scoped read (service role; RLS enforces user scoping on client reads). */
-export async function getBuild(buildId: string): Promise<BuildRow | null> {
+/** getBuild — user-scoped read. Rejects cross-user observation (R07). */
+export async function getBuild(buildId: string, userId: string): Promise<BuildRow | null> {
   if (!supabaseAdmin) throw new Error('[buildStore] supabaseAdmin not configured');
   const { data, error } = await supabaseAdmin
     .from('code_builder_builds')
     .select()
     .eq('build_id', buildId)
+    .eq('user_id', userId)
     .single();
   if (error) {
-    if (error.code === 'PGRST116') return null; // no rows
+    if (error.code === 'PGRST116') return null; // no rows / not owned
     throw new Error(`[buildStore] getBuild failed: ${error.message}`);
   }
   return data as BuildRow;

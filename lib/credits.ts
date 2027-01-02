@@ -1,14 +1,8 @@
 import { supabaseAdmin } from "@/lib/supabaseClient";
 import { NextResponse } from "next/server";
 
-export const CREDIT_COSTS = {
-    CHAT_MESSAGE: 1,
-    IMAGE_GENERATION: 10,
-    VIDEO_GENERATION: 50,
-    CODE_GENERATION: 2,
-    MUSIC_GENERATION: 10,
-    PREVIEW_RENDER: 1,
-};
+import { CREDIT_COSTS } from './generationCosts';
+export { CREDIT_COSTS };
 
 export type CreditOperation = keyof typeof CREDIT_COSTS;
 
